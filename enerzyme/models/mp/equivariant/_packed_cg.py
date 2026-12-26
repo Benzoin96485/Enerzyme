@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 import math
+from typing import NamedTuple
 
 import torch
 from e3nn import o3
@@ -11,7 +12,7 @@ from .cg import tower_paths
 from .e3nn.channel_product import ChannelTensorProduct
 from .e3nn.dispatch import _GeneratedKernel
 from .product_ladder import SparseCGProduct
-from .product_sum import decline_product
+from .product_sum import _bmm_edges, _bmm_rows, decline_product
 from ..backend_precision import full_precision_matmul
 from ..fusion_cost import backend_workspace
 from ..nn.guards import can_inline
@@ -21,9 +22,11 @@ from ..ops.scatter import gather_sender
 
 @lru_cache(maxsize=32)
 @torch.inference_mode(False)
-def _slots(widths, paths):
+def _slots(widths, paths, transpose=False):
     """A path owns a disjoint brick of the three angular axes."""
-    slots = torch.arange(math.prod(map(sum, widths)), device="cpu").view(*map(sum, widths))
+    a, b, c = map(sum, widths)
+    slots = torch.arange(a * b * c, device="cpu")
+    slots = slots.view(b, a, c).transpose(0, 1) if transpose else slots.view(a, b, c)
     columns, owner, shapes = [], [], []
     for p, path in enumerate(paths):
         slices = tuple(slice(sum(axis[:i]), sum(axis[:i + 1])) for axis, i in zip(widths, path, strict=True))
@@ -93,7 +96,66 @@ def _terms(layer, x):
     return widths, paths, live, tp.weight if layer.path_channel_coupling else layer.path_weight, scales
 
 
-def _project(layer, left, right, budget):
+class _Rows(NamedTuple):
+    index: torch.Tensor
+    counts: torch.Tensor | None
+    blocks: torch.Tensor | None
+    rows: int
+    width: int
+    planning: int
+
+
+def indexed_plan_bytes(nodes, edges):
+    return 8 * (12 * edges + 8 * nodes + 2 * min(nodes * (1 + edges.bit_length()), 2**18))
+
+
+def _indexed_rows(index, python_index, nodes, edges, a, c, budget):
+    """Share the same split and padding planner as receiver reductions."""
+    if (type(index) is not torch.Tensor or index.device.type != "cpu" or index.layout != torch.strided
+            or index.dtype not in (torch.int32, torch.int64) or index.shape != (edges,)
+            or not 0 < nodes <= edges):
+        return
+    # Bound index maps, permutations and the planner's width trials before
+    # allocating even a histogram. Never size a tensor by an unchecked index.
+    planning = indexed_plan_bytes(nodes, edges)
+    if budget is not None and planning > budget:
+        return
+    lo, hi = torch.aminmax(index)
+    if hi >= nodes or lo < (-nodes if python_index else 0):
+        return
+    index = index.long()
+    if lo < 0:
+        index = index.remainder(nodes)
+    if c == 1:
+        return _Rows(index, None, None, nodes, 0, planning)
+    counts = torch.bincount(index, minlength=nodes)
+    width, blocks = _bmm_rows(counts, a + c, a * c)
+    rows = nodes if blocks is None else int(blocks.sum())
+    if rows * width <= 2 * edges:
+        return _Rows(index, counts, blocks, rows, width, planning)
+
+
+def _indexed_product(lhs, rhs, bank, plan, c):
+    """Project the shared endpoint once per row, then restore the caller's edge order."""
+    u, edges, a = lhs.shape
+    index, counts, blocks, rows, k, _ = plan
+    if blocks is not None:
+        owners = torch.arange(len(blocks), device=index.device).repeat_interleave(blocks, output_size=rows)
+        rhs = rhs.index_select(1, owners)
+    projected = torch.bmm(rhs, bank) if len(bank) == u else rhs @ bank[0]
+    if c == 1:
+        # A scalar head needs only one vector per edge, with no padding.
+        return (lhs * projected.index_select(1, index)).sum(-1, keepdim=True)
+    slots = rows * k
+    consecutive = slots == edges and not (index[1:] < index[:-1]).any()
+    if not consecutive:
+        positions = _bmm_edges(index, k, counts, blocks)
+        lhs = lhs.new_zeros(u, slots, a).index_copy_(1, positions, lhs)
+    z = torch.bmm(lhs.reshape(u * rows, k, a), projected.view(u * rows, a, c)).view(u, slots, c)
+    return z if consecutive else z.index_select(1, positions)
+
+
+def _project(layer, left, right, budget, *, right_index=None, python_index=False):
     tower = type(layer) is SparseCGProduct
     if tower and (not isinstance(left, (list, tuple)) or not left or not isinstance(right, (list, tuple))):
         return
@@ -115,12 +177,33 @@ def _project(layer, left, right, budget):
     # Live tables and their adjoints, packed values and the retained
     # partial projection for a force-loss backward. Count the index maps.
     entries = sum(widths[0][i] * widths[1][j] * widths[2][k] for i, j, k in paths)
-    scratch = n * u * (a + b + b * c + 2 * c) + banks * (a * b * c + 2 * entries)
-    size = 3 * scratch * x.element_size() + 16 * entries
+    index_bytes = 16 * entries
+    plan = None
+    right_rows = n
+    if right_index is not None:
+        if (tower or type(right) not in (torch.Tensor, torch.nn.Parameter) or right.ndim != 2
+                or right.layout != torch.strided or right.device != x.device or right.dtype != x.dtype):
+            return
+        right_rows = len(right)
+        plan = _indexed_rows(right_index, python_index, right_rows, n, a, c, budget)
+        if plan is None:
+            return
+        if (torch.is_grad_enabled() and any(t.requires_grad for t in (left, right, weight))
+                and any(t.is_inference() for t in (left, right, weight, right_index))):
+            return
+        index_bytes += plan.planning
+        scratch = u * (n * (a + 2 * c) + (right_rows + plan.rows) * b + plan.rows * a * c)
+        # A scalar readout retains both the gathered projection and
+        # the edge product on the mixed derivative path.
+        scratch += u * (2 * n * a if c == 1 else plan.rows * plan.width * (a + c))
+    else:
+        scratch = n * u * (a + b + b * c + 2 * c)
+    scratch += banks * (a * b * c + 2 * entries)
+    size = 3 * scratch * x.element_size() + index_bytes
     backend_workspace("recipe_contractions", size)
     if budget is not None and size > budget:
         return
-    dest, source, shapes = _slots(widths, paths)
+    dest, source, shapes = _slots(widths, paths, plan is not None)
 
     def valid(t, shape):
         return (type(t) in (torch.Tensor, torch.nn.Parameter) and t.shape == shape
@@ -136,16 +219,19 @@ def _project(layer, left, right, budget):
         lhs = torch.cat(left, -1)
         rhs = lhs if right is left else torch.cat(right, -1)
     else:
-        if not valid(left, (n, u * a)) or not valid(right, (n, u * b)):
+        if not valid(left, (n, u * a)) or not valid(right, (right_rows, u * b)):
             return
         def unpack(z, axis):
-            return torch.cat([v.unflatten(1, (u, d)) for v, d in zip(z.split([u * d for d in axis], 1), axis)], 2)
+            parts = [v.unflatten(1, (u, d)) for v, d in zip(z.split([u * d for d in axis], 1), axis)]
+            if plan is not None:
+                parts = [v.transpose(0, 1) for v in parts]
+            return torch.cat(parts, 2)
         lhs, rhs = unpack(left, widths[0]), unpack(right, widths[1])
     raw = torch.cat([t.flatten() for t in tables])
     w = weight.reshape(len(paths), banks).T
     factors = w * scale
     finfo = torch.finfo(x.dtype)
-    # Contracting X with the coefficients before Y changes the dynamic
+    # Contracting one side with the coefficients first changes the dynamic
     # range of forward and backward intermediates. Avoid extreme operands
     # even if a small multiplier would make the final answer finite.
     peak = _peak(lhs)
@@ -153,8 +239,16 @@ def _project(layer, left, right, budget):
     # dBank can sum over rows before multiplying by a zero table
     # coefficient. Guard that reduction as well as the angular sums.
     reduction = n if channels else n * u
-    if max(peaks) > math.sqrt(finfo.max) or math.prod(peaks) > finfo.max / (2 * a * b * reduction):
+    magnitude = math.prod(peaks)
+    if max(peaks) > math.sqrt(finfo.max) or magnitude > finfo.max / (2 * a * b * reduction):
         return
+    if plan is not None and torch.is_grad_enabled() and any(t.requires_grad for t in (right, weight)):
+        # A squared loss can accumulate 2*x*z over a whole projected
+        # row *before* multiplying by the right feature or table weight.
+        # This guards a local scale, not arbitrary upstream adjoints.
+        fan = plan.width or n
+        if magnitude * peak > finfo.max / (2 * a * b * fan):
+            return
     multiples = factors.index_select(1, source)
     values = multiples * raw
     if (((factors.abs() < finfo.tiny) & (w != 0) & (scale != 0)).any()
@@ -162,12 +256,15 @@ def _project(layer, left, right, budget):
         return
     # Weights are shared over rows. Assemble a live bank, then contract
     # the two angular axes in turn. No path weights are cached or detached.
-    bank = raw.new_zeros(banks, a * b * c).index_copy_(1, dest, values).view(banks, a, b * c)
-    if channels:
+    flat = raw.new_zeros(banks, a * b * c).index_copy_(1, dest, values)
+    if plan is not None:
+        z = _indexed_product(lhs, rhs, flat.view(banks, b, a * c), plan, c).transpose(0, 1)
+    elif channels:
+        bank = flat.view(banks, a, b * c)
         first = torch.bmm(lhs.transpose(0, 1), bank).view(u, n, b, c)
         z = (first * rhs.transpose(0, 1).unsqueeze(-1)).sum(2).transpose(0, 1)
     else:
-        first = lhs.reshape(-1, a) @ bank[0]
+        first = lhs.reshape(-1, a) @ flat.view(a, b * c)
         if c == 1:
             z = (first.view(n, u, b) * rhs).sum(-1, keepdim=True)
         else:
@@ -178,11 +275,14 @@ def _project(layer, left, right, budget):
     return torch.cat([v.flatten(1) for v in blocks], 1)
 
 
-def packed_cg(layer, left, right, *, budget, right_index=None, python_index=False):
+def packed_cg(layer, left, right, *, budget, right_index=None, python_index=False, indexed=False):
     """Evaluate a measured static coupling or request a full reference replay."""
-    if right_index is not None:
+    if indexed and right_index is None:
+        decline_product()
+    if not indexed and right_index is not None:
         right = right[right_index] if python_index else gather_sender(right, right_index)
-    result = _project(layer, left, right, budget)
+        right_index = None
+    result = _project(layer, left, right, budget, right_index=right_index, python_index=python_index)
     if result is None:
         decline_product()
     return result

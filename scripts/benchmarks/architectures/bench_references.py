@@ -26,7 +26,9 @@ PRODUCTS = ("products", *(s for s in CHANNEL_SCHEDULES if s != "joint"))
 
 
 MOMENTS = ("moments", "polynomial_moments")
+STATIC_CG = ("packed_cg", "indexed_cg")
 TRIALS = {
+    **{name: [name] for name in STATIC_CG},
     "angular_bmm": ["angular_bmm"],
     "moments": ["receiver_moments_bmm"],
     "polynomial_moments": ["polynomial_channel_products", "receiver_moments_bmm"],
@@ -63,7 +65,7 @@ def _couplings(name, routes, dtype, seed, allegro_lmax=1, release=None):
             options = {"allegro_lmax": allegro_lmax} if name == "allegro" and allegro_lmax != 1 else {}
             ref, ours, pullback = adapter.models(size, dtype, seed=seed, **options)
         nets = {k: (ours, pullback) for k in routes if k in ("recipe", *PRODUCTS) or k.startswith("local")}
-        if any(k.startswith("tile") or k in MOMENTS for k in routes):
+        if any(k.startswith("tile") or k in MOMENTS + STATIC_CG for k in routes):
             nets["recipe"] = ours, pullback
         if "oeq" in routes:
             nets["oeq"] = adapter.optimized(ref), None
@@ -97,7 +99,7 @@ def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1, ma
     for route in routes:
         if route in models or route in ("upstream", "api"):
             continue
-        if (route.startswith("tile") or route in MOMENTS) and "recipe" in models:
+        if (route.startswith("tile") or route in MOMENTS + STATIC_CG) and "recipe" in models:
             original, pullback = models["recipe"]
             model = _copy_model(original)
         else:
@@ -521,6 +523,8 @@ def main():
                 or args.tile_schedule not in (None, "polynomial")):
             parser.error("Use positive --local-edges with Allegro --train and optional --tile-schedule polynomial.")
         args.routes.extend(local)
+    if set(args.routes).intersection(STATIC_CG) and (args.models != ["allegro"] or args.device != "cpu"):
+        parser.error("Use the shared angular projection controls with Allegro on CPU.")
     if set(args.routes).intersection(MOMENTS) and (args.models != ["allegro"] or args.replay):
         parser.error("Use moment controls with eager Allegro.")
     if "angular_bmm" in args.routes and args.models != ["gemnet-t"]:
@@ -553,7 +557,7 @@ def main():
         if args.allegro_lmax == 1:
             choices.update(("products", "direct"))
         elif args.device == "cpu":
-            choices.add("grouped")
+            choices.update(("grouped", *STATIC_CG))
         if args.models != ["allegro"] or set(args.routes) - choices:
             parser.error("Run Allegro separately with " + ", ".join(sorted(choices)))
         if ({"cueq", "direct", "polynomial"}.intersection(args.routes) or args.tile_schedule == "polynomial") and (

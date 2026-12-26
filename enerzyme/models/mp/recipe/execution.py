@@ -423,6 +423,32 @@ def _active_variants(stages, layout, reference, candidates):
     return unique.values()
 
 
+def _indexed_layout(model, ctx, binding, layout, nodes, endpoints, budget):
+    """Key replay by the degree distribution at each actual gather."""
+    from ..equivariant._packed_cg import indexed_plan_bytes
+
+    result = []
+    for block, end in endpoints:
+        local = ctx if binding else ctx.within(model.blocks[block].cutoff)
+        edges = local.num_edges
+        if edges != layout[block][0] or not 0 < nodes <= edges or indexed_plan_bytes(nodes, edges) > budget:
+            return
+        rows = getattr(local, end, None)
+        if (type(rows) is not torch.Tensor or rows.device.type != "cpu" or rows.shape != (edges,)
+                or rows.dtype not in (torch.int32, torch.int64) or rows.layout != torch.strided):
+            return
+        lo, hi = torch.aminmax(rows)
+        if lo < 0 or hi >= nodes:
+            return
+        counts = torch.bincount(rows, minlength=nodes)
+        # Degree multiplicities determine split count and padding at every
+        # candidate width. The exact edge count alone cannot distinguish them.
+        hist = torch.bincount(counts)
+        degrees = hist.nonzero().flatten()
+        result.append([bool((rows[1:] < rows[:-1]).any()), degrees.tolist(), hist[degrees].tolist()])
+    return result
+
+
 @dataclass(frozen=True)
 class RecipeSearch:
     reference: Execution
@@ -514,6 +540,16 @@ class RecipeSearch:
                 continue
             if c.reciprocal and (x.ndim != 2 or x.device.type != "cpu" or not x.numel() or x.shape[0] % 2):
                 continue
+            if "indexed_endpoints" in key:
+                if (x.device.type != "cpu" or not plain_rows or not 0 < nodes <= ctx.num_edges
+                        or getattr(model, "recipe_spec", {}).get("edge_views")):
+                    continue
+                signature = _indexed_layout(
+                    model, ctx, binding, layout, nodes, key["indexed_endpoints"], policy.workspace_bytes,
+                )
+                if signature is None:
+                    continue
+                key = dict(key, indexed_layout=signature)
             if c.per_slot:
                 key = dict(key, slot_shape=list(ctx.inputs["biknn_graph"].neighbor_index.shape[1:]))
             if c.node_local and plain_rows and model.node_field != "edge_embedding":
@@ -578,9 +614,11 @@ def _channel_choice(reference, budget, schedule, *, cuda):
     from ..equivariant.product_sum import channel_product, product_sum
     from ..nn.md_kernels import GATHER_SCHEDULES
 
-    packed = schedule == "packed_cg"
+    indexed = schedule == "indexed_cg"
+    packed = indexed or schedule == "packed_cg"
     polynomial = schedule == "polynomial"
-    rule = {"joint": "channel_products", "packed_cg": "packed_cg"}.get(schedule, schedule + "_channel_products")
+    rule = schedule if packed else "channel_products" if schedule == "joint" else schedule + "_channel_products"
+    endpoints = set()
     sites, code, domains = [], [], set()
     gated = False
     # On CPU, group row products sharing a right factor together with
@@ -591,6 +629,8 @@ def _channel_choice(reference, budget, schedule, *, cuda):
     def channel_node(n):
         if polynomial:
             return cuda and "polynomial_uuu" in n.meta and n.target is channel_product
+        if indexed:
+            return n.target is channel_product and "indexed_cg" in n.meta
         if packed:
             return "packed_cg" in n.meta
         if "packed_cg" in n.meta and not n.meta.get("analytic_uuu"):
@@ -639,6 +679,9 @@ def _channel_choice(reference, budget, schedule, *, cuda):
                 from ..equivariant._packed_cg import packed_cg
 
                 domains.add(n.meta["packed_cg"])
+                if indexed:
+                    endpoints.add((index, n.meta["indexed_cg"]))
+                    n.kwargs = dict(n.kwargs, indexed=True)
                 n.op, n.target = "call_function", packed_cg
                 n.meta["is_wrapped"] = True
                 continue
@@ -654,10 +697,14 @@ def _channel_choice(reference, budget, schedule, *, cuda):
         return
     version = "v3" if grouped_cpu else "v2" if gated else "v1"
     key = sha256((reference.key["graph_id"] + f"/{rule}/{version}").encode()).hexdigest()
+    trial = dict(graph_id=key, operations=[rule], sites=sites)
+    if indexed:
+        trial["indexed_endpoints"] = [list(pair) for pair in sorted(endpoints)]
+    # A changed degree distribution can change the padded matrix shapes.
+    # Keep indexed projections out of the interpolated edge-count policy.
     return replace(reference, blocks=tuple(code), node_local=domains == {"node"},
-                   edge_kernel=not (packed or polynomial) or domains == {"edge"},
-                   atomic_products=atomic,
-                   key=dict(graph_id=key, operations=[rule], sites=sites))
+                   edge_kernel=not indexed and (not (packed or polynomial) or domains == {"edge"}),
+                   atomic_products=atomic, key=trial)
 
 
 def _mixed_shapes(model):
@@ -766,7 +813,9 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         if not cuda and all(p.device.type == "cpu" for p in model.parameters()):
             # A complete bank can also cover a simple scalar readout.
             # Try it before the trial that only accelerates the latter.
-            layouts = ("packed_cg", "joint", "bmm", "grouped")
+            layouts = ("packed_cg", "indexed_cg", "joint", "bmm", "grouped")
+            if recorded is not None and "indexed_cg" not in recorded:
+                layouts = tuple(k for k in layouts if k != "indexed_cg")
         if torch.are_deterministic_algorithms_enabled():
             layouts = tuple(k for k in layouts if k in ("joint", "polynomial"))
         if recorded is not None and "polynomial_channel_products" not in recorded:

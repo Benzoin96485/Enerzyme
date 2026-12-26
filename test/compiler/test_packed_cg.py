@@ -1,9 +1,11 @@
 """Live row-independent channel banks and measured CPU replay."""
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 import torch
+import yaml
 
 from enerzyme.models.mp.equivariant import _packed_cg as packed
 from enerzyme.models.mp.equivariant.e3nn.channel_product import ChannelTensorProduct
@@ -135,3 +137,162 @@ def test_matched_programs_use_the_same_candidate_for_force_loss(name):
     assert row["selected"] and 0 < row["backend_workspace_bytes"] <= policy.workspace_bytes
     torch.testing.assert_close(actual, expected, atol=1.e-10, rtol=1.e-10)
     torch.testing.assert_close([p.grad for p in model.parameters()], gradients, atol=1.e-9, rtol=1.e-9)
+
+
+@pytest.mark.parametrize("channels", [True, False])
+@pytest.mark.parametrize("kind", ["regular", "scalar", "split", "permuted"])
+def test_shared_endpoint_preserves_rows_and_second_derivatives(kind, channels):
+    torch.manual_seed(41)
+    layer = ChannelTensorProduct("1o+2e", "0e+1o+2e", "0e" if kind == "scalar" else "0e+1o+2e", 3, channels).double()
+    nodes = 11
+    index = torch.arange(nodes).repeat_interleave(5)
+    if kind == "split":
+        # One long row, short rows and empty rows.
+        index = torch.tensor([2] * 44 + [3, 10] * 4)
+    if kind != "regular":
+        index = index[torch.randperm(len(index))].to(torch.int32)
+        index[::2] -= nodes
+    x = torch.randn(len(index), layer.pair_width, 2, dtype=torch.double)[..., 1].requires_grad_()
+    y = torch.randn(nodes, layer.environment_width, 2, dtype=torch.double)[..., 0].requires_grad_()
+    dx, dy = torch.randn_like(x), torch.randn_like(y)
+
+    def check(z):
+        gx, gy = torch.autograd.grad(z.square().sum(), (x, y), create_graph=True)
+        loss = (gx * dx).sum() + (gy * dy).sum()
+        return z, gx, gy, torch.autograd.grad(loss, (x, y, *layer.parameters()))
+
+    opts = dict(right_index=index, indexed=True, python_index=kind != "regular")
+    with patch.object(packed, "backend_workspace") as workspace:
+        actual = check(packed.packed_cg(layer, x, y, budget=1 << 27, **opts))
+    torch.testing.assert_close(actual, check(layer(x, y[index])), atol=1.e-10, rtol=1.e-10)
+    with pytest.raises(RetryProducts):
+        packed.packed_cg(layer, x, y, budget=workspace.call_args.args[1] - 1, **opts)
+    with torch.no_grad():
+        for p in layer.parameters():
+            p.mul_(.4)
+        for b in layer.buffers():
+            if b.is_floating_point():
+                b.mul_(.7)
+    torch.testing.assert_close(check(packed.packed_cg(layer, x, y, budget=1 << 27, **opts)),
+                               check(layer(x, y[index])), atol=1.e-10, rtol=1.e-10)
+
+
+@pytest.mark.parametrize("out", ["0e", "0e+2e"])
+def test_indexed_adjoint_range_before_endpoint_reduction(out):
+    layer = ChannelTensorProduct("0e+2e", "0e+2e", out, 1).float()
+    with torch.no_grad():
+        layer.tp.weight.fill_(.5)
+    x = torch.zeros(800, layer.pair_width, dtype=torch.float32)
+    y = torch.zeros(1, layer.environment_width, dtype=torch.float32)
+    x[:, 0], y[:, 0] = 1.e18, .5
+    idx = torch.zeros(len(x), dtype=torch.long)
+    inputs = x.requires_grad_(), y.requires_grad_(), layer.tp.weight
+    loss = layer(x, y[idx]).square().sum()
+    assert loss.isfinite() and all(t.isfinite().all() for t in torch.autograd.grad(loss, inputs))
+    with pytest.raises(RetryProducts):
+        packed.packed_cg(layer, x, y, right_index=idx, indexed=True, budget=32 << 20)
+
+
+def test_indexed_coupling_guards_fail_before_gather_or_histogram():
+    layer = ChannelTensorProduct("0e+1o+2e", "0e+1o+2e", "0e+2e", 2).float()
+    x, y = torch.randn(4, layer.pair_width), torch.randn(3, layer.environment_width)
+    valid = torch.tensor([0, 1, 1, 2])
+
+    def call(idx=valid, **kw):
+        return packed.packed_cg(layer, x, y, right_index=idx, indexed=True, **kw)
+
+    with patch.object(torch, "bincount", side_effect=AssertionError):
+        for bad in (None, valid[:-1], valid.float(), valid.view(2, 2), valid - 1, valid + 2**55):
+            with pytest.raises(RetryProducts):
+                call(bad, budget=1 << 25)
+        with pytest.raises(RetryProducts):
+            call(valid - 4, python_index=True, budget=1 << 25)
+        with pytest.raises(RetryProducts):
+            call(budget=16)
+    with layer.register_forward_hook(lambda *_: None), pytest.raises(RetryProducts):
+        call(budget=1 << 25)
+    with torch.autocast("cpu"), pytest.raises(RetryProducts):
+        call(budget=1 << 25)
+    assert torch.isfinite(call(budget=1 << 25)).all()
+
+
+def test_private_gather_is_an_independent_measured_choice():
+    _, net = allegro(l_max=2)
+    data = make_batch(random_molecules(46, [4, 6]))
+    policy = FusionPolicy(algebra=True)
+    compile_layers(net, policy=policy)
+    with trace_fusions() as events:
+        expected = evaluate(net, data)
+    before = [p.grad for p in net.parameters()]
+    trials = {tuple(row["workload"].get("operations", [])): row["workload"] for row in events}
+    selected = trials["indexed_cg",]
+    assert selected["graph_id"] != trials["packed_cg",]["graph_id"]
+    assert {e for _, e in selected["indexed_endpoints"]} == {"receiver"} and selected["indexed_layout"]
+    policy._trial = selected
+    with trace_fusions() as hits:
+        observed = evaluate(net, data)
+    row, = [r for r in hits if r["workload"] == selected]
+    assert row["selected"] and 0 < row["backend_workspace_bytes"] <= policy.workspace_bytes
+    torch.testing.assert_close(observed, expected, atol=1.e-10, rtol=1.e-10)
+    torch.testing.assert_close([p.grad for p in net.parameters()], before, atol=1.e-9, rtol=1.e-9)
+    with patch.object(packed, "_indexed_rows", return_value=None), trace_fusions() as misses:
+        reference = evaluate(net, data)
+    torch.testing.assert_close(reference, expected, rtol=0., atol=0.)
+    assert not any(r["selected"] for r in misses if r["workload"] == selected)
+
+
+def test_indexed_example_replay_needs_both_endpoint_layouts():
+    from enerzyme.certification import load_model
+    from .test_recipe_search import batch, measured, step
+
+    path = Path(__file__).resolve().parents[2] / "example/compiler/indexed_channels.yaml"
+    model = load_model(path, dtype=torch.double, init_seed=43).train()
+    compile_layers(model, policy=FusionPolicy(algebra=True))
+    data = batch(6)
+    # Two incoming and outgoing edges per center, grouped by receiver.
+    data.update(idx_i=torch.arange(6).repeat_interleave(2),
+                idx_j=torch.tensor([1, 5, 0, 2, 1, 3, 2, 4, 3, 5, 0, 4]))
+    expected, trials = step(model, data)
+    trial, = [t for t in trials if t["workload"].get("operations") == ["indexed_cg"]]
+    key = trial["workload"]
+    assert key["indexed_endpoints"] == [[0, "receiver"], [0, "sender"]] and len(key["sites"]) == 2
+    profile = dict(measured(trial), algebra=True)
+    compile_layers(model, policy=FusionPolicy(profile))
+    actual, replay = step(model, data)
+    assert [t["workload"] for t in replay if t["selected"]] == [key]
+    torch.testing.assert_close(actual, expected, atol=1.e-9, rtol=1.e-9)
+
+    shuffled = {k: data[k].flip(0) for k in ("idx_i", "idx_j")}
+    changed = data["idx_j"].clone()
+    changed[0] = 2
+    for diff in (shuffled, dict(idx_j=changed)):
+        _, skipped = step(model, dict(data, **diff))
+        assert not any(t["selected"] for t in skipped)
+    compile_layers(model, policy=FusionPolicy(profile, workspace_bytes=1))
+    with patch.object(torch, "bincount", side_effect=AssertionError):
+        _, skipped = step(model, data)
+    assert not any(t["selected"] for t in skipped)
+
+
+def test_indexed_layout_after_block_cutoff():
+    from enerzyme.certification import load_model
+    from .test_recipe_search import batch, measured, step
+
+    path = Path(__file__).resolve().parents[2] / "example/compiler/indexed_channels.yaml"
+    spec = yaml.safe_load(path.read_text())
+    spec["blocks"]["update"]["cutoff"] = 1.3
+    model = load_model(spec, dtype=torch.double, init_seed=43).train()
+    compile_layers(model, policy=FusionPolicy(algebra=True))
+    # Both graphs have 12 parent edges and 6 local edges. Only the
+    # degree histogram distinguishes a chain from a three-armed star.
+    chain = batch(4)
+    chain["Ra"] = torch.zeros(4, 3, dtype=torch.double)
+    chain["Ra"][:, 0] = torch.arange(4)
+    star = dict(chain, Ra=torch.cat((torch.zeros(1, 3), torch.eye(3))).double())
+    _, events = step(model, chain)
+    row, = [t for t in events if t["workload"].get("operations") == ["indexed_cg"]]
+    compile_layers(model, policy=FusionPolicy(dict(measured(row), algebra=True)))
+    _, hits = step(model, chain)
+    _, misses = step(model, star)
+    assert any(t["selected"] for t in hits)
+    assert not any(t["selected"] for t in misses)

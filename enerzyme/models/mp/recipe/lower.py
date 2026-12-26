@@ -665,6 +665,8 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
             source, rows = right.args
             product.args = (*product.args[:2], source, *product.args[3:])
             product.kwargs = dict(right_index=rows, python_index=right.target is operator.getitem)
+            if product.meta.get("packed_cg") == "edge":
+                product.meta["indexed_cg"] = "receiver" if rows is read_i else "sender"
             graph.erase_node(right)
     if any(op.kind in ("degree_mix", "sparse_cg", "exchange_cg", "shared_cg") for op in program.ops):
         from .ladder import trim_unused_packs
