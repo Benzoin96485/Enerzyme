@@ -167,9 +167,13 @@ class _Fact:
     # A packed field can contain both gates and raw channels. Mixing channels
     # drops the partition, while a direct split retains the selected columns.
     columns: tuple[_Fact, ...] = ()
+    # Strictly positive below this radius and zero beyond it. A zero at
+    # the graph boundary alone does not establish a softmax active set.
+    support: float | None = None
+    distance: bool = False
 
-    def via(self, name):
-        return _Fact(self.power, self.reason, (*self.path, name))
+    def via(self, name, *, support=None):
+        return _Fact(self.power, self.reason, (*self.path, name), support=support)
 
 
 @dataclass(frozen=True)
@@ -193,7 +197,7 @@ def _packed(name, columns):
     return _Fact(weakest.power, weakest.reason, (*weakest.path, name), tuple(columns))
 
 
-def _window(name, kind, radius, boundary):
+def _window(name, kind, radius, boundary, *, positive=False):
     if kind == "unclamped_cosine":
         # A bare cosine reopens beyond its first zero. The caller owns the
         # list, so even a wider radius needs a separate check.
@@ -205,10 +209,11 @@ def _window(name, kind, radius, boundary):
         return _Fact(0, "nonzero_radial", (name,))
     if kind not in _POWERS:
         return _Fact(None, "unknown_window", (name,))
+    support = radius if positive else None
     if radius > boundary:
-        return _Fact(0, "window_too_wide", (name,))
+        return _Fact(0, "window_too_wide", (name,), support=support)
     power = 3 if radius < boundary else _POWERS[kind]
-    return _Fact(power, "window" if power else "nonzero_window", (name,))
+    return _Fact(power, "window" if power else "nonzero_window", (name,), support=support)
 
 
 def _weakest(facts):
@@ -232,19 +237,26 @@ def _product(facts):
 
 def _edge(op, name, facts, cutoff):
     kind = op.kind
+    if kind in {"switch_window", "power_window", "windowed_sine", "exp_normal"} and not facts[0].distance:
+        # Scalar type and spelling are insufficient. In particular, a user
+        # instruction may bind bond_length before its first free reference.
+        return _Fact(None, "unverified_distance", (*op.inputs, name))
     if kind in _PRODUCT:
-        return _product(facts).via(name)
-    if kind == "switch_window" and op.inputs == ("bond_length",):
-        # Only a switch on the unmodified distance identifies this boundary.
+        support = None
+        if kind == "mul" and all(f.support is not None for f in facts):
+            support = min(f.support for f in facts)
+        return _product(facts).via(name, support=support)
+    if kind == "switch_window":
         family = "c3" if op.literal["order"] == 3 else "smoothstep"
-        return _window(name, family, op.literal["cutoff"], cutoff)
-    if kind in {"power_window", "windowed_sine"} and op.inputs == ("bond_length",):
+        return _window(name, family, op.literal["cutoff"], cutoff, positive=True)
+    if kind in {"power_window", "windowed_sine"}:
         radius = op.literal["cutoff"]
+        support = radius if kind == "power_window" else None
         if radius > cutoff:
-            return _Fact(0, "window_too_wide", (name,))
+            return _Fact(0, "window_too_wide", (name,), support=support)
         # Ignore the additional sine zero. Modes can be rounded.
         power = op.literal.get("power", 6) if radius == cutoff else 3
-        return _Fact(power, "window", (name,))
+        return _Fact(power, "window", (name,), support=support)
     if kind == "gated_mlp":
         # The value branch has a zero-preserving activation. LayerNorm can
         # introduce a shift. Batch statistics can also couple surviving rows.
@@ -274,7 +286,8 @@ def _edge(op, name, facts, cutoff):
     if kind in _MIX:
         return _weakest(facts).via(name)
     if kind in _PRESERVE:
-        return facts[0].via(name)
+        positive = kind in {"scale", "divide"} and isinstance(op.literal, (int, float)) and op.literal > 0
+        return facts[0].via(name, support=facts[0].support if positive else None)
     if kind == "exp_normal":
         return _window(name, "cosine", op.literal["cutoff_sr"], cutoff)
     if kind in _AFFINE:
@@ -514,11 +527,14 @@ def _input_window(spec, windows, cutoff, block_cutoff=None):
         return _Fact(None, "external_window", (field,))
     kind = "polynomial_p" if spec.get("window_exponent") else spec.get("window_kind", "cosine")
     radius = block_cutoff or spec.get("window_cutoff", spec["cutoff"])
-    return _window("window", *(windows.get(field) or (kind, radius)), cutoff)
+    return _window("window", *(windows.get(field) or (kind, radius)), cutoff, positive=True)
 
 
 def _inputs(spec, program, cutoff, windows):
     facts = {"window": _input_window(spec, windows, cutoff, program.cutoff)}
+    for key, domain in (("bond_length", "edge"), ("fragment_distance", "fragment_edge")):
+        if key in program.fixed_inputs and program.ports[key].domain == domain:
+            facts[key] = _Fact(0, "ungated_message", (key,), distance=True)
     for key in ("rbf", "edge_embedding", "edge_radial_features"):
         if key != "rbf" and key not in spec.get("embedding_inputs", {}):
             continue
@@ -537,7 +553,7 @@ def _inputs(spec, program, cutoff, windows):
     return facts
 
 
-def _attention(op, args, emit):
+def _attention(op, args, emit, boundary):
     """Check surviving weights and the joint zero-mass limit separately."""
     if op.kind == "softmax_receiver":
         emit(_Fact(0, "softmax_denominator", (op.inputs[0],)), role="denominator")
@@ -572,11 +588,52 @@ def _attention(op, args, emit):
         emit(_Fact(None, "unknown_normalization", (op.inputs[1],)))
         return _Fact(None, "unknown_normalization", (op.name,))
     emit(gate, role="denominator", normalization=mode, positive_null_mass=bool(options.get("null_mass")))
-    if options.get("null_mass"):
+    # A row masked out on an open interval is identically zero there.
+    # Its actual last-neighbor limit is checked at the inner radius.
+    if options.get("null_mass") or (gate.support is not None and gate.support < boundary):
         return gate.via(op.name)
-    # Even with epsilon added *after* subtracting the maximum, the sole
-    # remaining edge has normalized weight ~1. A subsequent gate can fix it.
+    # With u_i = exp(s_i) w_i, the denominator in unshifted units is
+    # sum(u) + c + eps * max(c, max(u)). Only c is a positive lower bound.
+    # For c=0 the sole active edge has weight 1/(1+eps) until it vanishes.
     return _Fact(0, "last_neighbor", (op.name,))
+
+
+def _attention_boundaries(program, values, boundary, record, trace):
+    """Check a change in positive softmax masses inside a larger fixed graph."""
+    masks = {}
+    for op in program.ops:
+        if op.kind != "attention" or (op.literal or {}).get("normalization", "softmax") != "softmax":
+            continue
+        gate = values.get(op.inputs[1])
+        if gate is None or not gate.power:
+            continue  # Already unguarded or unresolved at the list boundary.
+        if gate.support is None:
+            # A signed feature can cross zero anywhere, even if it has a
+            # perfect outer gate. segment_softmax tests envelope > 0.
+            record("short", boundary, _Fact(None, "unknown_attention_support", (*gate.path, op.name)),
+                   operation=op.kind, output=op.name, role="active_set")
+        elif gate.support < boundary:
+            masks.setdefault(gate.support, set()).add(op.name)
+
+    for radius, roots in masks.items():
+        # Only the normalization and its dependent rows change here.
+        # Do not require unrelated sums to vanish at an internal mask.
+        affected = set(roots)
+        for op in program.ops:
+            if any(k in affected and program.ports[k].domain != "node" for k in op.inputs):
+                affected.update(op.outputs)
+
+        def check(graph, cutoff, fact, *, affected=affected, **where):
+            if where.get("output") in affected:
+                record(graph, cutoff, fact, **where)
+
+        # Re-evaluate both the denominator and the eventual message gate
+        # here. A later window protects the last row, never the other rows'
+        # normalization. State powers at the outer cutoff cannot be reused.
+        inner = trace("shared", radius, {}, check)
+        for key in program.returns:
+            if key in affected and program.ports[key].domain == "edge" and key in inner:
+                record("short", radius, inner[key], operation="attention", output=key, role="edge_state")
 
 
 @dataclass(frozen=True)
@@ -813,7 +870,7 @@ def _block(program, carry, inputs, radii, record, region, spec, views):
             graph = "fragment" if op.kind == "fragment_residual" else "short"
             emit(_empty_limit(op, updates), role="empty_graph")
         elif op.kind in {"attention", "softmax_receiver"}:
-            values[op.name] = _attention(op, args, emit)
+            values[op.name] = _attention(op, args, emit, radii[graph])
         else:
             for name in op.outputs:
                 domain = program.ports[name].domain
@@ -831,17 +888,58 @@ def _block(program, carry, inputs, radii, record, region, spec, views):
     return values
 
 
+_FIELD_INPUTS = ("idx_i", "idx_j", "vij_lr")
+
+
+def _field_kernel(model):
+    """Resolve the recipe geometry or the equivalent live native operator."""
+    if isinstance(model, dict):
+        return model.get("multipoles")
+    from torch.nn import ModuleList
+    from ..nonlocal_.pima import PIMABlock
+    from .geometry import Geometry
+
+    geometry = getattr(getattr(model, "embed", None), "geometry", None)
+    if type(geometry) is Geometry:
+        return geometry.multipoles
+    blocks = getattr(model, "blocks", ())
+    if isinstance(blocks, (ModuleList, list, tuple)) and blocks:
+        block = blocks[-1]
+        if type(block) is PIMABlock and block.input_fields == _FIELD_INPUTS:
+            return dict(cutoff=block.cutoff, charges=block.charge is not None, backend=block.backend,
+                        switch_width=block.switch_width)
+    return None
+
+
+def _field_boundary(model, options, external_cutoff):
+    cutoff = options["cutoff"]
+    if external_cutoff is not None and external_cutoff < cutoff:
+        return external_cutoff, _Fact(0, "truncated_pair_term", ("input_pairs", "field_operator"))
+    if not options.get("switch_width"):
+        return cutoff, _Fact(0, "hard_multipole_cutoff", ("field_operator",))
+    # The same quintic multiplies every charge/dipole component in the
+    # dense and sparse kernels. Do not infer a taper from stale metadata.
+    kernel = _field_kernel(model)
+    defaults = dict(charges=False, backend="auto", switch_width=0.)
+    if not isinstance(kernel, dict) or {**defaults, **kernel} != {**defaults, **options}:
+        return cutoff, _Fact(None, "unverified_multipole_kernel", ("field_operator",))
+    return cutoff, _window("field_operator", "smoothstep", cutoff, cutoff)
+
+
 def input_pair_consumers(model):
-    """Post-Core terms that read the original list independently of the local cutoff."""
+    """Terms that read the original pair list independently of the local cutoff."""
+    result = []
+    field = _field_kernel(model)
+    if isinstance(field, dict):
+        result.append(dict(layer="multipole_field", fields=list(_FIELD_INPUTS), radius=field.get("cutoff")))
     if not getattr(model, "post_sequence", ()):
-        return []
+        return result
     from ...layers.electrostatics import ElectrostaticEnergyLayer, WeightedCoulombEnergyLayer
     from ...layers.dispersion.grimme_d3 import GrimmeD3EnergyLayer
     from ...layers.dispersion.grimme_d4 import GrimmeD4EnergyLayer
     from ...layers.dispersion.ts_qdo import TSQDODispersionEnergyLayer
 
     pairs = {"idx_i", "idx_j", "idx_i_lr", "idx_j_lr", "Dij_lr", "vij_lr", "offsets"}
-    result = []
     for layer in model.post_sequence:
         mapping = getattr(layer, "_name_mapping", {})
         fields = {mapping.get(k, k) for k in getattr(layer, "_input_fields", ())}
@@ -865,7 +963,7 @@ def explain_continuity(model, *, order=1, max_neighbors=None, external_cutoff=No
 
     Order 0/1/2 requests continuity of energy/forces/Hessian at graph changes.
     Supply an external neighbor cap if the graph was truncated outside the model.
-    For edge_set=lr or post-Core terms reading the original pair list,
+    For edge_set=lr or field and post-Core terms reading the original pair list,
     external_cutoff declares the actual input list radius.
     A guarded report is conditional on smooth fixed-graph operations and on the
     specified graph construction. It covers exposed recipe reductions and
@@ -923,6 +1021,8 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
 
     if external_cutoff is not None:
         for reader in readers:
+            if reader["layer"] == "multipole_field":
+                continue  # Checked with the kernel at each consuming operation.
             # A smooth local message says nothing about a separate Coulomb
             # or dispersion path. Only check truncation by the *input* list.
             radius = reader.get("radius")
@@ -939,7 +1039,9 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
         record("short", None, _Fact(None, "missing_recipe", ()))
     else:
         state, programs = check_recipe(spec)
-        cutoff = (external_cutoff or spec["cutoff"]) if external else min([spec["cutoff"], *radii])
+        cutoff = external_cutoff or spec["cutoff"]
+        if not external:
+            cutoff = min([cutoff, spec["cutoff"], *radii])
         fragments = spec.get("fragments", {})
         if fragments and fragments["mode"] != "precomputed":
             record("fragment", fragments["cutoff"], _Fact(None, "changing_fragments", ("fragments",)))
@@ -986,6 +1088,8 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
                 output="chi",
             )
         triplet_cutoff = spec.get("triplets", {}).get("cutoff", cutoff)
+        if "multipoles" in spec:
+            field_radius, field = _field_boundary(model, spec["multipoles"], external_cutoff)
         for step, block in enumerate(spec["schedule"] * (repeats or 1)):
             program = programs[block]
             boundary = min(cutoff, program.cutoff or cutoff)
@@ -993,18 +1097,10 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
             if "clouds" in spec:
                 _cloud_block(program, spec["cutoff"], sink)
                 continue
-            # The shared pair operator is built from the long list. Its inverse
-            # powers retain finite one-sided values at the hard outer radius.
             if "multipoles" in spec:
                 for op in program.ops:
                     if op.kind == "multipole_field":
-                        sink(
-                            "long",
-                            spec["multipoles"]["cutoff"],
-                            _Fact(0, "hard_multipole_cutoff", ("field_operator", op.name)),
-                            operation=op.kind,
-                            output=op.name,
-                        )
+                        sink("long", field_radius, field.via(op.name), operation=op.kind, output=op.name)
 
             # Evaluate the same edge expressions at the actual boundary of
             # each graph. An outer window is generally nonzero at an inner cutoff.
@@ -1013,21 +1109,27 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
                 if triplet_cutoff < boundary
                 else (("shared", boundary),)
             )
-            for region, radius in regions:
+
+            def trace(region, radius, previous, emit):
                 inputs = _inputs(spec, program, radius, windows)
                 inputs.update(_triplet_inputs(spec, windows, radius, inputs["rbf"]))
                 if views:
                     inputs.update(views.inputs(program))
-                values = _block(
+                return _block(
                     program,
-                    carry.get(region, {}),
+                    previous,
                     inputs,
                     {"short": radius, "fragment": fragments.get("cutoff")},
-                    sink,
+                    emit,
                     region,
                     spec,
                     views,
                 )
+
+            for region, radius in regions:
+                values = trace(region, radius, carry.get(region, {}), sink)
+                if region != "inside":
+                    _attention_boundaries(program, values, radius, sink, trace)
                 carry[region] = {
                     key: values[ret]
                     for key, ret in zip(state, program.returns)

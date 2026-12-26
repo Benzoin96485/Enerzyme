@@ -223,24 +223,45 @@ the projected channels and takes the form
 :math:`x=1` starts with :math:`(\pi q)^2(1-x)^2/4`. Increasing the
 exponent changes the prefactor while the order stays two.
 
+The argument of the radial function matters. If ``exp_normal`` uses
+a window at :math:`R` but receives :math:`d/2`, the function sees
+:math:`R/2` at the graph boundary. Its zero at :math:`R` does not
+protect that graph. The compiler follows the actual distance input.
+Giving another scalar the name ``bond_length`` provides no guarantee.
+An explicit geometric gate can still protect the final message.
+
 Normalization needs a separate check
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Removing a neighbor can change *all* the other weights. Consider
+Removing a neighbor can change *all* the other weights. For the
+``softmax`` option, let :math:`u_{ij}=w_{ij}\exp(s_{ij})` on active
+rows and zero on inactive rows. The null mass is :math:`c` and the
+numerical regularizer is :math:`\epsilon`. Undoing the implementation's
+maximum subtraction gives, for a nonempty active set,
 
 .. math::
 
-   a_{ij}=\frac{w_{ij}\exp(s_{ij})}
-                 {c+\sum_{k\in\mathcal N_i} w_{ik}\exp(s_{ik})}.
+   a_{ij}=\frac{u_{ij}}
+      {c+\sum_{k\in\mathcal N_i}u_{ik}
+         +\epsilon\max(c,\max_{k\in\mathcal N_i}u_{ik})}.
 
-For a positive null mass :math:`c`, both the disappearing numerator and
-its contribution to the denominator contain the window. With :math:`c=0`,
-the last neighbor has weight one until it disappears. A small epsilon
-after maximum subtraction cannot replace the null mass. In
-``example/compiler/attention_so2.yaml`` a second window on the normalized
-weight protects this case. With plain ``softmax_receiver``, a window
-applied only after normalization leaves the denominator exposed.
-Likewise, ``mean_receiver`` divides by the changing integer degree.
+A positive null mass bounds the denominator below by :math:`c`. With
+:math:`c=0`, the last active neighbor has weight
+:math:`1/(1+\epsilon)` until it disappears. A small epsilon cannot
+replace the null mass. In ``example/compiler/attention_so2.yaml`` a
+second window on the normalized weight protects this case. With plain
+``softmax_receiver``, a window applied only after normalization leaves
+the denominator exposed. Likewise, ``mean_receiver`` divides by the
+changing integer degree.
+
+Check the radius at which a row first becomes inactive. A softmax
+gate at 3 Å can lose its last neighbor while the graph still contains
+the edge up to 5 Å. In a two-atom FP64 control with a 5 Å output gate,
+the work residual near 3 Å was 0.122 in model units. Moving the output
+gate to 3 Å or setting ``null_mass=1`` reduced it below
+:math:`10^{-12}`. When another neighbor survives, a first-order zero
+in the denominator can still cause a force jump. A quadratic output
+window on the departing row alone cannot correct the surviving row.
 
 Several neighbors can approach the cutoff together. With no null mass,
 two equal logits, window values :math:`t_1^p,t_2^p` and fixed scalar
@@ -632,6 +653,24 @@ For trajectory replay this value controls the actual parent list rebuilt
 for each probe. ``--probe-cutoff`` selects a reported boundary to inspect.
 Without a declared input radius the topology stays unresolved. If an
 optional layer is unavailable, the recipe-only result remains partial.
+
+A multipole field can read the original list even when local messages
+use a shorter cutoff. At field radius :math:`R` with positive switch
+width :math:`h`, the dense and sparse PiMA kernels multiply the charge,
+charge–dipole and dipole–dipole terms by
+
+.. math::
+
+   x=\operatorname{clip}((R-r)/h,0,1),\qquad
+   w=x^3(10-15x+6x^2).
+
+The triple zero protects the first two derivatives at :math:`R`.
+This conclusion requires a matching live kernel and a list reaching
+the field radius. A shorter list truncates the interaction early.
+A zero switch width leaves a hard cutoff. Local message paths have
+their own checks. A smooth long-range field cannot fix a short-range
+jump. The numerical examples and counterexamples are in
+:file:`test/recipes/test_continuity_provenance.py`.
 
 Consider an alternative design
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -567,7 +567,7 @@ def calibrate_continuity(
         for i, c in enumerate(report["checks"])
         if c["graph"] in {"short", "triplet", "bond_angle"}
         or c["graph"].startswith(("edges:", "angles:", "torsions:"))
-        or c["reason"] == "hard_multipole_cutoff"
+        or c.get("operation") == "multipole_field"
         or (c["graph"] == "long" and external_cutoff is not None)
     }
     cutoffs = {c["cutoff"] for c in atomic.values() if c["cutoff"] is not None}
@@ -592,7 +592,10 @@ def calibrate_continuity(
     # A Core can have finite range while its physical readout needs
     # the complete molecule. Trimming all inputs to the Core radius would
     # introduce an artificial discontinuity in the contact measurement.
-    full = evaluate is None and bool(report.get("input_pair_consumers")) and external_cutoff is None
+    # A multipole field has a known finite kernel radius already in cutoffs.
+    full = evaluate is None and external_cutoff is None and any(
+        reader["layer"] != "multipole_field" for reader in report.get("input_pair_consumers", ())
+    )
     if evaluate is None and cell is not None and not stress and requires_cell(model):
         raise ValueError("This model reads the cell or PBC flags. Supply a periodic evaluate callback or request stress.")
     if full:
