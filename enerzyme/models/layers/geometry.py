@@ -16,6 +16,18 @@ def radial_distance(displacement: Tensor) -> Tensor:
     return (work.square().sum(dim=-1) + 3e-30).sqrt().to(displacement.dtype)
 
 
+def _cpu_coordinate_rows(positions: Tensor, index: Tensor) -> Tensor:
+    # Parallel advanced-index backward can accumulate repeated atoms in a
+    # different order on each call. Keep the existing graph for CPU Inductor,
+    # which can fuse the two index_select pullbacks incorrectly.
+    if (torch.compiler.is_compiling() or torch.jit.is_tracing() or torch.jit.is_scripting()
+            or not isinstance(index, Tensor) or index.ndim != 1 or index.dtype not in (torch.int32, torch.int64)):
+        return positions[index]
+    # Wrap once so indices below -N still fail the bounds check.
+    rows = torch.where(index < 0, index + positions.size(0), index)
+    return positions.index_select(0, rows)
+
+
 class DistanceLayer(BaseFFLayer):
     '''
     Compute the distance between atoms
@@ -46,9 +58,9 @@ class DistanceLayer(BaseFFLayer):
 
         Dij: Float tensor of distances, shape [N_pair * batch_size]
         '''
-        if Ra.device.type == "cpu":  # indexing is faster on CPUs
-            Ri = Ra[idx_i]
-            Rj = Ra[idx_j]
+        if Ra.device.type == "cpu":
+            Ri = _cpu_coordinate_rows(Ra, idx_i)
+            Rj = _cpu_coordinate_rows(Ra, idx_j)
         else:
             Ri = Ra.gather(0, idx_i.view(-1, 1).expand(-1, 3))
             Rj = Ra.gather(0, idx_j.view(-1, 1).expand(-1, 3))

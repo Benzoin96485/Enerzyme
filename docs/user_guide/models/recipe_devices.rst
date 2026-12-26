@@ -722,6 +722,16 @@ were 4.25 to 8.00 kcal/(mol Å). The tight numerical limit here
 tests a proposed implementation contract. Choose it separately from
 the accuracy needed for the application.
 
+Repeat the reference on the **same input** before interpreting a
+paired discrepancy. For example, a two-thread CPU run of Equiformer V3
+had identical energy but eight distinct forces in eight evaluations.
+Multiple edges contributing to one atom reached its coordinate
+gradient in different orders. Selecting coordinate rows with
+``index_select`` in eager CPU execution made all eight calls agree
+for both the native and recipe implementations. Captured graphs and
+other devices use separate implementations. Repeat controls are
+still necessary when the thread count or runtime changes.
+
 Why did a force control fail?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
