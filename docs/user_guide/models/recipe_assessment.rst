@@ -831,6 +831,15 @@ missing evidence. A disconnected loss leaves training time
 unavailable. For a paired comparison, use controls that both
 models can evaluate fully.
 
+If a reference drifts, ``sample.partial_references`` records the worst
+comparison with a stable reference for each affected metric, or
+``null`` if none qualified. The raw maxima remain in
+``sample.fp64_predictions`` or ``sample.training_gradients``. A verified
+violation on another frame or training batch still fails the limit.
+Otherwise the direct metric is withheld for review. Paired comparisons
+reject partial references because the two models may have different
+sets of stable controls.
+
 The helper rejects changes of limits, input radius, neighbor cap, graphs,
 labels, control frames, weight freezing, timing mode, target, reference
 target, precision or supervised objective and normalization. Compare

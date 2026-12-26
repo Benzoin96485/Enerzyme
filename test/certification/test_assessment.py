@@ -1957,3 +1957,89 @@ def test_unconnected_batch_gradient_stays_unknown(monkeypatch):
     r = assess(model, dataset=[WATER, WATER], all_frames=True, check_batch=True)
     assert r["status"] == "review" and "batch_cross_Fa" in r["missing"]
     assert "batch_cross_Fa" not in r["metrics"] and "disconnected" in r["sample"]["batch_check"]
+
+
+@pytest.mark.parametrize("gap", [0., .2])
+def test_fp64_prediction_drift_is_local_to_one_frame(monkeypatch, gap):
+    from enerzyme.diagnostics import assessment, compare_assessments
+
+    original = assessment._pose
+    count = 0
+
+    def drift(model, graph, q, **kwargs):
+        nonlocal count
+        e, f = original(model, graph, q, **kwargs)
+        if kwargs.get("require_double"):
+            if graph["Q"].item():
+                count += 1
+                f = f + count  # the larger apparent error has a moving reference
+            else:
+                f = f + gap
+        return e, f
+
+    monkeypatch.setattr(assessment, "_pose", drift)
+    good, bad = dict(WATER, Q=0), dict(WATER, Q=1)
+    for i, frames in enumerate(([good, bad], [bad, good])):
+        count = 0
+        r = assess(EXAMPLE, dtype=torch.float, dataset=frames, all_frames=True,
+                   limits={"fp64_Fa": .01, "fp64_E": 1.})
+        assert r["status"] == ("fail" if gap else "review")
+        assert r["exceeded"] == (["fp64_Fa"] if gap else [])
+        assert "unstable_fp64_Fa" in r["review"] and "fp64_E" in r["metrics"]
+        assert r["sample"]["fp64_predictions"]["fp64_Fa"]["frame"] == 1 - i
+        assert r["sample"]["partial_references"]["fp64_Fa"]["frame"] == i
+        assert "fp64_Fa with stable references only" in assessment._summary(r)
+        if gap:
+            assert r["metrics"]["fp64_Fa"] == pytest.approx(3 * gap, abs=1.e-4)
+        else:
+            assert "fp64_Fa" in r["missing"] and "fp64_Fa" not in r["metrics"]
+        with pytest.raises(ValueError, match="Incomplete reference"):
+            compare_assessments(r, r)
+
+
+@pytest.mark.parametrize("device", [False, True])
+@pytest.mark.parametrize("gap", [0., .2])
+def test_gradient_drift_is_local_to_one_step(monkeypatch, device, gap):
+    from importlib import import_module
+    from enerzyme.diagnostics import compare_assessments
+
+    benchmark = import_module("enerzyme.diagnostics.benchmark")
+    original = benchmark._training_gradients
+    key = "device_dL" if device else "fp64_dL"
+    limits = {key: .01}
+    if device:
+        limits["device_repeat_dL"] = .4  # exceed only the tighter direct budget
+    reference = None
+
+    def gradients(model, graph, **kwargs):
+        nonlocal reference
+        if reference is None:
+            reference = model
+        noisy = bool(graph["Q"][0])
+        for j, grads in enumerate(original(model, graph, **kwargs)):
+            first = next(iter(grads.values()))
+            if model is reference:
+                first.fill_(1.5 if noisy and j else 1.)
+            else:
+                first.fill_(3. if noisy else 1. + gap)
+            yield grads
+
+    monkeypatch.setattr(benchmark, "_training_gradients", gradients)
+    good, bad = dict(WATER, Q=0), dict(WATER, Q=1)
+    for i, frames in enumerate(([good, bad], [bad, good])):
+        reference = None
+        batch = [f for f in frames for _ in range(2)]
+        r = assess(EXAMPLE, dtype=torch.float, dataset=batch, all_frames=True, mode="train", train_batch_size=2,
+                   reference_device="cpu" if device else None, limits=limits)
+        assert r["status"] == ("fail" if gap else "review")
+        assert r["exceeded"] == ([key] if gap else [])
+        assert ("unstable_reference_gradient" if device else "unstable_fp64_gradient") in r["review"]
+        indices = ([0, 1], [2, 3])
+        assert r["sample"]["training_gradients"][key]["frames"] == indices[1 - i]
+        assert r["sample"]["partial_references"][key]["frames"] == indices[i]
+        if gap:
+            assert r["metrics"][key] == pytest.approx(gap / 2)
+        else:
+            assert key in r["missing"] and key not in r["metrics"]
+        with pytest.raises(ValueError, match="Incomplete reference"):
+            compare_assessments(r, r)

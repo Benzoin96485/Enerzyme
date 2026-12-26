@@ -23,6 +23,11 @@ from .labels import graph_and_labels, label_arguments, model_targets, training_b
 # the requested entry from control_maxima as a metric.
 _ACTIONS = ("rotation", "inversion", "translation", "reverse_atoms", "shuffle_atoms", "reverse_edges")
 _ACTION_METRICS = {f"{a}_{k}": (a, k) for a in _ACTIONS for k in ("E", "Fa", "stress")}
+_REPEATED = {
+    "fp64_dL": ("fp64_repeat_dL", "unstable_fp64_gradient"),
+    "device_dL": ("device_repeat_dL", "unstable_reference_gradient"),
+    **{f"fp64_{k}": (f"fp64_repeat_{k}", f"unstable_fp64_{k}") for k in ("E", "Fa", "stress")},
+}
 _POSE_LIMITS = tuple(prefix + field for prefix in ("fp64_", "fp64_repeat_") for field in ("E", "Fa", "stress"))
 _LIMITS = {
     "Labels": ("energy_mae_per_atom", "force_mae", "stress_mae"),
@@ -140,8 +145,12 @@ def _gradient_probe(model, graph, frame, scale):
     return result
 
 
-def _check_predictions(rows, high, rounded, calls, fields, index, scale):
-    """Check both identity calls and return the first FP64 control force for replay."""
+def _comparison_gap(row):
+    return row["value"] if "value" in row else row["worst"]["error"]
+
+
+def _check_predictions(high, rounded, calls, fields, index, scale):
+    """Check both identity calls on this frame and keep the first FP64 force for replay."""
     import torch
 
     from ..models.mp.recipe.precision_report import _format, _prepare
@@ -150,6 +159,7 @@ def _check_predictions(rows, high, rounded, calls, fields, index, scale):
         args = _prepare(rounded, *_format(high), None)
         return _pose(high, args, torch.eye(3, dtype=torch.double), require_double=True)
 
+    rows = {}
     reference = evaluate()
     for name, run, values in (("fp64_", 0, calls[0]), ("fp64_", 1, calls[1]), ("fp64_repeat_", 1, evaluate())):
         for field, x, y, gap in zip(fields, values, reference, _gaps(values, reference), strict=True):
@@ -162,7 +172,7 @@ def _check_predictions(rows, high, rounded, calls, fields, index, scale):
                 component = int(delta.abs().argmax())
                 rows[key] = dict(value=value, frame=index, repetition=run,
                                  shape=list(x.shape), index=component, difference=float(delta[component]) * scale)
-    return reference[1]
+    return reference[1], rows
 
 
 def _explain_force(model, high, witness, scale):
@@ -437,6 +447,27 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     batch_check = dict(pairs=0)
     checked, checked_pairs, nonzero, cyclic_shuffles = 0, 0, 0, 0
     eye = torch.eye(3, dtype=torch.double)
+
+    stable, drift = {}, set()
+
+    def collect(maxima, rows):
+        # Keep the raw maxima for diagnosis. Qualify each direct comparison
+        # using repeats of that same pose or collated training step.
+        for key, row in rows.items():
+            if key not in maxima or _comparison_gap(row) > _comparison_gap(maxima[key]):
+                maxima[key] = row
+            if key not in _REPEATED or (key not in limits and not key.endswith("_dL")):
+                continue
+            repeat, _ = _REPEATED[key]
+            cap = 1.e-8 if key == "fp64_dL" else math.inf
+            bound = min(cap, limits.get(key, math.inf), limits.get(repeat, math.inf))
+            if repeat not in rows:
+                continue
+            if _comparison_gap(rows[repeat]) > bound:
+                drift.add(key)
+            elif key not in stable or _comparison_gap(row) > _comparison_gap(stable[key]):
+                stable[key] = row
+
     def compare_pose(net, fmt, label, worst):
         args = _prepare(graph, *fmt, eye)
         if monitor:
@@ -493,9 +524,10 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             )
             if witness is not None:
                 rounded = _prepare(graph, device, dtype, eye)
-                reference_force = _check_predictions(precision, high, rounded,
-                                                     (predictions, witness.pop("identity_repeat")),
-                                                     observables, index, scale)
+                reference_force, frame = _check_predictions(
+                    high, rounded, (predictions, witness.pop("identity_repeat")), observables, index, scale
+                )
+                collect(precision, frame)
                 if witness["base"] is graph:
                     witness.update(frame=index, rounded_force=reference_force)
             force = predictions[1]
@@ -543,9 +575,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 if isinstance(exc, DisconnectedLoss):
                     time_step = False
             else:
-                for k, row in comparisons.items():
-                    if k not in gradients or row["worst"]["error"] > gradients[k]["worst"]["error"]:
-                        gradients[k] = dict(**ids, **row)
+                collect(gradients, {k: dict(**ids, **row) for k, row in comparisons.items()})
         if check and mode == "md":
             with md_inference_kernels(False):
                 compare_pose(model, (device, dtype), "kernel", worst_kernel)
@@ -658,6 +688,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         result["neighborhood"] = monitor.report()
     if precision:
         result["fp64_predictions"] = precision
+    if drift:
+        result["partial_references"] = {key: stable.get(key) for key in sorted(drift)}
     if worst_labels:
         result["label_witnesses"] = worst_labels
     if ref is not None:
@@ -1002,36 +1034,21 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                     metrics[key] = row["value"]
     if not all(map(math.isfinite, metrics.values())):
         raise ValueError("Nonfinite assessment metric.")
-    unstable = metrics.get("fp64_repeat_dL", 0.) > min(
-        1.e-8, limits.get("fp64_dL", math.inf), limits.get("fp64_repeat_dL", math.inf)
-    )
-    if unstable:
-        # The observed gap is still in the sample. Do not judge the target
-        # against a control that fails its own repeatability check.
-        metrics.pop("fp64_dL", None)
-    unstable_device = metrics.get("device_repeat_dL", 0.) > min(
-        limits.get("device_dL", math.inf), limits.get("device_repeat_dL", math.inf)
-    )
-    if unstable_device:
-        metrics.pop("device_dL", None)
-    unstable_poses = []
-    checks = report.get("sample", {}).get("fp64_predictions", {})
-    # Keep the observations even when the reference itself drifts beyond
-    # the requested budget. In that case the target gap is inconclusive.
-    for field in observables:
-        key, repeat = "fp64_" + field, "fp64_repeat_" + field
-        if repeat in checks and repeat in limits:
-            metrics[repeat] = checks[repeat]["value"]
-        if key in checks and key in limits:
-            if checks[repeat]["value"] > min(limits[key], limits.get(repeat, math.inf)):
-                unstable_poses.append("unstable_" + key)
-            else:
-                metrics[key] = checks[key]["value"]
+    sample = report.get("sample", {})
+    review = [k for k, v in proof.checks.items() if v["status"] != "certified"]
+    for key, row in sample.get("fp64_predictions", {}).items():
+        if key in limits:
+            metrics[key] = row["value"]
+    for key, row in sample.get("partial_references", {}).items():
+        review.append(_REPEATED[key][1])
+        # A stable counterexample disproves a limit, even when other
+        # references drift. Partial coverage can never establish a pass.
+        if row is not None and _comparison_gap(row) > limits.get(key, math.inf):
+            metrics[key] = _comparison_gap(row)
+        else:
+            metrics.pop(key, None)
     failed = [k for k, threshold in limits.items() if k in metrics and metrics[k] > threshold]
     missing.extend(k for k in limits if k not in metrics)
-    review = [k for k, v in proof.checks.items() if v["status"] != "certified"]
-    review.extend(unstable_poses)
-    sample = report.get("sample", {})
     if "first_periodic_molecular_graph" in sample:
         review.append("molecular_pairs_in_cell")
     if proof.metadata.get("weights_changed") and (sample.get("labels") or trajectory is not None):
@@ -1049,10 +1066,6 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     if (dataset is not None and not report["sample"]["nonzero_force_controls"]
             and metrics["symmetry_Fa"] == metrics["repeat_Fa"] == 0):
         review.append("zero_force_controls")
-    if unstable:
-        review.append("unstable_fp64_gradient")
-    if unstable_device:
-        review.append("unstable_reference_gradient")
     if (dataset is not None or trajectory is not None) and any(
         term.get("requires") == "one_direction_per_pair"
         for group in ("pair_energies", "input_pair_consumers") for term in report["continuity"][group]
@@ -1156,6 +1169,8 @@ def compare_assessments(baseline, candidate):
         raise ValueError("Missing comparison evidence. Check weights, labels and timing options.")
     for report in (baseline, candidate):
         sample = report.get("sample", {})
+        if sample.get("partial_references"):
+            raise ValueError("Incomplete reference coverage. Compare on common stable controls.")
         if (("reason" in sample.get("batch_check", {}) and any(k.startswith("batch_") for k in report["metrics"]))
                 or ({"failure", "reason"}.intersection(sample.get("training_gradients", {}))
                     and any(k.endswith("_dL") for k in report["metrics"]))):
@@ -1416,6 +1431,12 @@ def _summary(report):
             row = data["fp64_predictions"]["fp64_Fa"]
             lines.append(f"  Original pose vs FP64  force gap {row['value']:.5g} on frame {row['frame']}  "
                          f"call {row['repetition'] + 1}  component {row['index']} changed by {row['difference']:.5g}")
+        for key, stable in data.get("partial_references", {}).items():
+            if stable is None:
+                lines.append(f"  No stable reference for {key}")
+            else:
+                where = f"frames {stable['frames']}" if "frames" in stable else f"frame {stable['frame']}"
+                lines.append(f"  {key} with stable references only  {_comparison_gap(stable):.5g} on {where}")
         if "fp64_control" in data:
             split = data["fp64_control"]
             lines.append(f"  FP64 residual {split['promoted']:.5g}  input rounding {split['input_rounding']:.5g}  "

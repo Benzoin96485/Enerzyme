@@ -70,8 +70,9 @@ To separate arithmetic order from a device change, add two controls.
   to order.
 * ``device_repeat_dL`` repeats the reference backward. If it drifts
   beyond its own limit or a tighter ``device_dL`` budget, the report
-  flags ``unstable_reference_gradient`` and leaves ``device_dL``
-  missing. Inspect the raw comparison in the sample even then.
+  flags ``unstable_reference_gradient`` and excludes that step
+  from the ``device_dL`` verdict. Inspect the raw comparison in the
+  sample even then.
 
 These extra backwards run only for explicitly requested limits. Under
 each metric, ``samples`` describes the step with the largest discrepancy
@@ -164,9 +165,9 @@ high-precision path can still make different decisions at an internal
 cutoff. ``fp64_repeat_dL`` compares the next two FP64 steps to the first.
 If that difference exceeds :math:`10^{-8}` or a tighter limit on
 either gradient metric, the report preserves the observed gaps in
-``sample.training_gradients`` but withholds ``metrics.fp64_dL`` and
-flags ``unstable_fp64_gradient``. A missing measurement cannot satisfy
-a requested limit. An explicit limit on either metric enables the
+``sample.training_gradients``, flags ``unstable_fp64_gradient`` and
+excludes that step from the ``fp64_dL`` verdict. A failure on another
+step with a stable reference still counts. An explicit limit on either metric enables the
 comparison in training mode.
 
 In one check of the two trained aspirin recipes, we took frames
@@ -816,8 +817,9 @@ is :math:`\sqrt{3N}\,u` for :math:`N` atoms.
   limits are ``fp64_repeat_E``, ``fp64_repeat_Fa`` and
   ``fp64_repeat_stress``. Use ``--stress`` for a periodic cell.
   If control drift exceeds the requested direct limit or a tighter
-  repeat limit, the direct metric for that field is withheld for
-  review. An explicit repeat violation still fails its own limit.
+  repeat limit, the direct check for that field excludes that frame.
+  Other frames with stable references can still disprove the limit.
+  An explicit repeat violation still fails its own limit.
 * Check ``repeat_Fa`` for target noise. The separate ``fp64_dL``
   check uses a scaled component error on the gradient of a loss.
   It can pass while individual predictions fail. Promoting stored
