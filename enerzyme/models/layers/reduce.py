@@ -75,7 +75,7 @@ class EdgeEnergyReduceLayer(BaseFFLayer):
         accumulation_precision: str = "native",
     ) -> None:
         super().__init__(
-            input_fields={"Eij", "idx_i_sr", "Za"},
+            input_fields={"Eij", "idx_i_sr", "Za", "Ra"},
             output_fields={"Ea"},
         )
         if float(avg_num_neighbors) <= 0:
@@ -86,7 +86,7 @@ class EdgeEnergyReduceLayer(BaseFFLayer):
         self.pair_symmetry = bool(pair_symmetry)
         self.accumulation_precision = validate_accumulation_precision(accumulation_precision)
 
-    def get_output(self, Eij: Tensor, idx_i_sr: Tensor, Za: Tensor) -> Dict[str, Tensor]:
+    def get_output(self, Eij: Tensor, idx_i_sr: Tensor, Za: Tensor, Ra: Tensor | None = None) -> Dict[str, Tensor]:
         n_atoms = Za.shape[0]
         if Eij.shape[0] != idx_i_sr.shape[0]:
             raise ValueError(
@@ -107,6 +107,10 @@ class EdgeEnergyReduceLayer(BaseFFLayer):
                     f"got {int(centers.min())}..{int(centers.max())}"
                 )
             out.index_add_(0, centers, Eij)
+        elif Ra is not None:
+            # A frozen atomic reference still needs a coordinate VJP. Reading
+            # no positions gives zero force and keeps unused weights at grad=None.
+            out = out + Ra[:0].sum().to(out.dtype)
         scale = 1.0 / math.sqrt(self.avg_num_neighbors)
         if self.pair_symmetry:
             scale /= math.sqrt(2.0)

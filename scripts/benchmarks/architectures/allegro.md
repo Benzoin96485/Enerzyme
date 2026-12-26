@@ -300,3 +300,126 @@ Only the full cuEq call missed the component limit against FP64.
 The matched offload check narrows this discrepancy to the large
 calculation. It does not identify a particular instruction or imply
 that the error persists for other weights.
+
+## Published Allegro-OAM checkpoints
+
+The [release reader](allegro_release.py) imports the numerical storages of
+two MIR Group releases under CC BY 4.0. The S and L comparisons use their
+own NequIP versions in separate processes, with Allegro 0.7.1. The
+Enerzyme path in the [loading example](../../../docs/user_guide/models/recipe_public_variants.rst)
+needs only the pinned archive and the usual Enerzyme environment. An
+archive must match its full SHA-256 hash and storage layout. None of
+the Python, pickle or configuration inside it is executed. The comparison
+builds a fresh publisher model from the published settings and replaces
+its weights. The original packaged application, neighbor construction
+and weight loading are outside the timer.
+
+| Release | NequIP | Updates | Maximum degree | Cutoff | Active publisher parameters |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [OAM-S 0.2](https://zenodo.org/records/23472045) | 0.15.0 | 3 | 2 | 5 Å | 1,396,940 |
+| [OAM-L 0.1](https://zenodo.org/records/16980200) | 0.14.0 | 4 | 3 | 7 Å | 9,723,084 |
+
+Use the original L archive. A later package has the same name but
+different contents. Both models use 89 species. The two atomic-number
+tables on the Enerzyme side add 3,072 inactive coefficients. The
+gradient comparison applies the adjoint of the complete transfer,
+including the radial prefactor, path ordering and transposed linear
+weights. The per-species affine transform precedes the additional
+ZBL energy on S. Positions, image offsets, Bessel frequencies and
+atomic scales and shifts stay in FP64 with a FP32 message stack.
+
+### Reproduce the paired measurement
+
+For each periodic trajectory save one snapshot in the input convention
+used by the benchmark. The comparison used frame 50 of the 1 fs Si,
+LiF and MgO runs described in the [contact study](../../uno_real_contacts.md).
+Each original cell contains eight atoms. The following example
+constructs the S and L inputs for the three common cell sizes.
+
+```python
+from pathlib import Path
+import numpy as np
+from scripts.audits.contacts.check_crystal_releases import _frames
+
+for name in ("Si", "LiF", "MgO"):
+    _, atoms = next(iter(_frames([Path(f"flash-{name}-1fs.npz")], [50])))
+    for n in (1, 2, 4):
+        a = atoms.repeat((n, n, n))
+        np.savez(f"{name}-{n}.npz", z=a.numbers, R=a.positions[None], cell=a.cell.array)
+```
+
+Run this example in Bash. Replace the archive for L. Remove ``--train
+--per-atom`` for frozen force inference. The training loss is
+$\mathcal L=(E/N)^2+\sum_{i,\alpha}F_{i\alpha}^2/(3N)$.
+
+```bash
+python -m scripts.benchmarks.architectures.bench_references \
+  {Si,LiF,MgO}-{1,2,4}.npz --frames 0 --models allegro --device cuda \
+  --allegro-release Allegro-OAM-S-0.2.nequip.zip \
+  --routes upstream recipe cueq polynomial polynomial_moments \
+  --warmup 3 --repeats 7 --check-repeats --train --per-atom
+```
+
+Use ``--replay`` with ``upstream recipe cueq polynomial`` on the two
+smaller sizes, three warmups and five repeats to compare CUDA Graphs.
+For the memory test use ``--routes cueq polynomial --offload-reference
+--tile-schedule polynomial``, two warmups, five repeats and the following
+extra arguments. Include the additional eightfold cell when preparing S.
+A reference with activations on the CPU supplies only numerical evidence.
+
+| Model | LiF and MgO cells per axis | Options |
+| --- | --- | --- |
+| S | 4, 8 | ``--local-edges 70000 --local-edges 130000`` |
+| L | 2, 4 | ``--local-edges 22000 --local-edges 45000`` |
+
+### What transferred to fitted models?
+
+The table reports a Tesla V100 32 GB rerun including the species check.
+Each comparison divides the median control time by the median candidate
+time on one matched input, then takes the median of the eligible ratios.
+An eligible pair must meet the component limit on the recorded E, F
+and loss-gradient controls and repeats. The limit is
+$|x-x_0|/(1+|x_0|)\le 10^{-4}$. OOMs and missing timings stay in the
+planned counts. Each of two models has three structures in each of two
+modes, at three sizes for eager execution and two for replay.
+Peak allocated memory is relative to the control on each case. The
+eager column uses the increment over live tensors. Replay uses the
+peak during capture.
+
+| PyTorch | Candidate vs control | Faster / eligible / planned | Median speed | Median peak fraction |
+| --- | --- | ---: | ---: | ---: |
+| 2.5.1 | polynomial vs upstream | 21 / 28 / 36 | 2.61× | 15.2% |
+| 2.13.0 | polynomial vs upstream | 21 / 28 / 36 | 2.57× | 15.2% |
+| 2.5.1 | polynomial vs cuEq 0.6.0 | 7 / 34 / 36 | 0.94× | 88.5% |
+| 2.5.1 | polynomial vs upstream, both captured | 22 / 22 / 24 | 3.26× | 18.4% |
+| 2.5.1 | polynomial vs cuEq, both captured | 0 / 24 / 24 | 0.89× | 97.1% |
+
+The cuEq comparison used the publisher's Uniform1d JIT. The second
+software stack had no cuEq control. The receiver moment combination
+beat polynomial alone in 12/34 and 8/28 matched cases respectively.
+These results support keeping both choices open to calibration.
+Two software stacks on a V100 do not establish portability to other
+accelerator families.
+
+### Which reference is limiting?
+
+Rounding only the geometry protocol to FP32 can spoil agreement before
+a new schedule runs. On 156 matched inputs per stack (all 101 S LiF
+frames, eleven frames on each remaining series) 113 exceeded the
+component limit under the FP32 geometry diagnostic. The mixed protocol
+passed all 156 on each stack. FP64 controls and separate cutoff-window
+interventions also passed. The diagnostic changes the experiment. It
+is excluded from the timing table.
+
+In the extra S training test at 4,096 atoms, comparing either tile size
+to cuEq flagged eight LiF components and six MgO components. The worst
+index was 660 of the second and first product weights respectively.
+In a perfectly repeated cell, $E/N$, the force pattern and the chosen
+loss gradient have single-cell references. We checked translated
+neighborhoods and direct FP64 sums at 8 and 64 atoms before extrapolating
+that identity to larger repetitions. The tiled results passed this
+independent check. Explicitly expanding the shared publisher weights
+to per-edge rows also removed the cuEq discrepancies. This changes the
+generated code and reduction order. It localizes sensitivity to that
+execution path without identifying a particular instruction. These
+outliers remain excluded from performance claims.

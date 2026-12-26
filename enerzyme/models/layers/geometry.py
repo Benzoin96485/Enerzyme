@@ -1,9 +1,15 @@
 import math
+from contextvars import ContextVar
 from typing import Optional, Dict, Literal
 import torch
 from torch import Tensor
 from . import BaseFFLayer
 from ..mp.basis.envelope import CUTOFF_KEY_TYPE, CUTOFF_REGISTER, Envelope
+
+
+# Bind only the private snapshot during CUDA capture. Replacing an
+# instance method would invalidate direct-range and precision checks.
+_CAPTURE_ROWS = ContextVar("captured_short_range_rows", default=None)
 
 
 def radial_distance(displacement: Tensor) -> Tensor:
@@ -114,6 +120,10 @@ class RangeSeparationLayer(BaseFFLayer):
         self._name_mapping.update(Ra="Ra", idx_added_self_sr="idx_added_self_sr")
 
     def _edge_indices(self, Dij_lr, idx_i_lr, idx_j_lr, vij_lr, Ra):
+        if not torch.compiler.is_compiling():
+            capture = _CAPTURE_ROWS.get()
+            if capture is not None and capture[0] is self:
+                return capture[1](Dij_lr)
         # Search once for all fields. Self membership is also discrete and
         # can be prepared before differentiating continuous coordinates.
         edges = (Dij_lr < self.cutoff_sr).nonzero(as_tuple=True)[0]

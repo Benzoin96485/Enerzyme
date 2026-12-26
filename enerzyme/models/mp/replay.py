@@ -168,7 +168,7 @@ class _RadiusReplay(EnergyForceReplay):
         if not mask.any():
             raise ValueError("Capture a graph with at least one edge inside the cutoff.")
 
-        def select(distances, *_):
+        def select(distances):
             current = distances < r.cutoff_sr
             if self._variable:
                 active = schedule.active = current & (self._rows < self._length)
@@ -185,14 +185,16 @@ class _RadiusReplay(EnergyForceReplay):
         # custom stochastic operator in eval mode. Restore the caller's RNG.
         from .recipe.precision_report import _fixed_execution
 
-        r._edge_indices = select
+        from ..layers.geometry import _CAPTURE_ROWS
+
+        token = _CAPTURE_ROWS.set((r, select))
         try:
             with _fixed_execution((pos.device, pos.dtype), models=(self._model,)):
                 self._capture(dict(self._static, Ra=pos, **self._buffers))
             if self._variable and schedule.calls != schedule.expected:
                 raise ValueError("A block bypassed the checked receiver schedule.")
         finally:
-            del r._edge_indices
+            _CAPTURE_ROWS.reset(token)
             self._model.layer_plan = original
         self.hits = self.misses = 0
 

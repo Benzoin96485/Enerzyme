@@ -1,4 +1,4 @@
-"""Learnable screened ZBL pair repulsion.
+"""Learnable and fixed screened ZBL pair repulsion.
 
 This is the short-range term in Geodite (Reschützegger et al., 2026) and the
 same functional form as MACE-MP-0b3: a ZBL-like screen with free coefficients,
@@ -7,12 +7,14 @@ SpookyNet :class:`~enerzyme.models.layers.zbl.ZBLRepulsionEnergyLayer`.
 
 The neighbor list must contain both directions. Each directed edge carries
 half of the pair energy, so the atomic sum is the full pair potential.
-Energies use ``Bohr_in_R * Hartree_in_E`` as the Coulomb prefactor. With
+The covalent-radius forms use ``Bohr_in_R * Hartree_in_E`` as the Coulomb prefactor. With
 ``Hartree_in_E ≈ 27.211386245988`` that prefactor is 14.3996 eV·Å, the
 Geodite-MP unit.
 """
 
 from __future__ import annotations
+
+import math
 
 import torch
 from torch import Tensor
@@ -21,7 +23,7 @@ from torch.nn import Parameter
 from ..mp.nn.guards import needs_device_check, statically_known_true
 from . import BaseFFLayer
 from .covalent import covalent_radii_table
-from ._zbl import zbl_sum
+from ._zbl import lammps_metal_sum, zbl_sum
 
 
 class ScreenedZBLRepulsionEnergyLayer(BaseFFLayer):
@@ -68,9 +70,9 @@ class ScreenedZBLRepulsionEnergyLayer(BaseFFLayer):
 
 
 class StandardZBLRepulsionEnergyLayer(BaseFFLayer):
-    """Fixed ZBL wall from AceFF-2-OMOL / the Orb pair repulsion.
+    """Fixed ZBL wall with an Orb (default) or LAMMPS metal screen.
 
-    Screening length ``0.4543 a0 / (Z_a^{0.3} + Z_b^{0.3})``, the standard
+    The Orb form uses screening length ``0.4543 a0 / (Z_a^{0.3} + Z_b^{0.3})``, the standard
     four-term ZBL polynomial, and a polynomial envelope of order 6 that
     vanishes at the sum of covalent radii. The neighbor list stores both
     directions; each directed edge carries half of the pair. This is not the
@@ -78,7 +80,13 @@ class StandardZBLRepulsionEnergyLayer(BaseFFLayer):
     The third exponent is 0.4029, the value in TorchMD-Net's ``RepulsionZBL``.
     ``EnergyReduce`` adds ``E_zbl_a``. Set ``Hartree_in_E`` near 27.211386245988
     when the dataset energy is eV; the prefactor is then 14.3996 eV·Å.
+
+    ``flavor="lammps_metal"`` fixes the units to eV and Å, independent of
+    ``Bohr_in_R`` and ``Hartree_in_E``. It uses the LAMMPS coefficients and
+    a polynomial envelope of order ``envelope_p`` at ``cutoff_sr``.
     """
+
+    flavor = "orb"
 
     def __init__(
         self,
@@ -86,7 +94,11 @@ class StandardZBLRepulsionEnergyLayer(BaseFFLayer):
         Bohr_in_R: float = 0.5291772105638411,
         Hartree_in_E: float = 1.0,
         envelope_p: int = 6,
+        flavor: str = "orb",
+        cutoff_sr: float | None = None,
     ) -> None:
+        if flavor not in ("orb", "lammps_metal"):
+            raise ValueError("flavor must be 'orb' or 'lammps_metal'")
         if int(max_Za) < 1:
             raise ValueError(f"max_Za must be >= 1, got {max_Za}")
         if int(envelope_p) < 2:
@@ -101,6 +113,17 @@ class StandardZBLRepulsionEnergyLayer(BaseFFLayer):
         self.bohr = float(Bohr_in_R)
         self.hartree = float(Hartree_in_E)
         self.envelope_p = int(envelope_p)
+        self.flavor = flavor
+        if flavor == "lammps_metal":
+            if type(cutoff_sr) not in (int, float) or not 0 < cutoff_sr < math.inf:
+                raise ValueError("lammps_metal requires a positive finite cutoff_sr in Å")
+            if self.envelope_p != envelope_p:
+                raise ValueError("envelope_p must be an integer")
+            self.cutoff_sr = float(cutoff_sr)
+            self.register_buffer("atomic_numbers", torch.arange(
+                1, self.max_Za + 1, dtype=torch.get_default_dtype(),
+            ), persistent=False)
+            return
         self.a_prefactor = 0.4543
         self.z_exponent = 0.3
         self.register_buffer("covalent_radii", covalent_radii_table(self.max_Za))
@@ -120,6 +143,10 @@ class StandardZBLRepulsionEnergyLayer(BaseFFLayer):
         idx_i_sr: Tensor,
         idx_j_sr: Tensor,
     ) -> Tensor:
+        if self.flavor == "lammps_metal":
+            # index_select also checks the one-based range without a host sync.
+            z = self.atomic_numbers.index_select(0, Za - 1)
+            return lammps_metal_sum(z, Dij_sr, idx_i_sr, idx_j_sr, self.cutoff_sr, self.envelope_p)
         if statically_known_true(Dij_sr.numel() == 0):
             return self.screen_coefs.new_zeros(Za.shape[0])
         if needs_device_check(Za):

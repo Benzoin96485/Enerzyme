@@ -28,14 +28,37 @@ def _cuda_backend():
 
 def _screen(c, b, reduced):
     """Unroll long CPU vectors and use one batched exponential for small inputs."""
+    # Scalar constants keep the precision of the geometry without allocating
+    # coefficient tensors on each call or copying them into a captured graph.
+    if isinstance(c, tuple):
+        c0, c1, c2, c3 = c
+        b0, b1, b2, b3 = b
     # The radius filter can leave an unbacked edge count inside a coordinate
     # VJP. Only specialize the CPU unroll when the lower bound is known.
-    if reduced.is_cuda or not statically_known_true(reduced.numel() >= 2048):
+    elif reduced.is_cuda or not statically_known_true(reduced.numel() >= 2048):
         return (c * torch.exp(-b * reduced.unsqueeze(-1))).sum(-1)
-    c0, c1, c2, c3 = c.unbind()
-    b0, b1, b2, b3 = b.unbind()
+    else:
+        c0, c1, c2, c3 = c.unbind()
+        b0, b1, b2, b3 = b.unbind()
     return (c0 * torch.exp(-b0 * reduced) + c1 * torch.exp(-b1 * reduced)
             + c2 * torch.exp(-b2 * reduced) + c3 * torch.exp(-b3 * reduced))
+
+
+def lammps_metal_sum(z, distance, i, j, cutoff, exponent):
+    """NequIP-style ZBL in eV and Å, with a polynomial window on the graph radius."""
+    # Match the published mixed-precision path: Z powers and the final
+    # window use model precision, lengths and the screen retain geometry
+    # precision. There is no short-distance floor in this potential.
+    zi, zj = z[i], z[j]
+    x = ((zi.pow(0.23) + zj.pow(0.23)) * distance) / 0.46850
+    phi = _screen((0.02817, 0.28022, 0.50986, 0.18175),
+                  (0.20162, 0.40290, 0.94229, 3.19980), x)
+    window = polynomial_envelope(distance, cutoff, exponent).to(z.dtype)
+    pair = (0.5 * 14.399645) * ((zi * zj) / distance) * phi * window
+    if statically_known_true(pair.numel() == 0):
+        # Keep the coordinate derivative connected even for isolated atoms.
+        return pair.sum().expand(z.shape[0]).contiguous()
+    return scatter_sum(pair, i, z.shape[0])
 
 
 def compact_cpu(distance, i, j, cutoff, values):

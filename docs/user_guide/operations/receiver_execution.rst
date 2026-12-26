@@ -242,14 +242,29 @@ each tile would lose cross terms on shared neighbors.
        return loss.detach()
 
 Pass a dictionary containing ``Ra``, ``Za``, ``idx_i``, ``idx_j``,
-``N`` and ``batch_seg`` with the same device and floating dtype as
-the model. Keep labels separate. Supply constant Cartesian ``offsets`` for
+``N`` and ``batch_seg`` on the model device. Use the model's input
+precision. A model with ``precision_input_dtype=torch.float64`` needs
+FP64 coordinates and offsets even when its weights are FP32. A separate
+radial precision span can widen the selected distances and radial basis
+because it retains the original neighbor mask and processes each edge
+independently. Spans extending into Core steps remain unsupported.
+
+Keep labels separate. Supply constant Cartesian ``offsets`` for
 periodic pairs. This call differentiates at fixed image offsets and
 rejects coordinate gradient hooks. Use the full model to differentiate
 a deformation of the cell. Each directed image stays with its receiver. An
 oversized neighborhood runs intact even if it exceeds ``tile_edges``.
 The function returns ``Ea``, ``E`` and ``Fa``. Keep the model,
 batch, hooks and mode fixed until backward finishes.
+
+An optional ``StandardZBLRepulsionEnergy`` or
+``ScreenedZBLRepulsionEnergy`` immediately before ``EnergyReduce`` stays
+local. Each directed image contributes its half-pair energy to its
+receiver. Both the neural term and ``E_zbl_a`` contribute to the tile's
+forces. The final reduction adds both terms once, after any neural
+scale and shift. Atoms without edges keep their reference energy.
+For a wholly empty pair graph, the unused edge-network parameters
+keep ``grad=None``, so AdamW skips their weight decay.
 
 The checks follow dependencies through the typed schedule, including
 additional state fields. They verify the input and output layers, the

@@ -41,6 +41,49 @@ def build(name):
     return load_model(name, init_seed=43, dtype=torch.float64, block_backend="recipe")
 
 
+def test_radial_capture_selects_only_the_validated_snapshot():
+    from enerzyme.models.layers.geometry import _CAPTURE_ROWS
+    from enerzyme.models.mp.precision_core import _radial_prefix
+
+    original = build("allegro")
+    snapshot = _copy_model(original)
+    for model in (original, snapshot):
+        model._precision_radial = True
+    rows = torch.tensor([1, 3])
+    data = graph()
+    data["Ra"].requires_grad_()
+    ranges = snapshot.pre_sequence[1]
+    token = _CAPTURE_ROWS.set((ranges, lambda distance: rows))
+    try:
+        assert _radial_prefix(snapshot)
+        assert "_edge_indices" not in vars(ranges)
+        assert torch.equal(snapshot(dict(data))["idx_i_sr"], data["idx_i"][rows])
+        assert torch.equal(original(dict(data))["idx_i_sr"], data["idx_i"])
+        with ranges.register_forward_hook(lambda *_: None), pytest.raises(ValueError, match="changed"):
+            snapshot(dict(data))
+    finally:
+        _CAPTURE_ROWS.reset(token)
+    assert torch.equal(snapshot(dict(data))["idx_i_sr"], data["idx_i"])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA")
+def test_replay_radial_prefix_uses_current_mask_and_keeps_eager_retry():
+    from enerzyme.models.mp.replay import RadiusGraphReplay
+
+    model = build("allegro").float().cuda().eval()
+    model.pre_sequence[2].double()
+    model._precision_radial = True
+    compile_layers(model)
+    data = {k: (v.float() if v.is_floating_point() else v).cuda() if torch.is_tensor(v) else v
+            for k, v in graph().items()}
+    replay = RadiusGraphReplay(model, data)
+    for factor in (1., 3., .9):
+        x = data["Ra"] * factor
+        pred = replay(x, data["idx_i"], data["idx_j"], data["offsets"])
+        torch.testing.assert_close(pred, force_step(model, dict(data, Ra=x)), rtol=2e-4, atol=2e-5)
+    assert (replay.hits, replay.misses) == (2, 1)
+
+
 def train_step(model, data):
     torch.manual_seed(9)
     offsets = data["offsets"].detach().requires_grad_()

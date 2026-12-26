@@ -248,7 +248,12 @@ def _pair_contract(layer):
         return (type(layer.switch_off) in (float, int) and math.isfinite(layer.switch_off)
                 and layer.switch_off > 0 and layer._switch is CUTOFF_REGISTER["smooth"])
     if type(layer) in (L.ScreenedZBLRepulsionEnergyLayer, L.StandardZBLRepulsionEnergyLayer):
-        return layer.covalent_radii.ndim == 1 and type(layer.envelope_p) is int and layer.envelope_p >= 2
+        if type(layer.envelope_p) is not int or layer.envelope_p < 2:
+            return False
+        if type(layer) is L.StandardZBLRepulsionEnergyLayer and layer.flavor == "lammps_metal":
+            return (type(layer.cutoff_sr) is float and 0 < layer.cutoff_sr < math.inf
+                    and layer.atomic_numbers.shape == (layer.max_Za,))
+        return layer.covalent_radii.ndim == 1
     if type(layer) is L.RadialWindowLayer:
         return (layer.envelope in ("none", "polynomial") and layer.attenuation in ("none", "covalent")
                 and "exponents" not in vars(layer) and math.isfinite(layer.cutoff_sr) and layer.cutoff_sr > 0)
@@ -827,6 +832,8 @@ class _Pipeline:
                 if type(layer) is L.ZBLRepulsionEnergyLayer:
                     window = "input" if "cutoff_values_sr" in inputs else "radial"
                     literal = dict(window=window, switch_off=layer.switch_off)
+                elif type(layer) is L.StandardZBLRepulsionEnergyLayer and layer.flavor == "lammps_metal":
+                    literal = dict(window="radial", exponent=layer.envelope_p, cutoff=layer.cutoff_sr)
                 else:
                     literal = dict(window="covalent", exponent=layer.envelope_p)
             key = _record(self.values, f"{location}.{field}", port, dependencies, location,

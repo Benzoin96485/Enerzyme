@@ -31,11 +31,60 @@ fitted parameters separately.
      - :download:`equflashv2_ggnn <../../../enerzyme/config/equflashv2_ggnn_layers_example.yaml>`
      - Bind the named model for all ten layers
      - 128, 10 blocks, :math:`\ell_{\max}=4`
+   * - `Allegro-OAM-S 0.2 <https://zenodo.org/records/23472045>`__
+     - :download:`allegro_oam_s <../../../enerzyme/config/allegro_oam_s_layers_example.yaml>`
+     - Bind all three pair updates
+     - 128 scalar, 64 tensor, :math:`\ell_{\max}=2`
+   * - `Allegro-OAM-L 0.1 <https://zenodo.org/records/16980200>`__
+     - :download:`allegro_oam_l <../../../enerzyme/config/allegro_oam_l_layers_example.yaml>`
+     - Bind all four pair updates
+     - 256 scalar, 64 tensor, :math:`\ell_{\max}=3`
 
 The :download:`compact EquFlashV2 recipe <../../../enerzyme/config/recipe_equflashv2.yaml>`
 uses the same operations with two blocks and 32 channels. The full model
 has nine hidden stages of natural parity, radial widths 64 and 64, and
 a fixed convolution denominator of 72.481.
+
+Run published Allegro weights
+-------------------------------
+
+Use the specific MIR Group archive linked above. A later L archive has
+the same filename and different contents. From a source checkout, save
+the original archive in the working directory. The following example
+loads fitted OAM-S weights and computes an isolated silicon pair in eV
+and eV/Å. It needs neither a NequIP installation nor a network connection.
+
+.. code-block:: python
+
+   import torch
+   from scripts.benchmarks.architectures.allegro_release import AllegroRelease
+
+   release = AllegroRelease("Allegro-OAM-S-0.2.nequip.zip")
+   z = torch.tensor([14, 14])
+   model = release.model(z, backend="recipe")  # "native" uses the named Core
+   xyz = torch.tensor([[0., 0., 0.], [2.35, 0., 0.]],
+                      dtype=torch.float64, requires_grad=True)
+   out = model(dict(Za=z, Ra=xyz, N=[2], batch_seg=torch.zeros_like(z),
+                    idx_i=torch.tensor([0, 1]), idx_j=torch.tensor([1, 0])))
+   print(out["E"].item(), out["Fa"][0, 0].item())  # about -5.40865 and 1.58729
+
+Keep autograd enabled to differentiate the energy. On an accelerator,
+move the model and input tensors to its device without changing their
+dtypes. Keep all floating inputs, including periodic offsets, in FP64.
+The learned projections run in FP32. Converting the entire model to
+FP32 also rounds the Bessel frequencies and the species scales and offsets.
+
+Use both directed edges for each neighbor within 5 Å (S) or 7 Å (L),
+including all periodic images. Rebuild the list and offsets when the
+geometry changes. The reader verifies the archive digest, reads indexed
+tensor storage only, and checks the named configuration. The embedding
+accepts atomic numbers 1–83 and 89–94, including on later calls.
+The S release adds screened ZBL after the atomic scale and shift.
+See :doc:`math/layers` for the formula and
+:doc:`../operations/receiver_execution` for the local training schedule.
+An isolated atom can have no active parameter paths. In that case unused
+parameters keep ``grad=None`` in Enerzyme, which some optimizers treat
+differently from a zero gradient.
 
 Two radial inputs for material graphs
 --------------------------------------

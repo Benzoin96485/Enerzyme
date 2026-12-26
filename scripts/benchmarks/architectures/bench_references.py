@@ -49,12 +49,14 @@ def _adapter(name):
     return adapter
 
 
-def _couplings(name, routes, dtype, seed, allegro_lmax=1):
+def _couplings(name, routes, dtype, seed, allegro_lmax=1, release=None):
     adapter = _adapter(name)
     saved = torch.get_default_dtype()
     try:
         torch.set_default_dtype(dtype)
-        if name == "mace":
+        if release is not None:
+            ref, ours, pullback = release.comparison(dtype)
+        elif name == "mace":
             ref, ours, pullback = adapter.models()
         else:
             size = name if name == "allegro" else name[-1].upper()
@@ -78,12 +80,13 @@ def _seed(name, seed):
     return 123 if name.startswith("nequip-") or name == "allegro" else 43
 
 
-def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1, match_basis=False):
+def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1, match_basis=False, release=None):
     torch.manual_seed(43 if seed is None else seed)
     if name in COUPLINGS:
-        ref, models = _couplings(name, routes, dtype, _seed(name, seed), allegro_lmax)
+        ref, models = _couplings(name, routes, dtype, _seed(name, seed), allegro_lmax, release)
         for net in {ref, *(v[0] for v in models.values())}:
-            net.to(device=device, dtype=dtype)
+            # The published models keep FP64 species tables and basis frequencies.
+            net.to(device=device, dtype=dtype if release is None else None)
         for route, (model, _) in models.items():
             if route not in OPTIMIZED:
                 compile_layers(model)
@@ -340,13 +343,14 @@ def _recover_reference(steps, rows, results):
 
 
 def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, replay=False, per_atom=False,
-             tile_schedule=None, check_repeats=False):
+             tile_schedule=None, check_repeats=False, *, model_dtype=None):
     device = batch["Ra"].device
     cuda = device.type == "cuda"
     steps = {r: _runner(name, r, *nets, batch, per_atom, tile_schedule) for r in routes}
     rows = {r: dict(samples_ms=[], peak_mib=None) for r in routes}
     results = {}
-    tolerance = 1.e-8 if batch["Ra"].dtype == torch.float64 else 1.e-4
+    # The input precision may exceed that of the network being compared.
+    tolerance = 1.e-8 if (model_dtype or batch["Ra"].dtype) == torch.float64 else 1.e-4
 
     def run(route, measure):
         fn, model, pullback = steps[route]
@@ -479,7 +483,11 @@ def main():
                         help="train with complete local energies by receiver, one tile budget per run")
     parser.add_argument("--tile-schedule", choices=CHANNEL_SCHEDULES,
                         help="combine a channel schedule with each receiver tile run")
-    parser.add_argument("--allegro-lmax", type=int, choices=(1, 2, 3), default=1,
+    parser.add_argument("--allegro-release", type=Path,
+                        help="pinned OAM-L (16980200) or OAM-S (23472045) .nequip.zip")
+    parser.add_argument("--allegro-fp32-geometry", action="store_true",
+                        help="diagnostic only, downcast the publisher's usual FP64 inputs on both sides")
+    parser.add_argument("--allegro-lmax", type=int, choices=(1, 2, 3),
                         help="set the same maximum degree in both Allegro implementations")
     parser.add_argument("--frames", nargs="+", type=int, default=[0])
     parser.add_argument("--seed", type=int, help="publisher initialization, default 123 for NequIP and Allegro, 43 otherwise")
@@ -494,6 +502,18 @@ def main():
     parser.add_argument("--offload-reference", action="store_true",
                         help="after publisher OOM use host storage to check outputs outside timing, starting with upstream")
     args = parser.parse_args()
+    if args.allegro_fp32_geometry and (args.allegro_release is None or args.dtype != "float32"):
+        parser.error("--allegro-fp32-geometry requires --allegro-release with a float32 model.")
+    release = None
+    if args.allegro_release is not None:
+        if args.models != ["allegro"] or args.seed is not None or args.allegro_lmax is not None or args.tile:
+            parser.error("Use --allegro-release with --models allegro without seed, lmax or --tile.")
+        from .allegro_release import AllegroRelease
+
+        release = AllegroRelease(args.allegro_release, fp32_geometry=args.allegro_fp32_geometry)
+        args.allegro_lmax = release.lmax
+    elif args.allegro_lmax is None:
+        args.allegro_lmax = 1
     args.routes.extend("tile" + spec for spec in args.tile)
     local = [f"local{n}" for n in args.local_edges]
     if local:
@@ -556,15 +576,22 @@ def main():
     target = numerical_target(device)
     for name in args.models:
         nets = _models(name, args.routes, device, dtype, args.train, args.seed, allegro_lmax=args.allegro_lmax,
-                       match_basis=args.match_basis_constants)
+                       match_basis=args.match_basis_constants, release=release)
         weights = tensor_digest(nets[0].named_parameters())
         for path in args.data:
             with np.load(path, allow_pickle=False) as data:
                 z, positions, cell = read_frames(data)
+            if release is not None:
+                release.validate(z)
             for frame in args.frames:
                 if cell is not None and name == "gemnet-t":
                     parser.error("Use isolated molecular inputs for the GemNet-T reference.")
-                batch = graph(z, positions[frame], cell=cell, device=device, dtype=dtype)
+                input_dtype = dtype if release is None else release.geometry
+                batch = graph(z, positions[frame], cell=cell, device=device, dtype=input_dtype,
+                              cutoff=5.0 if release is None else release.cutoff)
+                if release is not None and args.train and not len(batch["idx_i"]):
+                    parser.error("An edgeless training graph has different unused-gradient conventions "
+                                 "in Allegro and Enerzyme. Compare E/F without --train.")
                 if cell is not None and name in COUPLINGS:
                     batch["cell"] = batch["Ra"].new_tensor(cell)
                 row = dict(model=name, target=target, dtype=args.dtype, train=args.train,
@@ -582,11 +609,19 @@ def main():
                     del indices
                 if name == "allegro":
                     row["lmax"] = args.allegro_lmax
+                    if release is not None:
+                        import nequip
+                        import allegro
+
+                        row.update(seed=None, release=release.sha256, zenodo=release.record, size=release.size,
+                                   cutoff=release.cutoff, nequip=nequip.__version__, allegro=allegro.__version__,
+                                   geometry_dtype=str(input_dtype).split(".")[-1],
+                                   precision="release" if dtype == torch.float32 else "rebuilt64")
                 if args.train:
                     row["energy_loss"] = "per_atom" if args.per_atom else "total"
                 row["routes"] = _measure(name, args.routes, nets, batch, args.warmup, args.repeats,
                                          args.offload_reference, args.replay, args.per_atom, args.tile_schedule,
-                                         check_repeats=args.check_repeats)
+                                         check_repeats=args.check_repeats, model_dtype=dtype)
                 print(json.dumps(row, allow_nan=False), flush=True)
                 del batch
         del nets

@@ -83,12 +83,29 @@ def channels(source, dest):
     return torch.tensor(order)
 
 
-def _allegro(ref, ours, src, bind, linear):
-    z = torch.tensor(SPECIES)
+def _species(model):
+    from ase.data import atomic_numbers
+
+    names = getattr(model, "type_names", None)
+    if not names:
+        return SPECIES
+    z = tuple(atomic_numbers[s] for s in names)
+    if len(set(z)) != len(z) or min(z) < 1:
+        raise ValueError("Expected unique atomic species.")
+    return z
+
+
+def _allegro(ours, src, species, bind, linear, ref=None):
+    # The two-body embedding and every MLP belong to the same transfer,
+    # including when the source tables use a nonmonotone order.
+    z = torch.tensor(species)
     for role in ("center", "neighbor"):
         key = f"pre_sequence.3.{role}.weight"
         table = src[f"model.radial_chemical_embed.type_embed.{role}_embed.weight"]
         bind(key, torch.zeros_like(ours.get_parameter(key)).index_copy(0, z, table))
+    if ours.pre_sequence[2].bessel_weights.requires_grad:
+        key = "model.radial_chemical_embed.bessel_encode.bessel_weights"
+        bind("pre_sequence.2.bessel_weights", src[key].flatten())
     # The publisher uses n sinc(n r / r_max) without the basis prefactor.
     radial = linear("model.radial_chemical_embed.type_embed.basis_linear.mlp.0")
     bind("pre_sequence.3.basis.net.0.weight", radial / float(ours.pre_sequence[2].prefactor))
@@ -98,9 +115,11 @@ def _allegro(ref, ours, src, bind, linear):
             "post_sequence.0.head": "edge_readout.mlp_module"}
     for i, block in enumerate(ours.blocks):
         maps[f"blocks.{i}.latent"] = f"allegro.latents.{i}"
-        a, b = ref.model.allegro.tps[i], block.product
-        terms = a.irreps_in1, a.irreps_in2, a.irreps_out
-        if terms != (b.base_in1, b.base_in2, b.base_out) or a.instructions is not None:
+        b = block.product
+        terms = b.base_in1, b.base_in2, b.base_out
+        if ref is not None:
+            a = ref.model.allegro.tps[i]
+        if ref is not None and (terms != (a.irreps_in1, a.irreps_in2, a.irreps_out) or a.instructions is not None):
             raise ValueError("Expected default channel paths and matching irreps.")
         paths = [
             (j, k, output)
@@ -109,12 +128,14 @@ def _allegro(ref, ours, src, bind, linear):
             for k, (_, right) in enumerate(terms[1])
             if out in left * right
         ]
-        if [(p.i_in1, p.i_in2, p.i_out) for p in b.tp.instructions] != paths or a.num_paths != len(paths):
+        weights = src[f"model.allegro.tps.{i}.weights"]
+        if [(p.i_in1, p.i_in2, p.i_out) for p in b.tp.instructions] != paths or weights.shape[1] != len(paths):
             raise ValueError("Allegro channel path mismatch.")
-        bind(f"blocks.{i}.product.tp.weight", src[f"model.allegro.tps.{i}.weights"].T.reshape(-1))
+        bind(f"blocks.{i}.product.tp.weight", weights.T.reshape(-1))
     for key, source in maps.items():
-        for pos in (0, 2):
-            bind(f"{key}.net.{pos}.weight", linear(f"model.{source}.mlp.{pos}"))
+        for pos, layer in enumerate(ours.get_submodule(key).net):
+            if type(layer) is torch.nn.Linear:
+                bind(f"{key}.net.{pos}.weight", linear(f"model.{source}.mlp.{pos}"))
 
 
 def transfer(ref, ours, name="nequip"):
@@ -135,7 +156,7 @@ def transfer(ref, ours, name="nequip"):
         return (src[layer + ".weight"] * float(ref.get_submodule(layer).alpha)).T
 
     if name == "allegro":
-        _allegro(ref, ours, src, bind, linear)
+        _allegro(ours, src, _species(ref), bind, linear, ref)
     else:
         z = torch.tensor(SPECIES)
         (base,) = [key.split("type_embed.")[0] for key in src if "type_embed." in key]
@@ -162,7 +183,7 @@ def transfer(ref, ours, name="nequip"):
         result = torch.autograd.grad(
             tuple(transformed.values()),
             tuple(src.values()),
-            tuple(grads[k].detach().cpu() for k in transformed),
+            tuple(grads[k].detach().to(v) for k, v in transformed.items()),
             retain_graph=True,
         )
         return dict(zip(src, result))
@@ -231,7 +252,8 @@ def prepare(model, batch, training, *, copies=None):
     if ("offsets" in batch) != ("cell" in batch):
         raise ValueError("NequIP and Allegro need both cell and offsets for periodic edges.")
     x = batch["Ra"]
-    indices = [SPECIES.index(z) for z in batch["Za"].tolist()]
+    species = _species(model)
+    indices = [species.index(z) for z in batch["Za"].tolist()]
     data = dict(atom_types=batch["Za"].new_tensor(indices), batch=batch["batch_seg"],
                 num_atoms=batch["Za"].new_tensor(batch["N"]),
                 edge_index=torch.stack((batch["idx_i"], batch["idx_j"])))

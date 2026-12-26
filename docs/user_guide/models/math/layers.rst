@@ -275,6 +275,20 @@ exponential coefficients and the supplied short-range window.
 
 An extra ``switch_off`` multiplies :math:`f_{ij}` by a second switch.
 
+``StandardZBLRepulsionEnergy`` with ``flavor: lammps_metal`` uses the
+same pair sum with :math:`k_e=14.399645` eV·Å, :math:`s=1/0.46850` Å⁻¹,
+:math:`p=0.23`, and fixed coefficients
+
+.. math::
+
+   c=(0.02817,0.28022,0.50986,0.18175),\qquad
+   b=(0.20162,0.40290,0.94229,3.19980).
+
+For positive distances below ``cutoff_sr`` :math:`R`, the
+:ref:`polynomial window <eq-layer-window>` is
+:math:`f_{ij}=U_{m,3}(r_{ij}/R)` with :math:`m` set by ``envelope_p``.
+It vanishes at and beyond :math:`R`.
+
 .. _eq-layer-ewald:
 
 Sum periodic electrostatics
