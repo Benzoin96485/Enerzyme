@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from os import PathLike
 from threading import RLock
 
-from .inputs import load_model, model_digest, molecular_graph, tensor_digest
+from .inputs import _load_model, load_model as load_model, model_digest, molecular_graph, tensor_digest
 from .report import CertificationReport
 
 METHOD_OPTIONS = {
@@ -445,7 +445,14 @@ def _metadata(model, data, checked_digest=None):
         meta.update(architecture=model._preset_source[0],
                     block_backend="recipe" if hasattr(model, "block_recipe") else "native",
                     core=type(model).__name__)
-    meta["tensors_sha256"] = (checked_digest or model_digest)(model)
+    digest = (checked_digest or model_digest)(model)
+    meta["tensors_sha256"] = digest
+    # A live module may have been fine-tuned or loaded with a different
+    # state_dict. Its original seed, split IDs and label units no longer apply.
+    if getattr(model, "_certification_tensors_sha256", digest) != digest:
+        meta.pop("fit", None)
+        meta.pop("normalization", None)
+        meta.update(weights="caller supplied (changed since loading)", weights_changed=True)
     if data is not None:
         floats = [v for v in (*model.parameters(), *model.buffers()) if v.is_floating_point()]
         meta.update(force_norm="frobenius", units="model",
@@ -463,9 +470,9 @@ def _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights
     if isinstance(model, (str, PathLike, dict)):
         if method == "static" and init_seed is None and checkpoint is None:
             init_seed = 105
-        return load_model(model, checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed,
-                          dtype=dtype, device=device or "cpu", weights=weights, block_backend=block_backend,
-                          test_mode=test_mode)
+        return _load_model(model, checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed,
+                           dtype=dtype, device=device or "cpu", weights=weights, block_backend=block_backend,
+                           test_mode=test_mode)
     if not isinstance(model, Module):
         raise ValueError("Use a built model, preset name, YAML path or definition mapping.")
     if (checkpoint is not None or init_seed is not None or ff_id != "FF01" or block_backend is not None

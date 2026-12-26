@@ -86,21 +86,30 @@ def _split_labels(batch, weights):
     return inputs, terms
 
 
+def _loss_terms(out, stress, reduction, targets):
+    """Keep the untimed per-term probe and the measured loss on the same objective."""
+    if targets is None:
+        reduce = torch.mean if reduction == "mean" else torch.sum
+        parts = {"E": reduce(out["E"].square()), "Fa": reduce(out["Fa"].square())}
+        if stress:
+            parts["stress"] = out["stress"].square().sum()
+        return parts
+    parts = {}
+    for name, weight, expected in targets:
+        value = out[name]
+        if value.shape != expected.shape and not (name == "E" and value.numel() == expected.numel() == 1):
+            raise ValueError(f"Training loss requires a prediction matching the {name} label.")
+        parts[name] = weight * (value - expected.reshape_as(value)).square().mean()
+    return parts
+
+
 def _force_step(net, fields, stress, reduction="mean", *, before_backward=None, targets=None):
     out = _stress_output(net, fields) if stress else net(fields)
     if net.training:
-        if targets is None:
-            reduce = torch.mean if reduction == "mean" else torch.sum
-            loss = reduce(out["E"].square()) + reduce(out["Fa"].square())
-            if stress:
-                loss = loss + out["stress"].square().sum()
-        else:
-            loss = 0
-            for name, weight, expected in targets:
-                value = out[name]
-                if value.shape != expected.shape and not (name == "E" and value.numel() == expected.numel() == 1):
-                    raise ValueError(f"Training loss requires a prediction matching the {name} label.")
-                loss = loss + weight * (value - expected.reshape_as(value)).square().mean()
+        parts = iter(_loss_terms(out, stress, reduction, targets).values())
+        loss = next(parts)
+        for component in parts:
+            loss = loss + component
         if before_backward is not None:
             before_backward()
         loss.backward()

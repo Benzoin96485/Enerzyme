@@ -189,6 +189,45 @@ def _training_gradients(model, graph, *, repeats, terms=None, require_double=Fal
             yield snapshot
 
 
+def _loss_signals(model, graph, terms, signals, ids):
+    """Find one nonzero target VJP per term, independent of the combined backward."""
+    import torch
+
+    from ..models.mp.calibration import _loss_terms, _step_fields, _stress_output, _targets
+    from ..models.mp.recipe.precision_report import _fixed_execution, _format, _prepare
+
+    # A successful single-term comparison already witnesses a nonzero gradient.
+    if (terms is not None and len(terms) == 1) or (signals and all(row["active"] for row in signals.values())):
+        return
+    fmt = _format(model)
+    data = _prepare(graph, *fmt, torch.eye(3, dtype=torch.double))
+    stress = "cell" in data
+    fields = _step_fields(data, stress)
+    net = _benchmark_copy(model, "train").train()
+    params = {k: p for k, p in net.named_parameters() if p.requires_grad}
+    with _fixed_execution(fmt, models=(net,)):
+        out = _stress_output(net, fields) if stress else net(fields)
+        parts = _loss_terms(out, stress, "mean", _targets(terms, *fmt))
+        for key, loss in parts.items():
+            if signals.get(key, {}).get("active"):
+                continue
+            grads = ()
+            if loss.requires_grad:
+                grads = torch.autograd.grad(loss, tuple(params.values()), retain_graph=True, allow_unused=True)
+            peaks = {k: g.detach().abs().amax() for k, g in zip(params, grads) if g is not None and g.numel()}
+            row = signals[key] = dict(**ids, active=False)
+            if not peaks:
+                row["reason"] = "No trainable parameter receives this term."
+                continue
+            peak, index = torch.stack(list(peaks.values())).max(dim=0)
+            if not torch.isfinite(peak):
+                row["reason"] = "Non-finite isolated gradient."
+            elif not peak:
+                row["reason"] = "All gradients of this term are zero on the checked inputs."
+            else:
+                row.update(active=True, peak=float(peak), parameter=list(peaks)[int(index)])
+
+
 def _compare_training_gradients(model, reference, graph, repeats, terms=None, *, high=None):
     """Separate within-target drift, device changes and promotion on the same inputs."""
     from ..models.mp.calibration import _details

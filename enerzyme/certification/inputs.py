@@ -206,7 +206,18 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
     block_backend overrides the named preset's execution setting. Set
     test_mode=True for the test_only and test_exclude branches used by
     the predict command. This is distinct from Module.eval().
+
+    Replacing tensors in the returned module invalidates the recorded
+    fit and normalization. Load a new checkpoint here to bind its metadata.
     """
+    model = _load_model(source, checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed, dtype=dtype,
+                        device=device, weights=weights, block_backend=block_backend, test_mode=test_mode)
+    model._certification_tensors_sha256 = model_digest(model)
+    return model
+
+
+def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode):
+    """A fresh private model can go straight into its first assessment."""
     import torch
 
     from ..models.pipeline import build_model

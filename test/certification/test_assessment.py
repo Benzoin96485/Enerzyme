@@ -1232,6 +1232,28 @@ def test_training_batches_require_complete_controls_and_preserve_their_ids(tmp_p
     assert sample["training_gradients"]["fp64_dL"]["frames"] in ([0, 1], [2, 4])
 
 
+@pytest.mark.parametrize("weights", [None, {"E": 0.1, "Fa": 1.0}])
+def test_energy_bias_cannot_hide_a_missing_force_loss_path(weights):
+    from enerzyme.diagnostics.assessment import _summary
+
+    net = load_model(EXAMPLE.with_name("angle_sum.yaml"), init_seed=31, dtype=torch.float32)
+    net.requires_grad_(False)
+    net.post_sequence[0].head[1].bias.requires_grad_(True)
+    sample = dict(WATER, E=8., Fa=np.ones((3, 3)))
+    opts = dict(mode="train", dataset=sample, loss_weights=weights, compare_fp64=True)
+    report = assess(net, **opts)
+    signals = report["sample"]["loss_signals"]
+    assert report["status"] == "review" and "Fa_loss_signal" in report["missing"]
+    assert report["sample"]["nonzero_force_controls"] and "fp64_dL" in report["metrics"]
+    assert signals["E"]["active"] and not signals["Fa"]["active"]
+    assert "Fa loss gradient on frame 0" in _summary(report)
+    net.requires_grad_(True)
+    trained = assess(net, **opts)
+    assert trained["sample"]["loss_signals"]["Fa"]["active"]
+    assert "Fa_loss_signal" not in trained["missing"]
+    assert all(p.grad is None for p in net.parameters())
+
+
 def test_single_device_loss_checks_repeats_without_timing_or_a_second_device():
     from enerzyme.diagnostics.assessment import _summary
 

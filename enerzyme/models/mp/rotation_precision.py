@@ -43,6 +43,14 @@ def _identity(model):
                 target=numerical_target(device), runtime=runtime())
 
 
+def _bind_selected_weights(net, report):
+    """Transfer provenance only across a verified source-to-policy conversion."""
+    if hasattr(net, "_certification_tensors_sha256"):
+        matched = net._certification_tensors_sha256 == report["source"]["tensors_sha256"]
+        net._certification_tensors_sha256 = report["selected_model"]["tensors_sha256"] if matched else None
+    return net
+
+
 def _local_plans(net):
     if not hasattr(net, "post_sequence"):
         return
@@ -463,7 +471,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
             if validation["accepted"]:
                 result.update(status="statistical_pass", selected=row["name"], selected_model=_identity(candidate))
                 result["policy_sha256"] = policy_digest(result)
-                return candidate, result
+                return _bind_selected_weights(candidate, result), result
         finally:
             del candidate
     result["reason"] = "No policy passed independent validation."
@@ -503,4 +511,4 @@ def apply_rotation_precision(model, report):
             control = selected[0][key].get("fp64_control") or {}
             if control.get("cast_rule") != MIXED_CAST_RULE:
                 raise ValueError("Re-run precision selection with the current mixed-input table cast rule.")
-    return net
+    return _bind_selected_weights(net, report)

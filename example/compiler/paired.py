@@ -55,6 +55,8 @@ def summarize(pairs, metrics):
             )
             if not digest or model.get("weights", "").startswith("untrained"):
                 problems[f"{key}.{side}"] = "Need checkpoint tensors."
+            elif model.get("weights_changed"):
+                problems[f"{key}.{side}"] = "Weights changed after loading. Reload the matching checkpoint."
             elif needs_sample and report.get("sample", {}).get("label_errors") != "measured":
                 problems[f"{key}.{side}"] = "Need measured label errors."
             elif digest in seen[side]:

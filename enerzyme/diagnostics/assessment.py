@@ -318,7 +318,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     from ..models.mp.recipe.symmetry import GROUPS
     from ..models.mp.recipe.continuity import input_pair_consumers
     from ..models.mp.recipe.contacts import requires_cell
-    from .benchmark import NonfiniteTraining, _benchmark_copy, _compare_training_gradients, _measure
+    from .benchmark import NonfiniteTraining, _benchmark_copy, _compare_training_gradients, _loss_signals, _measure
 
     from ..models.mp.nn.md_kernels import md_inference_kernels
 
@@ -333,6 +333,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     precision = {}
     pending = []
     gradients = {} if mode == "train" else None
+    signals = {}
     ref = _format(reference) if reference is not None else None
     prefix = direct_range(model)
     monitor = _CutoffMonitor(model, prefix) if prefix else None
@@ -419,6 +420,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         if step and gradients is not None and "failure" not in gradients:
             try:
                 comparisons = _compare_training_gradients(model, reference, inputs_step, repeats, terms, high=high)
+                _loss_signals(model, inputs_step, terms, signals, ids)
             except NonfiniteTraining as exc:
                 gradients = dict(**ids, failure=exc.witness)
                 timings.clear()
@@ -540,6 +542,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         if "reason" not in gradients and "failure" not in gradients:
             metrics.update({k: row["worst"]["error"] for k, row in gradients.items()})
             result["training_gradients"]["repetitions"] = max(2, repeats)
+            if signals:
+                result["loss_signals"] = signals
     if mode == "md":
         result["kernel_witnesses"] = worst_kernel
     if train_batch_size > 1:
@@ -555,14 +559,13 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     return result, metrics
 
 
-def _contacts(model, trajectory, cutoff, scale, max_probes, external, stress, max_neighbors):
+def _contacts(model, trajectory, cutoff, scale, max_probes, external, stress, max_neighbors, splits):
     from ..models.mp.recipe.contacts import _calibrate_file
     from ..models.mp.precision_identity import numerical_target
     from ..models.mp.recipe.precision_report import _format
 
     # Trajectory probes use neighboring rows in file order, independently
     # of any sparse frame selection for labels or device controls.
-    splits = getattr(model, "_certification_splits", None)
     source_ids = {} if splits else None
     result = _calibrate_file(model, trajectory, cutoff=cutoff, energy_scale=scale, suggest=True, source_ids=source_ids,
                              max_probes=max_probes, external_cutoff=external, stress=stress, max_neighbors=max_neighbors)
@@ -752,12 +755,15 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                 external = graph_radius
             if not prefix or graph_radius < prefix[1].cutoff_sr or dataset is None and external is None:
                 raise ValueError("For a short-range model, use a dataset and graph_radius covering its first cutoff.")
-    normalization = getattr(model, "_certification_source", {}).get("normalization", {})
-    energy_scale, energy_shift = units(energy_scale, energy_shift, normalization)
     compiled = (hasattr(model, "block_recipe") or getattr(model, "recipe_spec", None) is not None
                 or getattr(model, "layer_plan", None) is not None)
     proof = certify(model, symmetry=symmetry, observables=observables, permutation=True,
                     gradient_consistency=True, verify_rewrites=compiled)
+    # Use only metadata that still belongs to the tensors we just checked.
+    splits = getattr(model, "_certification_splits", None) if "fit" in proof.metadata else None
+    if proof.metadata.get("weights_changed") and (energy_scale == "std" or energy_shift == "mean"):
+        raise ValueError("Weights changed after loading. Supply numeric units or reload the matching checkpoint.")
+    energy_scale, energy_shift = units(energy_scale, energy_shift, proof.metadata.get("normalization", {}))
     from ..models.mp.fusion_cost import program_signature
     from ..models.mp.precision_identity import options_digest
 
@@ -784,7 +790,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     metrics = {}
     missing = []
     if trajectory is not None:
-        boundary, obs = _contacts(model, trajectory, cutoff, energy_scale, max_probes, external, stress, max_neighbors)
+        boundary, obs = _contacts(model, trajectory, cutoff, energy_scale, max_probes, external, stress,
+                                  max_neighbors, splits)
         if max_neighbors is not None:
             report["swaps"] = obs
             if not obs["probed"] or obs["examined"] != obs["replacements"]:
@@ -807,7 +814,6 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     report["continuity"] = _boundaries(boundary)
     if dataset is not None:
         initialized = weights_source.startswith("untrained")
-        splits = getattr(model, "_certification_splits", None)
         source_ids = {} if splits else None
         if splits and indices is not None:
             indices = list(indices)
@@ -831,6 +837,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             missing.append("batch_cross_Fa")
         if "reason" in report["sample"].get("training_gradients", {}):
             missing.append("training_gradients")
+        for key, row in report["sample"].get("loss_signals", {}).items():
+            if not row["active"]:
+                missing.append(f"{key}_loss_signal")
         if external is None and boundary.get("input_pair_consumers") and "first_noncomplete_graph" in report["sample"]:
             missing.append("input_pair_coverage")
         metrics.update(values)
@@ -866,6 +875,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     review = [k for k, v in proof.checks.items() if v["status"] != "certified"]
     review.extend(unstable_poses)
     sample = report.get("sample", {})
+    if proof.metadata.get("weights_changed") and (sample.get("labels") or trajectory is not None):
+        review.append("weights_changed")
     if sample.get("label_errors") == "measured" and any(sample.get("fit_id_matches", {}).values()):
         review.append("checkpoint_frame_overlap")
     if trajectory is not None and any(obs.get("fit_id_matches", {}).values()):
@@ -928,9 +939,17 @@ def compare_assessments(baseline, candidate):
         raise ValueError("Use identical limits to compare verdicts.")
     a, b = baseline.get("sample", {}), candidate.get("sample", {})
     if a or b:
+        def objective(sample):
+            loss = sample.get("training_loss")
+            # A total-energy offset never enters a force or stress target.
+            if isinstance(loss, dict) and isinstance(loss.get("mean_square"), dict) and "E" not in loss["mean_square"]:
+                return dict(loss, shift=0.)
+            return loss
+
+        if objective(a) != objective(b):
+            raise ValueError("Incompatible assessment samples (training_loss).")
         for key in ("graphs_sha256", "labels_sha256", "target", "reference_target", "dtype", "input_dtype", "frozen",
-                    "graph_after_geometry", "control_indices", "checked_frames", "mode", "training_loss",
-                    "train_batch_size"):
+                    "graph_after_geometry", "control_indices", "checked_frames", "mode", "train_batch_size"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
         if _same_device(a) != _same_device(b):
@@ -1163,6 +1182,9 @@ def _summary(report):
                     worst = g["worst"]
                     lines.append(f"  Training gradient {key}  {location(g)}  {worst['name']}[{worst['index']}]  "
                                  f"relative L2 {g['relative_l2']:.5g}")
+            for key, row in data.get("loss_signals", {}).items():
+                signal = f"{row['parameter']} (peak {row['peak']:.5g})" if row["active"] else row["reason"]
+                lines.append(f"  {key} loss gradient on {location(row)}  {signal}")
         if "fp64_predictions" in data:
             row = data["fp64_predictions"]["fp64_Fa"]
             lines.append(f"  Original pose vs FP64  force gap {row['value']:.5g} on frame {row['frame']}  "

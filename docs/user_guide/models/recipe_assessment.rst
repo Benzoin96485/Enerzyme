@@ -504,8 +504,50 @@ The two training flags affect fitting only. See
 :doc:`../operations/receiver_execution` for the replay contract and
 :doc:`../operations/performance` for testing a precision interval.
 
+Check that the fitted weights still match the training record
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A model returned by ``enerzyme.certification.load_model`` carries a
+digest of the parameter and buffer values. Replacing its state dict,
+fine-tuning in place or casting it to a different dtype can invalidate
+that record. In that case ``model.weights_changed`` is true. You can
+still inspect measured errors in explicit units. The previous fit,
+training split and normalization no longer support a held-out claim,
+and ``paired.py`` withholds that comparison. Load the intended checkpoint
+with its dtype and device at the start to bind the right metadata.
+A matching digest alone cannot establish which frames a third party
+used for training.
+
 Test a force loss before a training run
 -----------------------------------------
+
+With a weighted sum of squared errors, a nonzero total gradient can
+come entirely from the energy bias. For each term :math:`k` in a
+mixed objective, ``sample.loss_signals`` looks for a checked training
+batch and a trainable parameter :math:`\theta_j` with
+
+.. math::
+
+   0 < \left| \frac{\partial L_k}{\partial\theta_j} \right| < \infty,
+   \qquad
+   L_k = \frac{w_k}{n_k}\sum_{a=1}^{n_k}
+             (\hat y_{ka}-y_{ka})^2 .
+
+Here :math:`n_k` counts scalar entries after converting the labels to
+model units. Without labels the probe uses the benchmark objective
+:math:`\operatorname{mean} E^2 + \operatorname{mean} F^2` and adds
+:math:`\sum_{ij}\sigma_{ij}^2` when checking stress. This extra check
+runs outside the timer and stops for each term at the first finite,
+nonzero gradient. For example, freezing all but the energy bias in
+:ref:`the angular network <recipe-angle-example>` leaves nonzero forces
+but produces ``Fa_loss_signal`` in ``missing``. A perfect fit on the
+checked inputs can also give zeros. Try other inputs before ruling out
+the design.
+
+The repeated and cross-device ``dL`` comparisons refer to the **combined**
+loss. To compare the full force-loss derivative separately, run again
+with just ``--loss Fa=1`` on labeled data. A single-term comparison
+requires its own nonzero gradient.
 
 Even an untrained model can answer a concrete question. Does
 differentiating a force loss produce finite parameter gradients when

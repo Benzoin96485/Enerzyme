@@ -2,10 +2,11 @@
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
-from enerzyme import assess
+from enerzyme import apply_rotation_precision, assess, certify, compile_rotation_precision
 from enerzyme.certification import load_model
 from enerzyme.diagnostics import compare_assessments
 from enerzyme.diagnostics.assessment import _summary
@@ -56,9 +57,77 @@ def test_distinct_definitions_and_fits_can_use_their_own_conversion(tmp_path):
     assert "--energy-shift" not in _summary(raw)  # No energy labels.
     shifted = assess(MODEL, energy_shift="mean", **opts)
     assert compare_assessments(raw, shifted)["candidate_minus_baseline"]["force_mae"] == 0.
+    training = dict(opts, mode="train", loss_weights={"Fa": 1.})
+    raw_train = assess(MODEL, **training)
+    shifted_train = assess(MODEL, energy_shift="mean", **training)
+    assert raw_train["sample"]["training_gradients"] == shifted_train["sample"]["training_gradients"]
+    assert not any(compare_assessments(raw_train, shifted_train)["candidate_minus_baseline"].values())
     changed = assess(EXAMPLES / "exchange_unwindowed.yaml", energy_scale="std", **opts)
     assert raw["model"]["tensors_sha256"] == changed["model"]["tensors_sha256"]
     assert "force_mae" in compare_assessments(raw, changed)["candidate_minus_baseline"]
     torch.save(dict(model=load_model(MODEL, init_seed=8).state_dict(), std=2.), path)
     fitted = assess(MODEL, energy_scale="std", **opts)
     assert "force_mae" in compare_assessments(raw, fitted)["candidate_minus_baseline"]
+
+
+def test_live_weights_cannot_claim_a_previous_fit(tmp_path):
+    from example.compiler.paired import summarize
+
+    recipe = EXAMPLES / "angle_sum.yaml"
+    sample = tmp_path / "sample.npz"
+    np.savez(sample, R=[WATER["Ra"]], z=WATER["Za"], F=[WATER["Fa"]], index=[100])
+    for seed, train in ((21, 25), (31, 100)):
+        state = load_model(recipe, init_seed=seed).state_dict()
+        torch.save(dict(model=state, mean=10., std=2., seed=seed, train=torch.tensor([train]),
+                        valid=torch.tensor([26])), tmp_path / f"{seed}.pt")
+    model = load_model(recipe, checkpoint=tmp_path / "21.pt")
+    other = load_model(recipe, checkpoint=tmp_path / "31.pt")
+    opts = dict(dataset=sample, limits={"force_mae": 10.})
+    base, actual = (assess(m, **opts) for m in (model, other))
+    assert base["status"] == "pass" and actual["review"] == ["checkpoint_frame_overlap"]
+    model.load_state_dict(other.state_dict())
+    replaced = assess(model, **opts)
+    assert replaced["metrics"]["force_mae"] == actual["metrics"]["force_mae"]
+    assert replaced["model"]["tensors_sha256"] == actual["model"]["tensors_sha256"]
+    assert replaced["review"] == ["weights_changed"]
+    assert "fit_id_matches" not in replaced["sample"]
+    assert not {"fit", "normalization"} & certify(model).metadata.keys()
+    with pytest.raises(ValueError, match="Weights changed"):
+        assess(model, dataset=sample, energy_scale="std")
+    result = summarize([("a", base, replaced)], ["force_mae"])
+    assert not result["summary"] and "Weights changed" in result["incomplete"]["a.candidate"]
+    assert "held_out_ids" in result["pairs"]["a"]["unverified"]
+
+    # A user can still inspect a fine-tuned initialization, including labels.
+    fresh = load_model(recipe, init_seed=21)
+    fresh.load_state_dict(other.state_dict())
+    assert assess(fresh, dataset=sample)["metrics"] == actual["metrics"]
+    trajectory = tmp_path / "trajectory.npz"
+    np.savez(trajectory, R=[[[0., 0., 0.], [x, 0., 0.], [0., 1.8, 0.]] for x in (4.99, 5.01)],
+             z=WATER["Za"], index=[25, 26])
+    assert "fit_id_matches" not in assess(model, trajectory=trajectory)["contacts"]
+    model.load_state_dict(load_model(recipe, checkpoint=tmp_path / "21.pt").state_dict())
+    assert certify(model).metadata["fit"] == base["model"]["fit"]
+    with torch.no_grad():
+        next(model.parameters()).add_(0.001)
+    assert "fit" not in certify(model).metadata
+
+
+def test_only_verified_precision_changes_preserve_fit_metadata(tmp_path, monkeypatch):
+    path = tmp_path / "fit.pt"
+    torch.save(dict(model=load_model(MODEL, init_seed=13, dtype=torch.float32).state_dict(), seed=13), path)
+    source = load_model(MODEL, checkpoint=path)
+    monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency",
+                        lambda net, *args: [1. if next(net.parameters()).dtype == torch.float64 else 2.])
+    selected, policy = compile_rotation_precision(
+        source, dict(Za=WATER["Za"], Ra=WATER["Ra"]), tolerance={"Fa": .01}, max_local=0,
+        screen_pairs=1, max_probability=.5, confidence=.8, repeats=1,
+    )
+    assert policy["selected"] == "fp64"
+    for net in (selected, apply_rotation_precision(source, policy),
+                load_model(MODEL, checkpoint=path, dtype=torch.float64)):
+        assert certify(net).metadata["fit"]["seed"] == 13
+    stale = load_model(MODEL, init_seed=14, dtype=torch.float32)
+    stale.load_state_dict(source.state_dict())
+    assert certify(apply_rotation_precision(stale, policy)).metadata["weights_changed"]
+    assert certify(source.double()).metadata["weights_changed"]
