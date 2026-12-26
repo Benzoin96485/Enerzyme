@@ -2,7 +2,7 @@
 
 import json
 import math
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 
 from ..certification.cli import model_arguments
 from ..certification.frames import frames
@@ -239,14 +239,21 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None, *,
     from ..models.mp.recipe.precision_report import MutableExecution, _format, _prepare
 
     limits = limits or {}
-    result, controls, samples = {}, {}, {}
+    result, controls, samples, gaps = {}, {}, {}, {}
+
+    def unavailable(name, reason):
+        gaps[name] = str(reason)
+        result.pop(name, None)
+        samples.pop(name, None)
 
     def compare(name, before, after, index):
+        if name in gaps:
+            return
         if before.keys() != after.keys() or any(t.shape != after[k].shape for k, t in before.items()):
-            raise MutableExecution("Different active parameters in the gradient comparison.")
+            return unavailable(name, "Different active parameters in the gradient comparison.")
         details = _details(before, after, limits.get(name, float("inf")))
         if details["relative_l2"] is None or details["worst"] is None:
-            raise MutableExecution("A zero training gradient gives no control for this graph.")
+            return unavailable(name, "A zero training gradient gives no control for this graph.")
         # The worst component can move even on a single device.
         row = dict(repetition=index, error=details["worst"]["error"])
         if name in limits:
@@ -256,48 +263,57 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None, *,
             result[name] = dict(repetition=index, elements=details["elements"], relative_l2=details["relative_l2"],
                                 worst=details["worst"])
 
-    unavailable = None
-    try:
-        if reference is not None:
-            count = max(2, repeats) if "device_repeat_dL" in limits else 1
-            for index, grads in enumerate(_training_gradients(reference, graph, repeats=count, terms=terms)):
-                if index == 0:
-                    controls["device_dL"] = grads
-                else:
-                    compare("device_repeat_dL", controls["device_dL"], grads, index)
-        if high is not None:
-            rounded = _prepare(graph, *_format(model), None)
-            wide = _training_gradients(high, rounded, repeats=3, terms=terms, require_double=True)
-            for index, grads in enumerate(wide):
-                if index == 0:
-                    controls["fp64_dL"] = grads
-                else:
-                    compare("fp64_repeat_dL", controls["fp64_dL"], grads, index)
-    except (DisconnectedLoss, NonfiniteTraining, MutableExecution) as exc:
-        # Still execute the target. A reference failure alone leaves
-        # a comparison open, while a target NaN disproves finiteness.
-        unavailable = f"Reference control unavailable. {exc}"
-        controls.clear()
-    for index, after in enumerate(_training_gradients(model, graph, repeats=max(2, repeats), terms=terms)):
-        for name, before in controls.items():
-            compare(name, before, after, index)
-        if index == 0:
-            controls["repeat_dL"] = after
-    if unavailable is not None:
-        raise MutableExecution(unavailable)
+    def reference_control(key, repeat, net, data, count, *, wide=False):
+        # A generator owns the RNG scope until exhausted or closed. Never
+        # leave one suspended across a different control or a caller's draw.
+        try:
+            with closing(_training_gradients(net, data, repeats=count, terms=terms, require_double=wide)) as trials:
+                for index, grads in enumerate(trials):
+                    if index == 0:
+                        first = grads
+                    else:
+                        compare(repeat, first, grads, index)
+        except (DisconnectedLoss, NonfiniteTraining, MutableExecution) as exc:
+            unavailable(repeat if count > 1 else key, f"Reference control unavailable. {exc}")
+        else:
+            if repeat not in gaps:
+                controls[key] = first
+
+    if reference is not None:
+        count = max(2, repeats) if "device_repeat_dL" in limits else 1
+        reference_control("device_dL", "device_repeat_dL", reference, graph, count)
+    if high is not None:
+        rounded = _prepare(graph, *_format(model), None)
+        reference_control("fp64_dL", "fp64_repeat_dL", high, rounded, 3, wide=True)
+    count = max(2, repeats)
+    with closing(_training_gradients(model, graph, repeats=count, terms=terms)) as trials:
+        for index, after in enumerate(trials):
+            for name, before in controls.items():
+                compare(name, before, after, index)
+            if index == 0:
+                controls["repeat_dL"] = after
     if "reverse_edges_dL" in limits:
         reverse = _reverse_edges(graph, _format(model)[1])
         if reverse is not None:
             try:
-                trials = _training_gradients(model, reverse, repeats=max(2, repeats), terms=terms)
-                for index, after in enumerate(trials):
-                    compare("reverse_edges_dL", controls["repeat_dL"], after, index)
+                with closing(_training_gradients(model, reverse, repeats=count, terms=terms)) as trials:
+                    for index, after in enumerate(trials):
+                        compare("reverse_edges_dL", controls["repeat_dL"], after, index)
+            except (DisconnectedLoss, MutableExecution) as exc:
+                unavailable("reverse_edges_dL", exc)
             except NonfiniteTraining as exc:
                 exc.witness["phase"] = "reverse_edges"
                 raise
+    # A disconnected or zero target is no test of its parameter gradient.
+    # Preserve independent reference repeats, but omit every comparison
+    # that needs a live target (including the reversed ordering).
+    if "repeat_dL" in gaps:
+        for name in (*controls, "reverse_edges_dL"):
+            result.pop(name, None)
+            samples.pop(name, None)
     for name, observations in samples.items():
         result[name]["samples"] = observations
-    return result
+    return result, gaps
 
 
 def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=None, *, compact=False, terms=None):

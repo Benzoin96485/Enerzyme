@@ -596,12 +596,17 @@ runs outside the timer and stops for each term at the first finite,
 nonzero gradient. For example, freezing all but the energy bias in
 :ref:`the angular network <recipe-angle-example>` leaves nonzero forces
 but produces ``Fa_loss_signal`` in ``missing``. A perfect fit on the
-checked inputs can also give zeros. Try other inputs before ruling out
-the design.
+checked inputs can also give zeros. Training comparisons with
+``--baseline`` require an active signal for each probed term before
+reporting timing or gradient differences. Try other inputs before
+ruling out the design.
 
 The repeated and cross-device ``dL`` comparisons refer to the **combined**
 loss. To compare the full force-loss derivative separately, run again
-with just ``--loss Fa=1`` on labeled data. A single-term comparison
+with just ``--loss Fa=1`` on labeled data. An unavailable FP64 or
+device reference leaves its comparison open. The target repeat and
+the reversed-edge check still run. A measured violation keeps the
+verdict at ``fail`` even if a reference gradient was zero. A single-term comparison
 requires its own nonzero gradient.
 
 Even an untrained model can answer a concrete question. Does

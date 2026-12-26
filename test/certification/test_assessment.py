@@ -1110,6 +1110,10 @@ def test_label_stream_keeps_unprobed_errors_and_separates_each_control(tmp_path)
     frames = [dict(WATER, E=e, Fa=np.full((3, 3), e)) for e in (0., 100., 1., 2.)]
     opts = dict(checkpoint=file, all_frames=True, reference_device="cpu", repeats=1)
     full = assess(EXAMPLE, dataset=iter(frames), **opts)
+    listed = assess(EXAMPLE, dataset=iter(frames), control_indices=[3, 0, 1, 2], **opts)
+    assert listed["sample"]["control_indices"] == [0, 1, 2, 3]
+    compare_assessments(full, listed)
+    compare_assessments(listed, full)
     sample = assess(EXAMPLE, dataset=iter(frames), control_indices=[3, 2], **opts)
     assert sample["sample"]["frames"] == 4 and sample["sample"]["checked_frames"] == 2
     assert sample["sample"]["control_indices"] == [2, 3]
@@ -1570,6 +1574,7 @@ def test_training_batches_require_complete_controls_and_preserve_their_ids(tmp_p
 
 @pytest.mark.parametrize("weights", [None, {"E": 0.1, "Fa": 1.0}])
 def test_energy_bias_cannot_hide_a_missing_force_loss_path(weights):
+    from enerzyme.diagnostics import compare_assessments
     from enerzyme.diagnostics.assessment import _summary
 
     net = load_model(EXAMPLE.with_name("angle_sum.yaml"), init_seed=31, dtype=torch.float32)
@@ -1583,6 +1588,12 @@ def test_energy_bias_cannot_hide_a_missing_force_loss_path(weights):
     assert report["sample"]["nonzero_force_controls"] and "fp64_dL" in report["metrics"]
     assert signals["E"]["active"] and not signals["Fa"]["active"]
     assert "Fa loss gradient on frame 0" in _summary(report)
+    with pytest.raises(ValueError, match="Incomplete gradient coverage"):
+        compare_assessments(report, report)
+    timing = deepcopy(report)
+    timing["metrics"] = {"median_ms": 1.}
+    with pytest.raises(ValueError, match="loss signals"):
+        compare_assessments(timing, timing)
     net.requires_grad_(True)
     trained = assess(net, **opts)
     assert trained["sample"]["loss_signals"]["Fa"]["active"]
@@ -1810,6 +1821,47 @@ def test_fp64_control_drift_does_not_convict_the_target(monkeypatch, drift_size,
     assert result["metrics"]["fp64_repeat_dL"] == pytest.approx(drift_size)
     evidence = result["sample"]["training_gradients"]
     assert evidence["fp64_repeat_dL"]["repetition"] == 2 and "fp64_dL" in evidence
+
+
+@pytest.mark.parametrize("lost", ["device", "fp64"])
+def test_unavailable_reference_preserves_independent_controls_and_closes_rng_scopes(monkeypatch, lost):
+    from importlib import import_module
+    from enerzyme.diagnostics import compare_assessments
+
+    benchmark = import_module("enerzyme.diagnostics.benchmark")
+    original = benchmark._training_gradients
+    calls, pending = [], set()
+
+    def gradients(model, graph, **kwargs):
+        assert not pending  # A lazy backward still owns the process RNG state.
+        phase = ("device", "fp64", "target", "reversed")[len(calls)]
+        calls.append(phase)
+        pending.add(phase)
+        try:
+            for grads in original(model, graph, **kwargs):
+                if phase == lost:
+                    for value in grads.values():
+                        value.zero_()
+                elif phase == "reversed":
+                    next(iter(grads.values())).add_(1.)
+                yield grads
+        finally:
+            pending.remove(phase)
+
+    monkeypatch.setattr(benchmark, "_training_gradients", gradients)
+    result = assess(EXAMPLE, init_seed=105, dtype=torch.float32, dataset=WATER, mode="train",
+                    reference_device="cpu", compare_fp64=True,
+                    limits={"reverse_edges_dL": 1.e-4, "device_repeat_dL": 1.e-3})
+    assert not pending and calls == ["device", "fp64", "target", "reversed"]
+    assert result["status"] == "fail" and result["exceeded"] == ["reverse_edges_dL"]
+    assert "training_gradients" in result["missing"]
+    assert lost + "_dL" not in result["metrics"]
+    assert lost + "_repeat_dL" not in result["metrics"]
+    other = "device" if lost == "fp64" else "fp64"
+    assert {other + "_dL", other + "_repeat_dL", "repeat_dL"} <= result["metrics"].keys()
+    assert "zero training gradient" in result["sample"]["training_gradients"]["reason"]
+    with pytest.raises(ValueError, match="Incomplete gradient"):
+        compare_assessments(result, result)
 
 
 def test_bad_training_reference_alone_keeps_the_decision_open(monkeypatch):

@@ -559,9 +559,12 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         time_step = step and repeats and not changed and "failure" not in gradient_issue
         if step and not changed and gradients is not None and "failure" not in gradient_issue:
             try:
-                comparisons = _compare_training_gradients(
+                comparisons, gaps = _compare_training_gradients(
                     model, reference, inputs_step, repeats, terms, high=high, limits=limits
                 )
+                collect(gradients, {k: dict(**ids, **row) for k, row in comparisons.items()})
+                if gaps and not gradient_issue:
+                    gradient_issue = dict(**ids, reason=" ".join(f"{k} — {v}" for k, v in gaps.items()))
                 _loss_signals(model, inputs_step, terms, signals, ids)
             except NonfiniteTraining as exc:
                 gradient_issue = dict(**ids, failure=exc.witness)
@@ -574,8 +577,6 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                     gradient_issue = dict(**ids, reason=str(exc))
                 if isinstance(exc, DisconnectedLoss):
                     time_step = False
-            else:
-                collect(gradients, {k: dict(**ids, **row) for k, row in comparisons.items()})
         if check and mode == "md":
             with md_inference_kernels(False):
                 compare_pose(model, (device, dtype), "kernel", worst_kernel)
@@ -1141,10 +1142,22 @@ def compare_assessments(baseline, candidate):
                 return dict(loss, shift=0.)
             return loss
 
+        def controls(sample):
+            # graphs_sha256 includes each frame ID in dataset order. An
+            # explicit complete selection probes exactly the default stream.
+            count = sample.get("frames")
+            chosen = sample.get("control_indices")
+            if (sample.get("graphs_sha256") and count and sample.get("checked_frames") == count
+                    and isinstance(chosen, list) and len(chosen) == count):
+                return None
+            return chosen
+
         if objective(a) != objective(b):
             raise ValueError("Incompatible assessment samples (training_loss).")
+        if controls(a) != controls(b):
+            raise ValueError("Incompatible assessment samples (control_indices).")
         for key in ("graphs_sha256", "labels_sha256", "target", "reference_target", "dtype", "input_dtype", "frozen",
-                    "graph_after_geometry", "control_indices", "checked_frames", "cyclic_shuffles", "skipped_permutations", "mode",
+                    "graph_after_geometry", "frames", "checked_frames", "cyclic_shuffles", "skipped_permutations", "mode",
                     "train_batch_size"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
@@ -1180,7 +1193,7 @@ def compare_assessments(baseline, candidate):
         if (({"reason", "disconnected"}.intersection(sample.get("batch_check", {}))
                 and any(k.startswith("batch_") for k in report["metrics"]))
                 or ({"failure", "reason"}.intersection(sample.get("training_gradients", {}))
-                    and any(k.endswith("_dL") for k in report["metrics"]))):
+                    and any(k.endswith("_dL") or k == "median_ms" for k in report["metrics"]))):
             raise ValueError("Incomplete gradient or batch coverage. Compare on common valid controls.")
     # Distinct fits can need distinct conversions. Changing the units of
     # one fixed predictor cannot establish a smaller error.
@@ -1200,6 +1213,14 @@ def compare_assessments(baseline, candidate):
         masks = [r.get("sample", {}).get("trainable_parameters_sha256") for r in (baseline, candidate)]
         if all(masks) and masks[0] != masks[1]:
             raise ValueError("Use the same trainable parameters for the same program.")
+    # A trainable energy offset can produce a combined gradient even if
+    # the force term has no path to any optimized parameter.
+    for report in (baseline, candidate):
+        sample = report.get("sample", {})
+        if (sample.get("mode") == "train"
+                and any(k.endswith("_dL") or k == "median_ms" for k in report["metrics"])
+                and any(not term.get("active") for term in sample.get("loss_signals", {}).values())):
+            raise ValueError("Incomplete gradient coverage. Check the loss signals for each term.")
     delta = {k: v - baseline["metrics"][k] for k, v in candidate["metrics"].items()}
 
     def checks(r):
