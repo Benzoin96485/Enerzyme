@@ -75,6 +75,15 @@ def build_model(
             from .preset_source import record_source
 
             record_source(core, preset, build_params.get("cutoff_sr"))
+        # Generated e3nn kernels change the module tree and the workload
+        # signature. Plan against the same finished model as calibration.
+        if hasattr(core, "build") and "fuse_layers" in build_params:
+            from .mp.fusion import FusionPolicy, compile_layers
+            options = build_params["fuse_layers"]
+            if isinstance(options, dict):
+                compile_layers(core, policy=FusionPolicy(**options))
+            else:
+                compile_layers(core, enabled=options)
         return core
 
     with construction_lock:
@@ -172,11 +181,4 @@ def _build_layers(Core, layer_params, build_params, verbose, preset=None):
         for unit in ("Hartree_in_E", "Bohr_in_R"):
             if unit in build_params:
                 setattr(core, unit, float(build_params[unit]))
-        if "fuse_layers" in build_params:
-            from .mp.fusion import FusionPolicy, compile_layers
-            options = build_params["fuse_layers"]
-            if isinstance(options, dict):
-                compile_layers(core, policy=FusionPolicy(**options))
-            else:
-                compile_layers(core, enabled=options)
     return core

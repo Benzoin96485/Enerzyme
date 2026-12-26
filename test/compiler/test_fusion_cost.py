@@ -315,6 +315,24 @@ def step(model, data):
     return (result["E"], result["Fa"]), events
 
 
+def test_configured_plan_uses_final_generated_kernel_owners():
+    from enerzyme.models.mp.fusion_cost import program_signature
+    from enerzyme.models.presets import default_params
+
+    params, layers = default_params("allegro")
+    opts = dict(params, block_backend="recipe", e3nn_codegen="dual")
+    data = make_batch(random_molecules(183, [6]), torch.float32)
+    net = build("allegro", layers, opts).eval().requires_grad_(False)
+    compile_layers(net, policy=FusionPolicy(algebra=True))
+    _, events = step(net, data)
+    event = next(e for e in events if e["workload"].get("operations") == ["channel_products"])
+    settings = dict(profile=profile(record(event)), algebra=True, expected_calls=300)
+    configured = build("allegro", layers, dict(opts, fuse_layers=settings)).eval().requires_grad_(False)
+    assert configured.layer_plan.signature == program_signature(configured) == net.layer_plan.signature
+    _, calls = step(configured, data)
+    assert [e["workload"] for e in calls if e["selected"]] == [event["workload"]]
+
+
 def test_projection_profile_roundtrip_and_runtime_rejections(tmp_path, monkeypatch):
     model = build("schnet").eval()
     compile_layers(model, policy=FusionPolicy())
