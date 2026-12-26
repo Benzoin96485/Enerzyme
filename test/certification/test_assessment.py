@@ -487,6 +487,52 @@ def test_sparse_input_graph_reuses_periodic_images_and_labels(tmp_path):
             compare_assessments(expected, r)
 
 
+@pytest.mark.parametrize("periodic", [False, True])
+def test_contact_input_resolution_is_separate_from_the_fp64_work_probe(tmp_path, periodic):
+    from enerzyme.diagnostics import compare_assessments
+
+    crossing = tmp_path / "single.npz"
+    lengths = (4.99, 5.01)
+    if periodic:
+        np.savez(crossing, R=np.zeros((2, 1, 3)), z=[6], cell=[np.diag([d, 12., 12.]) for d in lengths])
+    else:
+        np.savez(crossing, R=[[[0, 0, 0], [d, 0, 0], [0, .8, 0]] for d in lengths], z=[6, 1, 8])
+    opts = dict(trajectory=crossing, limits={"contact_unresolved": 0}, init_seed=47)
+    narrow = assess(design(), dtype=torch.float32, **opts)
+    assert narrow["status"] == "fail" and narrow["exceeded"] == ["contact_unresolved"]
+    assert narrow["metrics"]["contact_unresolved"] == 1
+    assert narrow["metrics"]["contact_work"] < 1.e-8
+    assert narrow["contacts"]["dtype"] == "torch.float64"
+    coarse, fine = narrow["contacts"]["input_resolution"]["summary"]
+    assert coarse == dict(eps=1.e-3, tested=1, rounded=1, resolved=1)
+    assert fine["eps"] == 1.e-6 and fine["rounded"] == fine["resolved"] == 0
+    example = fine["first_unresolved"]
+    assert example["step"] == 1 and example["leaving"] and not example["rounded"]
+    assert example["distances"] == [[5., 5.], [5., 5.]]
+    assert abs(example["shift"][0]) == periodic
+    assert json.loads(json.dumps(narrow, allow_nan=False)) == narrow
+    wide = assess(design(), dtype=torch.float64, **opts)
+    assert wide["status"] == "pass" and wide["metrics"]["contact_unresolved"] == 0
+    with pytest.raises(ValueError, match="input precision"):
+        compare_assessments(narrow, wide)
+    skipped = assess(design(), max_probes=0, **opts)
+    assert skipped["status"] == "review" and "contact_unresolved" in skipped["missing"]
+    assert "input_resolution" not in skipped["contacts"]
+
+
+def test_cutoff_comparison_uses_graph_arithmetic_after_input_rounding(tmp_path):
+    path = tmp_path / "triangle.npz"
+    # The y coordinates differ by two FP32 ulps after casting. The strict
+    # radial predicate at (4, 3 - ulp, 0) still rounds to exactly five.
+    np.savez(path, R=[[[0, 0, 0], [4., y, 0]] for y in (2.92, 3.08)], z=[1, 6])
+    result = assess(design(), trajectory=path, dtype=torch.float32, device="cpu")
+    row = result["contacts"]["input_resolution"]["summary"][-1]
+    assert row["rounded"] == row["tested"] == 1 and row["resolved"] == 0
+    assert row["first_unresolved"]["rounded"]
+    assert row["first_unresolved"]["distances"][0] == [5., 5.]
+    assert result["status"] == "pass"  # A resolution requirement is opt-in.
+
+
 def test_contact_probes_require_the_correct_cell_convention(tmp_path):
     path = tmp_path / "partial.npz"
     np.savez(path, z=WATER["Za"], R=[WATER["Ra"]] * 2, cell=np.diag([4., 5., 6.]), pbc=[1, 1, 0])

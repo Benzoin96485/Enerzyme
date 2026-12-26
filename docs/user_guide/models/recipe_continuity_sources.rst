@@ -51,6 +51,8 @@ path as the key in ``topology-catalog.json`` and read all entries in
 for the mathematical conditions and trajectory tests. Reference links below
 identify the code used for comparison. They establish the presence of a
 mechanism, without establishing a jump for any particular trained model.
+For a numerical probe near a strict cutoff, also check whether the
+:ref:`input format preserves both sides <contact-input-resolution>`.
 
 Three comparisons where the distinction matters
 ------------------------------------------------

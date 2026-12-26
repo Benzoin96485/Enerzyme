@@ -224,6 +224,71 @@ def probe_events(pairs, frames, evaluate, *, other_radii=(), events=None):
     return events
 
 
+def _input_resolution(model, events, states, cell, cutoff):
+    """Check both directed copies of each crossing at the graph input precision."""
+    import torch
+    from ..fusion import direct_range
+    from .precision_report import _format
+
+    prefix = direct_range(model)
+    if prefix is None or prefix[1].cutoff_sr != cutoff:
+        return None
+    try:
+        device, dtype = _format(model)
+    except ValueError:
+        return None
+    if dtype not in (torch.float32, torch.float64):
+        return None
+    summary = []
+    for index, eps in enumerate(_PROBES):
+        cases = [(r, m) for r in events if r["probes"][index]["isolated"] for m in r.get("group", [r])]
+        if not cases:
+            continue
+        # Gather only the two endpoints, not a full frame per contact. As in
+        # the evaluator, interpolate image offsets before casting graph inputs.
+        step = np.array([r["step"] for r, _ in cases])
+        alpha = np.array([r["alpha"] for r, _ in cases])[:, None, None]
+        ids = np.array([[m["i"], m["j"]] for _, m in cases])
+        a, b = states[step[:, None] - 1, ids], states[step[:, None], ids]
+        delta = b - a
+        x = a + alpha * delta
+        offsets = None
+        if cell is not None:
+            lattice = np.broadcast_to(cell, (len(states), 3, 3))
+            dc = lattice[step] - lattice[step - 1]
+            c = lattice[step - 1] + alpha * dc
+            shifts = np.array([m["shift"] for _, m in cases])
+            image = np.einsum("ni,nsij->nsj", shifts, np.stack((c - eps * dc, c + eps * dc), 1))
+            offsets = torch.tensor(np.stack((image, -image), 2).reshape(-1, 3), device=device, dtype=dtype)
+        xyz = np.stack((x - eps * delta, x + eps * delta), 1)
+        pos = torch.tensor(xyz.reshape(-1, 3), device=device, dtype=dtype)
+        i = torch.arange(len(pos), device=device)
+        expected = torch.tensor([m["leaving"] for _, m in cases], device=device)
+        inside = torch.stack((expected, ~expected), 1)[:, :, None]
+
+        def check(coords, images):
+            distance = prefix[0].get_output(coords, i, i ^ 1, images)["Dij"].reshape(-1, 2, 2)
+            good = (torch.isfinite(distance) & ((distance < cutoff) == inside)).all(dim=(1, 2))
+            return good.cpu().numpy(), distance
+
+        resolved, distances = check(pos, offsets)
+        rounded = resolved if dtype == torch.float64 else check(
+            pos.double(), None if offsets is None else offsets.double()
+        )[0]
+        row = dict(eps=eps, tested=len(cases), rounded=int(rounded.sum()), resolved=int(resolved.sum()))
+        if not resolved.all():
+            k = int(np.flatnonzero(~resolved)[0])
+            event, member = cases[k]
+            d = distances[k]
+            row["first_unresolved"] = dict(
+                step=event["step"], alpha=event["alpha"], i=member["i"], j=member["j"],
+                shift=member["shift"], leaving=member["leaving"], rounded=bool(rounded[k]),
+                distances=d.tolist() if torch.isfinite(d).all() else None,
+            )
+        summary.append(row)
+    return dict(dtype=str(dtype), summary=summary) if summary else None
+
+
 def balance(data, events):
     total = data["K"] + data["U"]
     series = np.zeros(len(total))
@@ -382,6 +447,9 @@ def calibrate_continuity(
     Supply unwrapped [frame, atom, 3] coordinates. For periodic systems
     use a fixed [3,3] lattice or one row lattice per frame [frame,3,3]. The default evaluator uses a private
     FP64 copy of an atomic layer pipeline and requires atomic_numbers.
+    For a direct distance and range split in evaluation mode, input_resolution
+    separately checks both directed contact distances at the graph input
+    precision. It does not evaluate the network or rebuild an external list.
     For water-dependent role graphs supply the fixed oxygen mask hoh_o_mask.
     A custom evaluate(batch) must return energies [B] and forces [B,N,3]
     in mutually consistent units, rebuilding its own graph for each frame.
@@ -578,4 +646,8 @@ def calibrate_continuity(
         if total_energy is not None and complete
         else None,
     )
+    if evaluate is None and fine:
+        resolution = _input_resolution(model, events, states, cell, cutoff)
+        if resolution is not None:
+            report["calibration"]["input_resolution"] = resolution
     return report

@@ -271,6 +271,59 @@ without evaluating the potential. A positive budget probes the first
 K in time order. Partial coverage prevents a pass and a cumulative
 energy attribution. Missing events carry no evidence of smoothness.
 
+.. _contact-input-resolution:
+
+Can the input format resolve the crossing?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The work and force probes above use an isolated FP64 copy. Before using
+their *brackets* in an FP32 regression test, check whether both calls
+still take opposite branches. The values :math:`\epsilon=10^{-3}` and
+:math:`10^{-6}` multiply a frame displacement. They are dimensionless,
+so a smaller time step can make the test harder to resolve.
+
+For the standard distance layer followed by a strict short-range split,
+``contacts.input_resolution`` repeats that distance comparison on the
+model device. It checks the participating pairs at the requested cutoff,
+including both directions and the interpolated Cartesian image offsets.
+For a leaving pair :math:`(i,j)`, the required pattern is
+
+.. math::
+
+   d_{ij}^- < r_c,\quad d_{ij}^+ \ge r_c,\qquad
+   d_{ji}^- < r_c,\quad d_{ji}^+ \ge r_c.
+
+An entering pair reverses the two sides. Read each row of ``summary`` as
+follows.
+
+* ``tested`` counts participating pairs at isolated probes of this size.
+  Members of a coincident group contribute separately to this count.
+* ``rounded`` counts matches after casting positions and offsets to the
+  input dtype and evaluating their distances in FP64.
+* ``resolved`` counts matches using the actual distance layer at input
+  precision. If only this count drops, inspect the norm calculation
+  near the threshold. Each count uses the same geometric reference.
+* ``first_unresolved`` gives the step, interpolation fraction, atom pair,
+  image and distances. Rows are before and after the crossing. Columns
+  are forward and reverse. Nonfinite distances are reported as null.
+
+.. code-block:: bash
+
+   enerzyme assess my_model.yaml --checkpoint trained.pt --device cpu \
+       --dtype float32 --trajectory validation.npz --cutoff 5 \
+       --limit contact_work=1e-5 --limit contact_unresolved=0 --require-pass
+
+Use the second limit if the fine brackets themselves need to work at
+the requested precision. It counts ``tested - resolved`` at the finest
+probe and requires complete individual coverage. An unavailable check
+(e.g. a different graph builder or a custom callback) cannot meet the
+limit. If a bracket collapses, try a wider isolated bracket and inspect
+the force variation over that interval. A collapsed bracket says nothing
+by itself about a discontinuity. This check covers the input predicate
+on the crossing pairs only. It cannot establish what an external
+neighbor builder supplies, which other edges survive after rounding,
+or how the complete potential behaves in FP32.
+
 Check a changing crystal cell
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

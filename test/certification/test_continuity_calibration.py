@@ -416,6 +416,7 @@ def test_coincident_self_images_are_measured_once_without_per_edge_credit(tmp_pa
     short = run(1)
     assert short["isolated"] == short["coincident_groups"] == 0 and not calls
     full = run(2)
+    assert "input_resolution" not in full
     assert full["events"] == full["probed"] == 2 and calls == [2, 2]
     assert full["isolated"] == 0 and full["coincident_groups"] == 1
     assert full["coverage"] == "partial" and full["net_jump"] is None
@@ -427,5 +428,7 @@ def test_coincident_self_images_are_measured_once_without_per_edge_credit(tmp_pa
     np.savez(path, R=r, z=[1, 8], cell=cells)
     report = assess(scalar(), trajectory=path)
     assert report["contacts"]["worst_work"]["group_size"] == 2
+    assert report["contacts"]["input_resolution"]["summary"][-1]["tested"] == 2
+    assert "contact_unresolved" not in report["metrics"]
     assert report["status"] == "review" and "contact_coverage" in report["missing"]
     assert "contact_dstress" in report["metrics"] and report["metrics"]["contact_work"] < 1.e-9

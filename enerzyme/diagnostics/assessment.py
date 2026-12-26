@@ -27,7 +27,7 @@ _POSE_LIMITS = tuple(prefix + field for prefix in ("fp64_", "fp64_repeat_") for 
 METRICS = (
     *_POSE_LIMITS,
     "energy_mae_per_atom", "force_mae", "symmetry_E", "symmetry_Fa", "repeat_E", "repeat_Fa", "cutoff_flips",
-    "contact_work", "contact_dF", "contact_dstress", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
+    "contact_work", "contact_dF", "contact_dstress", "contact_unresolved", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
     "stress_mae", "symmetry_stress", "repeat_stress", "device_stress",
     "kernel_E", "kernel_Fa", "kernel_stress",
     "device_dL", "repeat_dL", "fp64_dL", "fp64_repeat_dL", "batch_E", "batch_Fa", "batch_cross_Fa",
@@ -698,6 +698,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         report["contacts"] = obs
         if obs["coverage"] != "complete":
             missing.append("contact_coverage")
+        elif "input_resolution" in obs:
+            bracket = obs["input_resolution"]["summary"][-1]
+            metrics["contact_unresolved"] = bracket["tested"] - bracket["resolved"]
         if obs["isolated"] or obs["coincident_groups"]:
             fine = obs["summary"][-1]
             metrics.update(contact_work=fine["max_jump"], contact_dF=fine["max_dF"])
@@ -791,6 +794,7 @@ def compare_assessments(baseline, candidate):
                 or not all(isinstance(r.get(name), dict) for name in ("limits", "metrics", "contracts", "continuity"))
                 or any(not isinstance(v, dict) or "status" not in v for v in (*r["contracts"].values(), r["continuity"]))
                 or any(not isinstance(r.get(name, {}), dict) for name in ("sample", "contacts"))
+                or not isinstance(r.get("contacts", {}).get("input_resolution", {}), dict)
                 or not isinstance(r.get("sample", {}).get("timing", {}), dict)
                 or any(k not in (*METRICS, *_ACTION_METRICS) or type(v) not in (float, int) or not math.isfinite(v) or v < 0
                        for k, v in r["metrics"].items())):
@@ -819,6 +823,8 @@ def compare_assessments(baseline, candidate):
                 any(k not in x or x[k] != y.get(k)
                     for k in ("trajectory_sha256", "cutoff", "input_pairs", "graph", "events", "target", "dtype"))):
             raise ValueError("Use the same fully probed contact trajectory, cutoff and target.")
+        if x.get("input_resolution", {}).get("dtype") != y.get("input_resolution", {}).get("dtype"):
+            raise ValueError("Use the same input precision for contact probes.")
     if baseline["metrics"].keys() != candidate["metrics"].keys():
         raise ValueError("Missing comparison evidence. Check weights, labels and timing options.")
     delta = {k: v - baseline["metrics"][k] for k, v in candidate["metrics"].items()}
@@ -898,6 +904,11 @@ def _summary(report):
     if "contacts" in report:
         obs = report["contacts"]
         lines.append(f"Isolated crossings  {obs['isolated']}/{obs['events']} ({obs['coverage']})")
+        if "input_resolution" in obs:
+            resolution = obs["input_resolution"]
+            for row in resolution["summary"]:
+                lines.append(f"  {resolution['dtype']}  eps={row['eps']:g}  resolved {row['resolved']}/{row['tested']}"
+                             f"  (rounded inputs in FP64 {row['rounded']}/{row['tested']})")
         if obs["coincident_groups"]:
             lines.append(f"  Measured together  {obs['coincident_groups']} group(s)  individual jumps unresolved")
     if "sample" in report:

@@ -210,6 +210,27 @@ before the cutoff kernel changes, with no CUDA Graph replay. See the
 `experiment and commands <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/uno_real_contacts.md>`_
 for the exact split, units and reproduction steps.
 
+Can the fitted model see the same two sides in FP32?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On the same 256 frames, all 80 isolated crossings at 5 Å were resolved
+in FP64. With FP32 inputs on CPU the wider brackets still resolved
+80/80. At :math:`\epsilon=10^{-6}` the rounded inputs resolved 13/80
+when measured in FP64. The model's FP32 distance comparison resolved
+only 4/80. This was identical for the three windowed checkpoints.
+See :ref:`contact-input-resolution` before using these probes in a
+deployment test.
+
+To distinguish a lost edge from coordinate noise, we also kept the
+inside geometry fixed and removed both directed copies of that edge.
+For each event we used the narrowest isolated bracket from
+:math:`10^{-6},10^{-5},10^{-4},10^{-3}` for which the two masks agreed
+with the FP64 reference on both sides. On CPU the median over seeds of
+the largest FP32 force component change was 8.82 kcal/mol/Å without
+the window and :math:`2.28\times10^{-5}` kcal/mol/Å with it. This
+intervention measures sensitivity to omitting a pair at a finite
+distance. It cannot establish the limiting jump.
+
 Compare paired changes in an attention denominator
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
