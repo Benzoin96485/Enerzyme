@@ -84,6 +84,12 @@ def test_grouped_product_reads_live_tables_and_declines_observable_changes():
         assert size > 1 and run(size) is not None
         with patch.object(torch, "block_diag", side_effect=AssertionError):
             assert run(size - 1) is None
+        # eval() does not disable autograd when differentiating a force.
+        tp.eval()
+        assert run(size - 1) is None
+        with torch.no_grad():
+            assert run(size - 1) is not None
+        tp.train()
     with tp.register_forward_hook(lambda module, args, result: result + 1):
         assert run() is None
     with kernel.register_forward_pre_hook(lambda module, args: args):
@@ -107,6 +113,20 @@ def test_grouped_product_reads_live_tables_and_declines_observable_changes():
     table = tp.get_buffer(name).requires_grad_()
     assert run() is None
     assert torch.autograd.grad(tp(x, y, w).sum(), table)[0].abs().sum() > 0
+
+
+@pytest.mark.parametrize("a,b,w", [(1.e17, 1.e17, 1.e-45), (1.e-30, 1.e-15, 1.e35)])
+def test_grouped_product_declines_rescaling_that_can_lose_gradients(a, b, w):
+    tp = o3.TensorProduct("2e", "2e", "0e + 2e + 4e",
+                          [(0, 0, k, "uuu", True) for k in range(3)], shared_weights=False).float()
+    x = torch.tensor([[a, 0., 0., 0., 0.]], dtype=torch.float32, requires_grad=True)
+    y = x.new_tensor([[b, 0., 0., 0., 0.]])
+    weights = x.new_full((1, 3), w, requires_grad=True)
+    if weights[0, 0].item() == 0:
+        pytest.skip("CPU flushes subnormal inputs to zero")
+    assert grouped_product(tp, x, y, weights, None) is None
+    gradients = torch.autograd.grad(tp(x, y, weights)[0, 0].square(), (x, weights))
+    assert all(t.isfinite().all() for t in gradients)
 
 
 def test_grouped_product_does_not_overflow_before_applying_a_small_weight():

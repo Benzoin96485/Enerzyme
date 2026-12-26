@@ -79,8 +79,7 @@ def _layout(left, right, output, instructions, specialized, dtype):
         if bank > 2**18:
             return
         outer.append(cols * right[j].mul)
-        if len(pairs) > 1:
-            packed += a * right[j].mul
+        packed += (a + right[j].ir.dim) * right[j].mul
         blocks = [[table for _, _, _, table in group] for group in pairs.values()]
         plan.append((j, tuple(pairs), blocks, sizes, [(p, k) for p, k, _, _ in paths]))
     return _Plan(tuple(widths), torch.tensor(factors, dtype=dtype, device="cpu"), tuple(simple),
@@ -115,9 +114,10 @@ def grouped_product(tp, x, y, weights, budget):
     if budget is not None:
         from ..fusion_cost import backend_workspace
 
-        # Mixed derivatives retain a pullback per group. Include the scaled
+        # A gradient through a pullback may retain all groups. Include scaled
         # weights, packed inputs, projected values, their adjoints and banks.
-        outer = sum(plan.outer) if tp.training else max(plan.outer)
+        tracked = torch.is_grad_enabled() and any(t.requires_grad for t in (x, y, weights))
+        outer = sum(plan.outer) if tracked or tp.training else max(plan.outer)
         row = outer + plan.packed + tp.weight_numel + tp.irreps_out.dim
         size = (3 * len(x) * row + 2 * plan.bank + plan.factors.numel()) * x.element_size()
         backend_workspace("recipe_contractions", size)
@@ -134,12 +134,18 @@ def grouped_product(tp, x, y, weights, budget):
     # partial sum even if the final weighted answer fits. Bound all
     # factors separately (including the live coefficient tables).
     # Each output column sees at most 16² nonzeros from one block.
-    peak = _peak(x) * _peak(y) * _peak(weights) * _peak(plan.factors)
-    peak *= max((_peak(matrix) for matrix in live.values()), default=1.)
-    if peak > torch.finfo(x.dtype).max / (2 * 16**2):
+    finfo = torch.finfo(x.dtype)
+    peaks = (_peak(x), _peak(y), _peak(weights), _peak(plan.factors),
+             max((_peak(matrix) for matrix in live.values()), default=1.))
+    if max(peaks) > math.sqrt(finfo.max) or math.prod(peaks) > finfo.max / (2 * 16**2):
+        return
+    # Applying normalization to the dynamic weight first can lose a
+    # representable result and its pullback when the weight is subnormal.
+    scaled = weights * plan.factors
+    if ((scaled.abs() < finfo.tiny) & (weights != 0) & (plan.factors != 0)).any():
         return
     left, right = _slots(x, tp.irreps_in1), _slots(y, tp.irreps_in2)
-    w = (weights * plan.factors).unsqueeze(-1).split(plan.widths, 1)
+    w = scaled.unsqueeze(-1).split(plan.widths, 1)
     result = [None] * len(tp.irreps_out)
     for p, i, j, k, cross in plan.simple:
         if cross:
@@ -153,8 +159,11 @@ def grouped_product(tp, x, y, weights, budget):
         # pair share matrix rows. The original weight and output orders differ.
         banks = [torch.cat([live[t] if isinstance(t, str) else t for t in group], 1) for group in blocks]
         bank = torch.block_diag(*banks) if len(banks) > 1 else banks[0]
-        src = torch.cat([left[i] for i in indices], -1) if len(indices) > 1 else left[indices[0]]
-        projected = (src.unsqueeze(-1) * right[j].unsqueeze(-2)).flatten(-2) @ bank
+        # Keep channels contiguous in [row, angular pair, channel] so the
+        # product and both pullbacks stream over channels, including odd l.
+        src = torch.cat([left[i].transpose(1, 2) for i in indices], 1)
+        rhs = right[j].transpose(1, 2).contiguous()
+        projected = (bank.T @ (src.unsqueeze(2) * rhs.unsqueeze(1)).flatten(1, 2)).transpose(1, 2)
         for (p, k), z in zip(paths, projected.split(sizes, -1), strict=True):
             result[k] = (z * w[p]).flatten(1)
     return torch.cat(result, 1)

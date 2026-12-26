@@ -578,7 +578,7 @@ def _channel_choice(reference, budget, schedule, *, cuda):
         code.append(replace(block, fn=fx.GraphModule(block.fn, graph)))
     if not sites:
         return
-    version = "v2" if gated else "v1"
+    version = "v3" if grouped_cpu else "v2" if gated else "v1"
     key = sha256((reference.key["graph_id"] + f"/{rule}/{version}").encode()).hexdigest()
     return replace(reference, blocks=tuple(code), node_local=domains == {"node"},
                    edge_kernel=not packed or domains == {"edge"},

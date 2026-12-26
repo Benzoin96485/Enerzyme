@@ -700,9 +700,18 @@ row weights in instruction order and put the pieces back in output
 order. This saves launches of small products at the cost of multiplying
 by some zeros. Live coefficients are read on each call, including
 after a checkpoint reload. Scalar and vector paths can use the
-direct dot, cross or scalar product. The implementation checks the
-range of the intermediate projection before moving a small weight
-past it.
+direct dot, cross or scalar product. Within a group the product has
+shape ``[row, angular pair, channel]``, with contiguous channels.
+The projection and both input derivatives use that same layout.
+
+The implementation checks the range of the partial sums and the
+individual factors before changing the order of multiplication.
+It declines if normalizing a nonzero row weight would make it
+subnormal or zero. For example, the smallest positive FP32 value
+divided by :math:`\sqrt{5}` can round to zero even when multiplying
+it by the projected feature first gives a normal result. A subsequent
+force or weight derivative can then change by far more than one
+rounding unit.
 
 With ``--algebra``, a CPU program with these paths can try
 ``grouped_channel_products`` alongside ``bmm_channel_products``.
@@ -711,7 +720,9 @@ sites can encounter an unexpectedly expensive receiver layout late
 in the step. For example, two 12-atom, 72-edge inputs can have
 different maximum degrees. If any selected site refuses its live
 inputs, the measured CPU plan discards partial work and reruns the
-reference core. A manual ``channel_product_kernels("grouped")``
+reference core with its original inputs, including any wide radial
+features selected by a joined precision span. A manual
+``channel_product_kernels("grouped")``
 experiment keeps site-by-site fallback. Inspect ``shared_right`` as
 well as the total execution count. The CUDA schedule of the same
 name uses a different kernel and requires its own measurements.
