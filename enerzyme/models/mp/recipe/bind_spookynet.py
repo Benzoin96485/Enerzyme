@@ -120,4 +120,4 @@ def step(block, state, ctx):
         radial_cache=_radial_cache(ctx),
         **molecules,
     )
-    return state._replace(scalar=post).with_aux(y=tap)
+    return state.with_scalar(post).with_aux(y=tap)
