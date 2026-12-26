@@ -68,6 +68,10 @@ to compare the potential execution time.
 
 * **Inputs.** A dataset is graph JSON, JSON Lines, XYZ, extended XYZ or
   NPZ with ``R[frames,atoms,3]`` and ``z[atoms]``.
+  Each NPZ frame describes one system. An optional ``N`` must equal
+  its atom count and ``batch_seg`` must assign all atoms to system
+  zero. Split a packed batch before assessment. Otherwise a pair from
+  different systems could be mistaken for a contact.
   In NPZ, give molecular charge ``Q`` and spin ``S`` as scalars or
   one value per frame, optionally with a trailing singleton dimension.
   Supply ``Q_init_a``, ``S_init_a``, ``cluster_ids`` and ``hoh_o_mask``
@@ -181,8 +185,13 @@ to compare the potential execution time.
 * **Topology.** Use a separate trajectory NPZ with unwrapped ``R``,
   ``z`` and optionally a fixed lattice or one ``cell`` per frame.
   The tool finds crossings along straight segments between frames,
-  including exits followed by reentry. The actual path between saved
-  frames can differ. Charge, spin, initial atomic values, group labels
+  including a brief entry and exit between two outside frames.
+  At a strict cutoff a pair exactly on the boundary is outside.
+  Distances 4.99, 5.00 and 5.01 Å at a 5 Å cutoff therefore give
+  one exit on the first segment. Reversing the frames gives one entry
+  on the second. A tangent from outside causes no change.
+  The actual path between saved frames can differ.
+  Charge, spin, initial atomic values, group labels
   and water roles must stay fixed during interpolation. The built-in
   radius evaluator rebuilds an uncapped graph on a private FP64 copy.
   For an external cap use :ref:`neighbor-swap-probes` separately.

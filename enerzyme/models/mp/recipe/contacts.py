@@ -73,22 +73,40 @@ class Pairs:
 
         radius = self.cutoff if radius is None else radius
         a = self.vectors(frames[0])
+        da = np.linalg.norm(a, axis=1)
         for step, pos in enumerate(frames[1:], 1):
             b = self.vectors(pos)
+            db = np.linalg.norm(b, axis=1)
             v = b - a
 
+            # The strict masks own the endpoints. A root rounded just past
+            # 1 can otherwise lose an exit or double-count the next entry.
             aa = dot(v, v)
-            av = dot(a, v)
-            c = dot(a, a) - radius**2
-            disc = av * av - aa * c
-            ids = np.flatnonzero((aa > 0) & (disc > 0))
+            av, bv = dot(a, v), dot(b, v)
+            changed = (da < radius) != (db < radius)
+            # Evaluate the discriminant at an inside point (positive sum).
+            near = np.minimum(da, db)
+            disc = np.where(da < db, av, bv)**2 + aa * (radius - near) * (radius + near)
+            # Two outside endpoints can enclose a strict interior interval.
+            # Test its minimum directly so a tangent gives no switches.
+            twice = (da >= radius) & (db >= radius) & (av < 0) & (bv > 0)
+            ids = np.flatnonzero(twice)
+            if len(ids):
+                closest = a[ids] - (av[ids] / aa[ids])[:, None] * v[ids]
+                minimum = np.linalg.norm(closest, axis=1)
+                twice[ids] = minimum < radius
+                disc[ids] = aa[ids] * (radius - minimum) * (radius + minimum)
+            # Solve from each outside endpoint with the conjugate root.
             switches = []
-            for sign in (-1, 1):
-                alpha = (-av[ids] + sign * np.sqrt(disc[ids])) / aa[ids]
-                inside = (0 <= alpha) & (alpha < 1) if sign < 0 else (0 < alpha) & (alpha <= 1)
-                switches.append((alpha[inside], ids[inside], sign > 0))
+            for leaving, distance, slope in ((False, da, -av), (True, db, bv)):
+                ids = np.flatnonzero((changed | twice) & (distance >= radius))
+                r = distance[ids]
+                t = (r - radius) * (r + radius) / (slope[ids] + np.sqrt(disc[ids]))
+                if not np.all((0 <= t) & (t < 1)):
+                    raise ValueError("Unresolved cutoff crossing. Use closer trajectory frames.")
+                switches.append((1 - t if leaving else t, ids, leaving))
             yield step, switches
-            a = b
+            a, da = b, db
 
     def events(self, frames, radius=None):
         for step, switches in self._roots(frames, radius):

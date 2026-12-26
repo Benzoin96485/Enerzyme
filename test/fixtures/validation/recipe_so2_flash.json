@@ -380,7 +380,7 @@
     }
   },
   "equflashv2_layout": {
-    "comparison": "Maximum absolute residuals after transforming one batch. Each layout uses the same weights and coordinates. The new recipe uses copy_major in both gates. The named preset preserves its legacy default. The layouts are not interchangeable at fixed weights.",
+    "comparison": "Maximum absolute residuals after transforming one batch. Each layout uses the same weights and coordinates. At the time of this comparison the recipe used copy_major in both gates and the named preset still used the older layout. The layouts are not interchangeable at fixed weights.",
     "seed": 112,
     "input_seed": 108,
     "model_seed": 24,

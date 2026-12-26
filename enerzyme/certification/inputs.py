@@ -291,6 +291,19 @@ def _npz_inputs(data, frames, atoms, *, fixed=False):
     """Separate shared from per-frame network inputs without expanding arrays."""
     import numpy as np
 
+    # Both NPZ readers rebuild a single graph per frame. Never turn
+    # independent molecules in a packed batch into interacting neighbors.
+    if "N" in data.files:
+        counts = data["N"]
+        if (counts.shape not in ((), (1,), (1, 1), (frames,), (frames, 1))
+                or counts.dtype.kind not in "iu" or not np.all(counts == atoms)):
+            raise ValueError("Expected one molecule per NPZ frame with N equal to the number of atoms.")
+    if "batch_seg" in data.files:
+        segments = data["batch_seg"]
+        if (segments.shape not in ((atoms,), (1, atoms), (frames, atoms))
+                or segments.dtype.kind not in "iu" or np.any(segments)):
+            raise ValueError("Expected one molecule per NPZ frame with zero batch_seg for every atom.")
+
     shared, columns = {}, {}
     for name in _AUX_INPUTS:
         if name not in data.files:

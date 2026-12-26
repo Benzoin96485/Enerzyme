@@ -45,11 +45,12 @@ implementations, including controls that activate the affected paths.
 The EquFlashV2 preset and recipe select the copy-major order explicitly. In a
 seeded FP64 check, rotating the same ten atoms changed the historical
 model's energy by up to 0.00937. With both gates in copy-major order the
-maximum difference was below 9 × 10⁻¹². Both recipe layouts reproduce
-their corresponding native outputs and derivatives. Keep the layout
-with the weights when comparing checkpoints. See
-:file:`test/fixtures/validation/recipe_so2_flash.json` for the rotation,
-reflection and force checks.
+maximum difference was below 9 × 10⁻¹². The two layouts in
+:file:`test/fixtures/validation/recipe_so2_flash.json` describe a
+historical comparison. The current native and recipe models use
+copy-major order only. Follow the
+:doc:`GGNN weight conversion <user_guide/models/recipe_public_variants>`
+to repack a published checkpoint before comparing forces.
 
 The paired GPU measurements in :code:`test/fixtures/bench_gpu/` cover the
 three acceptance systems in both precisions. Run

@@ -69,6 +69,67 @@ def test_missing_data_is_not_a_pass():
         assert not data["summary"] and data["balance"] is None and data["above_tolerance"] is None
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("geometry", ["isolated", "image", "strain"])
+def test_contact_endpoint_ownership_and_repeated_boundary_frames(dtype, geometry):
+    # The strict test excludes equality. An outside approach to 5.0 has
+    # no event, but touching 5.0 from inside and returning has two.
+    d = np.array([5.001, 5., 5., 4.99, 5., 4.99, 5., 5.001], dtype=dtype)
+    x, cell = frames(*d).astype(dtype), None
+    if geometry == "image":
+        cell = np.diag([16., 14., 15.])
+        x[:, 1, 0] -= 16
+    elif geometry == "strain":
+        cell = np.array([np.diag([a, 14., 15.]) for a in d], dtype=dtype)
+        x = x[:, :1]
+
+    def evaluate(r, lattice=None):
+        values = (np.zeros(len(r)), np.zeros_like(r))
+        return values if lattice is None else (*values, np.zeros_like(lattice))
+
+    data = calibrate_continuity(scalar(), x, cell=cell, evaluate=evaluate)["calibration"]
+    assert data["coverage"] == "complete" and data["events"] == 4
+    assert [(e["step"], e["alpha"], e["leaving"]) for e in data["measurements"]] == [
+        (3, 0., False), (4, 1., True), (5, 0., False), (6, 1., True),
+    ]
+    if cell is not None:
+        assert all(e["shift"] == [1, 0, 0] for e in data["measurements"])
+
+
+def test_endpoint_exits_contribute_to_work_and_input_precision(tmp_path):
+    from enerzyme import assess
+
+    # A second, ordinary crossing used to earn complete coverage even
+    # when the root of 4.99 -> 5.0 rounded to 1.000000000000002.
+    x = np.array([[[0., 0., 0.], [a, 0., 0.], [0., b, 0.]]
+                  for a, b in ((4.99, 5.2), (5., 5.2), (5.01, 4.8))])
+
+    def evaluate(r):
+        return 8. * (r[:, 1, 0] < 5.), np.zeros_like(r)
+
+    data = calibrate_continuity(scalar(), x, evaluate=evaluate, total_energy=evaluate(x)[0],
+                                energy_tolerance=.01)["calibration"]
+    assert data["events"] == data["isolated"] == 2 and data["above_tolerance"] == 1
+    assert data["net_jump"] == -8. and data["balance"]["end_residual"] == 0.
+    path = tmp_path / "contacts.npz"
+    np.savez(path, R=x, z=[6, 1, 8])
+    report = assess(scalar(), trajectory=path, init_seed=5, dtype=torch.float32, limits={"contact_unresolved": 0})
+    assert report["status"] == "fail" and report["metrics"]["contact_unresolved"] == 1
+    np.savez(path, R=frames(5.001, 5.), z=[6, 1])
+    report = assess(scalar(), trajectory=path, init_seed=5, dtype=torch.float64)
+    assert report["status"] == "review" and report["contacts"]["coverage"] == "no_events"
+
+
+def test_tangent_and_one_ulp_interior_excursion_are_distinct():
+    for distance, count in ((np.nextafter(5., np.inf), 0), (5., 0), (np.nextafter(5., 0.), 2)):
+        x = frames(-.27, .11)
+        x[:, 1, 1] = distance
+        data = calibrate_continuity(scalar(), x, evaluate=biased_step, max_probes=0)["calibration"]
+        assert data["events"] == count
+    data = calibrate_continuity(scalar(), frames(-5., 5.), evaluate=biased_step)["calibration"]
+    assert [(e["alpha"], e["leaving"]) for e in data["measurements"]] == [(0., False), (1., True)]
+
+
 @pytest.mark.parametrize(
     "options",
     [
