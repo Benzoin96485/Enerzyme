@@ -243,6 +243,57 @@ On Xeon Gold 6248 and Platinum 8260 CPUs, one and four threads, all
 checkpoint) passed with the ordinary path. Those profiles provide no
 CPU speedup for these small molecules.
 
+When two FP32 paths agree with each other
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A small difference between two schedules leaves open how far they are
+from the intended computation. Test the ordinary and candidate paths
+against the **same** FP64 control. Promote the same stored weights and
+rounded coordinates first. Rebuilding constants or rereading unrounded
+coordinates answers a different question.
+
+Consider the independent ``example/compiler/indexed_channels.yaml``
+network (3,537 parameters, seed 241). On two LiF trajectories we
+repeated each eight-atom cell twice along each axis, used a 5 Å cutoff
+and held out the last 65 frames of each series after 34 screening
+frames and two veto frames. Each of the two PyTorch environments ran
+130 comparisons on four Xeon threads. The ordered input digests differ
+between environments. Treat each comparison as a within-run control.
+
+For energy :math:`E`, forces :math:`F`, full stress :math:`\sigma` and
+:math:`N=64` atoms, test the zero-target loss
+
+.. math::
+
+   \mathcal{L}_\lambda=\lambda E^2+
+       \frac{\lVert F\rVert_F^2}{3N}+\lVert\sigma\rVert_F^2.
+
+With :math:`\lambda=1` and a component limit of :math:`10^{-4}`,
+the ordinary FP32 path exceeded the gradient limit against FP64 in 88
+of 260 runs. The indexed path exceeded it in 96. Both failed in 87,
+only the indexed path failed in nine, and only the ordinary path failed
+in one. Comparing just the two FP32 paths flagged ten runs. The indexed
+path was closer to FP64 in six of those ten at the worst direct
+disagreement. When both paths ran in FP64, the maximum scaled gradient
+difference for the indexed path was :math:`2.40\times10^{-13}` or less.
+
+Replaying those same choices with :math:`\lambda=N^{-2}` passed every
+check. For this fixed atom count and zero labels, the equivalent mean
+square weights are ``--loss E=0.000244140625 --loss Fa=1 --loss stress=9``.
+The stress weight reverses the mean over nine entries. This changes the
+optimization objective. Report a failure for the original objective
+even when a different loss would pass.
+
+An example with fitted coefficients uses the
+:doc:`public Allegro weights <recipe_public_variants>`. On the L model,
+eight Si atoms, PyTorch 2.13 and four CPU threads, frames 49 and 51
+passed the direct FP32 test. The ordinary path's scaled gradient errors
+against FP64 were :math:`7.60\times10^{-5}` and
+:math:`7.83\times10^{-5}`. The indexed path reached
+:math:`1.024\times10^{-4}` and :math:`1.016\times10^{-4}`.
+Choosing ``--reference float64`` exposed these failures on the veto
+frames and prevented that choice from reaching the test frames.
+
 Separate a small-window derivative from a training failure
 -------------------------------------------------------------
 

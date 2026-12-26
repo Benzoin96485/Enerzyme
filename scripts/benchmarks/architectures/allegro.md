@@ -401,6 +401,61 @@ These results support keeping both choices open to calibration.
 Two software stacks on a V100 do not establish portability to other
 accelerator families.
 
+### Project a shared endpoint on CPU
+
+For a fixed interaction, each edge $e$ reads an angular vector
+$Y_{\nu(e)}$ from a center. If paths share their weights across edges,
+form the projected coefficients $B$ before the gather,
+
+$$
+B_{v,u,a,c}=\sum_b Y_{v,u,b}\,W_{u,a,b,c},
+\qquad Z_{e,u,c}=\sum_a X_{e,u,a}B_{\nu(e),u,a,c}.
+$$
+
+Here $u$ indexes channels. The live weights and angular tables give
+$W$. The `packed_cg` control contracts at every edge. `indexed_cg`
+reuses $B$ for a center or a block of its edges. A scalar output needs
+only a dot product. See the [padding, memory and replay rules](../../../docs/user_guide/operations/receiver_execution.rst#project-a-shared-environment-once).
+The [standalone recipe](../../../example/compiler/indexed_channels.yaml)
+uses this identity on opposite endpoints, without an Allegro binding.
+
+In the cell preparation example above use frames 19 and 81 instead of
+50, stack their positions into the same `R` array and keep the same
+cell. Run S on one and two repeats per axis, L on one. For instance,
+
+```bash
+OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 python -m scripts.benchmarks.architectures.bench_references \
+  {Si,LiF,MgO}-{1,2}.npz --frames 0 1 --models allegro --device cpu \
+  --allegro-release Allegro-OAM-S-0.2.nequip.zip \
+  --routes upstream recipe packed_cg indexed_cg \
+  --warmup 1 --repeats 4 --check-repeats --train --per-atom
+```
+
+The training loss and precision match the published-checkpoint example
+above. Repeat without `--train --per-atom` for frozen weights. On a Xeon
+Platinum 8260, we used one and four threads on each PyTorch stack. Each
+entry spans the four medians across thread and software settings. Each
+median covers six matched graphs. A ratio above one favors `indexed_cg`.
+
+| Release | Atoms | Mode | vs publisher | vs ordinary recipe | vs packed |
+| --- | ---: | --- | ---: | ---: | ---: |
+| S | 8 | train | 2.63–4.47× | 1.84–2.33× | 1.50–1.89× |
+| S | 8 | frozen | 1.80–4.38× | 1.70–2.32× | 1.36–1.78× |
+| S | 64 | train | 3.79–4.97× | 2.25–2.51× | 1.88–2.09× |
+| S | 64 | frozen | 3.75–5.15× | 2.10–2.58× | 1.79–2.20× |
+| L | 8 | train | 5.65–6.38× | 2.32–2.45× | 1.73–1.82× |
+| L | 8 | frozen | 5.44–6.94× | 2.37–2.67× | 1.52–1.86× |
+
+All 144 indexed medians were lower than each of the three controls.
+All four routes met the componentwise limits against the same publisher
+reference and on repeats. Across those measurements, the maximum scaled
+loss-gradient error was $1.44\times10^{-5}$ or less. The two compiler
+schedules have a common reference here. Their timings are paired, but
+their direct gradient difference was not recorded. The timings exclude
+neighbor search and fitting a policy. These forced schedules measure
+the opportunity on fixed inputs. A policy must still recover its cost on
+the actual distribution of degrees.
+
 ### Which reference is limiting?
 
 Rounding only the geometry protocol to FP32 can spoil agreement before
