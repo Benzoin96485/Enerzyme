@@ -683,11 +683,11 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
     removed = _prune_unused_views(graph) if prune_views else ()
     graph.lint()
     fn = fx.GraphModule(modules, graph)
+    fn.meta["enerzyme_extra_inputs"] = extra_names
     if bindings is not None:
         # Retain the actual typed target and borrowed paths. Re-running plan()
         # on the template can select different rewrites or stage boundaries.
         fn.meta["enerzyme_bound_ir"] = (program, dict(bindings), fn.code)
-        fn.meta["enerzyme_extra_inputs"] = extra_names
         if removed:
             fn.meta["enerzyme_unused_views"] = removed
     return fn

@@ -226,6 +226,7 @@ class Estimate:
     peak_extra_bytes: int
     adjusted_tail: float | None = None
     source_edges: tuple[int, ...] = ()
+    source_triplets: tuple[int, ...] = ()
 
 
 def _paired_cost(row, first):
@@ -297,7 +298,7 @@ def estimate(row, *, comparisons=None):
 
 
 def _row_workload(key):
-    """Remove only the common positive row count of a plain edge layout.
+    """Normalize a single edge layout, keeping any dense receiver width fixed.
 
     The caller checks the live rewrite. Keep the node count, strides,
     feature sizes, stage count, model, graph, gradient modes and every
@@ -313,8 +314,18 @@ def _row_workload(key):
         or not isinstance(shape, list) or len(shape) < 2
         or type(shape[0]) is not int or shape[0] <= 0
         or not isinstance(layout, list) or not layout
-        or any(row != [shape[0], 0] for row in layout)
     ):
+        return None
+    paths = 0
+    if "angular_degree" in key:
+        degree = key["angular_degree"]
+        if (type(degree) is not int or not 0 < degree <= shape[0] <= key["nodes"] * degree
+                or not isinstance(layout[0], list) or len(layout[0]) != 2):
+            return None
+        paths = layout[0][1]
+        if type(paths) is not int or not 0 < paths <= shape[0] * degree:
+            return None
+    if any(row != [shape[0], paths] for row in layout):
         return None
     return dict(key, shape=shape[1:], layout=len(layout))
 
@@ -421,6 +432,16 @@ class FusionPolicy:
                 self._graph_rejections.setdefault(graph, []).append(row)
         self._trial = None
 
+    def recorded_operations(self, signature):
+        """Keep every old measured graph reachable at its original search cap."""
+        operations = None
+        for _, key, *_ in (*self.records, *self.rejections):
+            if key.get("program") == signature and key.get("rule") == "recipe_contractions":
+                if operations is None:
+                    operations = set()
+                operations.update(key.get("operations", ()))
+        return operations
+
     def recipe_graph_ids(self, signature):
         """Return a shortlist for workspace estimation, or None for a full trace.
 
@@ -477,8 +498,7 @@ class FusionPolicy:
             if node_local or (edge_kernel and self.interpolate_edges):
                 key = _row_workload(workload)
                 if key is not None:
-                    edges = None if node_local else workload["shape"][0]
-                    return self._transfer(device, key, records, rejected, edges)
+                    return self._transfer(device, key, records, rejected, None if node_local else workload)
             return False, "unmeasured workload", None
         if len(matches) > 1:
             return False, "ambiguous measurements", None
@@ -490,7 +510,7 @@ class FusionPolicy:
         for hardware, source, reason in rejected:
             if hardware == device and _row_workload(source) == key:
                 return False, reason, None
-        costs = {}
+        costs, paths = {}, {}
         for hardware, source, verified, cost in records:
             if hardware != device or _row_workload(source) != key:
                 continue
@@ -503,13 +523,23 @@ class FusionPolicy:
             if cost.adjusted_tail is None:
                 return False, "unconfirmed node saving" if destination is None else "unconfirmed edge saving", cost
             costs[edges] = cost
+            if "angular_degree" in key:
+                paths[edges] = source["layout"][0][1]
         if not costs:
             return False, "unmeasured workload", None
-        if destination is not None and not min(costs) < destination < max(costs):
+        if destination is not None and not min(costs) < destination["shape"][0] < max(costs):
             return False, "outside measured edge range", None
         worst = min(costs.values(), key=lambda c: c.saving_ms - c.startup_ms / self.expected_calls)
         reason = "measured node saving" if destination is None else "between measured edge counts"
-        return True, reason, replace(worst, source_edges=tuple(sorted(costs)))
+        if paths:
+            # Both sparse input dimensions must lie between the SAME two
+            # measurements. The dense N x K x K layout stays unchanged.
+            if destination is None or len(paths) != 2 or not (
+                paths[min(costs)] < destination["layout"][0][1] < paths[max(costs)]
+            ):
+                return False, "outside measured triplet range", None
+            reason = "between measured edge and triplet counts"
+        return True, reason, replace(worst, source_edges=tuple(sorted(costs)), source_triplets=tuple(sorted(paths.values())))
 
     def _admit(self, verified, cost):
         if not verified:
@@ -587,6 +617,8 @@ class FusionPolicy:
                         entry["edge_kernel"] = True
                 if cost and cost.source_edges:
                     entry["source_edges"] = list(cost.source_edges)
+                    if cost.source_triplets:
+                        entry["source_triplets"] = list(cost.source_triplets)
                 rows.append(entry)
             if apply:
                 # An exact measurement outranks extrapolated savings.

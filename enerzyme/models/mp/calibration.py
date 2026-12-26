@@ -344,6 +344,9 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
     report = dict(format=FORMAT, records=[], skipped=[], tolerance=tolerance, reference=reference, stress=stress)
     if loss_weights:
         report["training_loss"] = dict(mean_square=loss_weights)
+    if policy.algebra:
+        # Native plans can also enumerate measured algebraic schedules.
+        report["algebra"] = True
     if model.layer_plan.recipe_search is not None:
         report.update(
             max_variants=policy.max_variants,

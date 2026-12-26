@@ -1,8 +1,10 @@
 """Lower search results ahead of time without creating or retaining model weights."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from hashlib import sha256
 import math
+from typing import TYPE_CHECKING
 
 import torch
 from torch import fx
@@ -12,13 +14,18 @@ from ..nn.guards import can_inline
 from .geometry import triplet_indices
 from .lower import lower
 from .optimize import split_radial
-from .search import enumerate_rewrites, search_inputs
+from .search import enumerate_rewrites, reciprocal_eligible, search_inputs
+
+
+if TYPE_CHECKING:
+    from .angle_bmm import AngleTable
 
 
 @dataclass(frozen=True)
 class BlockCode:
     fn: fx.GraphModule
     radial: fx.GraphModule | None
+    angle_table: "AngleTable | None" = None
 
 
 def _lower_block(program, block, shared, fuse_edges):
@@ -56,6 +63,7 @@ class Execution:
     node_local: bool = False
     edge_kernel: bool = False
     atomic_products: bool = False
+    reciprocal: bool = False
 
     def workspace(self, ctx, layout, *, nodes=None):
         # Additional table, projected and packed values. CUDA calibration
@@ -69,7 +77,18 @@ class Execution:
         elements += sum(width * paths for width, (_, paths) in zip(self.per_triplet, layout))
         if self.per_slot:
             elements += self.per_slot * ctx.inputs["biknn_graph"].neighbor_index[0].numel()
-        return elements * _edge_input(ctx).element_size()
+        x = _edge_input(ctx)
+        if self.reciprocal:
+            from ..nn.radial_projection import reciprocal_projection_bytes
+
+            # This isolated schedule has the original blocks and one pack.
+            has_bias = self.fixed > x.shape[1] * self.packed_columns
+            return reciprocal_projection_bytes(x, self.packed_columns, bias=has_bias)
+        size = x.element_size()
+        return elements * size + sum(
+            code.angle_table.workspace(nodes, edges, paths, size)
+            for code, (edges, paths) in zip(self.blocks, layout) if code.angle_table is not None
+        )
 
 
 # Only row-preserving operators whose entire computation is accounted for by
@@ -283,7 +302,7 @@ def _compile(alt, code, packed, columns, *, reference, packed_shells=0):
         alt.describe(), code, alt.grouped, fixed, columns if alt.grouped else 0,
         per_node, tuple(per_edge), tuple(per_triplet), per_slot,
         node_local=domain == "node" and not any(per_edge),
-        edge_kernel=domain == "edge",
+        edge_kernel=domain == "edge", reciprocal=alt.reciprocal,
     )
 
 
@@ -333,21 +352,28 @@ def _layout(model, ctx, binding):
     main = None
     if preset in ("gemnet", "gemnet-q"):
         local = ctx.within(model.emb_cutoff)
+        from ...gemnet.stages import _use_md_batched_sums
+
+        if _use_md_batched_sums(model.embed, local.vec):
+            return None  # The MD adapter can route the full block to native tiles.
         main = [local.num_edges, local.triplets("receiver", exclude_same_sender=True)[0].numel()]
     elif preset == "gemnet-oc":
         indices = model.embed.graph_request.prepare(ctx)
         if indices.triplets is None:
             return None  # Native MD kernels tile the interactions.
         main = [2 * indices.canonical.numel(), indices.triplets[0].numel()]
-    elif "main" in getattr(model, "recipe_spec", {}).get("edge_views", {}):
+    elif getattr(model, "recipe_spec", {}).get("edge_views") and not binding:
         # A standalone program can have the same capped or mirrored bond
         # graph as a bound interaction. Reuse its prepared integer tables.
         views = model.embed.geometry.views
-        selection, pairs, _ = views.prepare(ctx)
-        rows, reverse = selection["main"]
-        count = rows.numel() if reverse is None else reverse.numel()
-        paths = next((pairs[k][0].numel() for k, t, s, *_ in views.angles if t == s == "main"), 0)
-        main = [count, paths]
+        homogeneous = [(k, t) for k, t, s, *_ in views.angles if t == s]
+        edge = homogeneous[0][1] if len(homogeneous) == 1 else "main"
+        if edge in model.recipe_spec["edge_views"]:
+            selection, pairs, _ = views.prepare(ctx)
+            rows, reverse = selection[edge]
+            count = rows.numel() if reverse is None else reverse.numel()
+            paths = next((pairs[k][0].numel() for k, t in homogeneous if t == edge), 0)
+            main = [count, paths]
     for block in model.blocks:
         if main is not None:
             layout.append(main)
@@ -384,7 +410,7 @@ def _active_variants(stages, layout, reference, candidates):
 
     # compile_search shares BlockCode for identical per-stage graphs.
     def signature(execution):
-        return execution.grouped, tuple(execution.blocks[i] for i in active)
+        return execution.grouped, execution.reciprocal, tuple(execution.blocks[i] for i in active)
 
     # The static plan gets enumerated first. If a simpler candidate has
     # identical live code, prefer it so dormant edits get no timing credit.
@@ -476,12 +502,26 @@ class RecipeSearch:
             # may be the canonical live graph and must not be displaced.
             if eligible is not None and key["graph_id"] not in eligible:
                 continue
+            if c.atomic_products and any(b.angle_table is not None for b in c.blocks) and (
+                not any(paths for _, paths in layout) or torch.are_deterministic_algorithms_enabled()
+            ):
+                continue
+            if c.reciprocal and (x.ndim != 2 or x.device.type != "cpu" or not x.numel() or x.shape[0] % 2):
+                continue
             if c.per_slot:
                 key = dict(key, slot_shape=list(ctx.inputs["biknn_graph"].neighbor_index.shape[1:]))
             if c.node_local and plain_rows and model.node_field != "edge_embedding":
                 node_graphs.add(key["graph_id"])
             if c.edge_kernel and plain_rows:
-                edge_kernels.add(key["graph_id"])
+                if "angular_bmm" in key["operations"]:
+                    # Only a common unrestricted row layout may transfer.
+                    # N and K fix both padded BMM shapes. Also bracket T.
+                    if (layout and layout[0][1] > 0 and ctx.num_edges == len(x) > 0
+                            and all(row == [len(x), layout[0][1]] for row in layout)):
+                        key = dict(key, angular_degree=int(ctx.csr().counts.max().item()))
+                        edge_kernels.add(key["graph_id"])
+                else:
+                    edge_kernels.add(key["graph_id"])
             if c.atomic_products:
                 # A late value/packing guard can request one clean replay.
                 # Never duplicate hooks or training updates to running stats.
@@ -515,8 +555,6 @@ class RecipeSearch:
 def _channel_choice(reference, budget, schedule, *, cuda):
     """Try a backend on the unmodified program. Reuse live modules and weights."""
     from copy import deepcopy
-    from dataclasses import replace
-    from hashlib import sha256
 
     from ..equivariant.product_sum import channel_product, product_sum
     from ..nn.md_kernels import GATHER_SCHEDULES
@@ -600,7 +638,8 @@ def _mixed_shapes(model):
     return False
 
 
-def compile_search(model, groups, max_variants, *, algebra=False, search_strategy=None, workspace_bytes=None):
+def compile_search(model, groups, max_variants, *, algebra=False, search_strategy=None,
+                   workspace_bytes=None, fields=(), recorded=None):
     """Share stateless code between alternatives and scheduled uses of each block."""
     bound = getattr(model, "block_recipe", {})
     spec, programs, fuse_edges = search_inputs(model)
@@ -609,6 +648,8 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         programs,
         fuse_edges=fuse_edges,
         projections=bool(groups),
+        reciprocal=(algebra and (recorded is None or "reciprocal_projection" in recorded)
+                    and reciprocal_eligible(model, groups, fields)),
         max_variants=max_variants,
         algebra=algebra,
         search_strategy=strategy,
@@ -617,7 +658,10 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         op.kind in ("irreps_tp", "irreps_channelwise", "channel_product", "sparse_cg")
         for program in programs.values() for op in program.ops
     )
-    if not candidates and not channels:
+    angular = algebra and workspace_bytes is not None and (recorded is None or "angular_bmm" in recorded) and any(
+        op.kind == "angular_bilinear" for p in programs.values() for op in p.ops
+    )
+    if not candidates and not channels and not angular:
         return None
     packed = columns = 0
     for group in groups:
@@ -666,6 +710,12 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
 
     baseline = compile_one(reference)
     choices = []
+    if angular:
+        from .angle_bmm import angle_choice
+
+        trial = angle_choice(baseline, spec)
+        if trial is not None:
+            choices.append(trial)
     if channels:
         from ..nn.md_kernels import CUDA_CHANNEL_SCHEDULES
 

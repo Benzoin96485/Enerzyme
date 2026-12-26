@@ -248,7 +248,11 @@ def test_gemnet_endpoint_replay(name):
     native, bound = _pair(name)
     batch = make_batch(random_molecules(131, [6, 3, 1], density=0.025))
     compile_layers(bound, policy=FusionPolicy(algebra=True))
-    assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, algebra=True)
+    # Angle matrices are a lowering schedule, separate from the source rewrites.
+    lowered = bound.layer_plan.recipe_search.describe()
+    angles = lowered["candidates"].pop(0)
+    assert angles["operations"] == ["angular_bmm"] and len(angles["sites"]) == 2
+    assert lowered == explain_rewrites(bound, algebra=True)
     with trace_fusions() as events:
         _compare(native, bound, batch)
     record = next(e for e in events if e["workload"].get("operations") == ["endpoint_concat"] * 2)

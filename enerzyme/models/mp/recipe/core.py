@@ -430,6 +430,7 @@ class RecipeBlock(Block):
             extra += (value,)
         cache = ctx.cache if not torch.compiler.is_compiling() and "_projection_group" in ctx.cache else None
         incoming, outgoing = triplet_indices(parent, self.request) if self.triplets else (None, None)
+        execution = None
         radial, dynamic = self.radial, self.fn
         if prefix is not None:
             dynamic = partial(prefix, self.fn)
@@ -459,6 +460,8 @@ class RecipeBlock(Block):
                 return radial(ctx.rbf, window, source_z, target_z)
 
             extra += ctx.cached(self.cache_key, project) if self.cache_key else project()
+        if execution is not None and execution.angle_table is not None:
+            extra += (execution.angle_table.prepare(parent, extra, incoming),)
         result = dynamic(
             ctx.rbf,
             window,

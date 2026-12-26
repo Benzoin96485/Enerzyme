@@ -51,6 +51,24 @@ def decide(active, destination=None, *, workspace=0):
     )
 
 
+def test_angular_transfer_requires_joint_brackets_and_a_fixed_receiver_width():
+    def graph(edges, paths, degree=6):
+        return event(edges, angular_degree=degree, layout=[[edges, paths]] * 2, operations=["angular_bmm"])
+
+    low, high = measured(graph(24, 90)), measured(graph(28, 110))
+    policy = FusionPolicy(dict(format=FORMAT, algebra=True, interpolate_edges=True, records=[low, high]))
+
+    def trial(*args, live=True):
+        return policy.decide(low["target"], graph(*args)["workload"], 0, edge_kernel=live)
+
+    ok, reason, cost = trial(26, 100)
+    assert ok and reason == "between measured edge and triplet counts"
+    assert cost.source_edges == (24, 28) and cost.source_triplets == (90, 110)
+    assert not trial(26, 100, live=False)[0]
+    for outside in ((26, 100, 7), (26, 100, 5), (26, 110), (28, 100), (26, 88), (26, 130)):
+        assert not trial(*outside)[0]
+
+
 def test_edge_kernels_require_live_eligibility_and_confirmed_measurements_on_both_sides():
     low = measured(event(24), .5)
     high = measured(event(28))

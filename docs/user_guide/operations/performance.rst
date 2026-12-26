@@ -757,8 +757,8 @@ edited region would mix domains and prevent reuse. Both endpoints
 must pass the numerical, timing, confidence,
 startup and memory checks. Use the smaller predicted net saving. Exact
 measurements have priority. A change in hardware, execution mode,
-precision, channel layout, atom count or the presence of a slot or
-triplet domain blocks the transfer. Each invocation checks live kernel
+precision, channel layout or atom count blocks the transfer. Slot and
+triplet domains also block these edge rules. Each invocation checks live kernel
 workspace before allocation. A measured range gives no performance
 or numerical guarantee at intermediate counts.
 
@@ -773,6 +773,73 @@ Check ``source_edges`` in the trace and look for ``between measured
 edge counts``. The benchmark includes :doc:`changing neighbor counts
 <receiver_execution>` with exact matches, interpolation and declined
 training runs. Neither option changes an edge, cutoff or weight.
+
+.. _angle-calibration:
+
+Measuring angular sums
+~~~~~~~~~~~~~~~~~~~~~~
+
+For :ref:`the angular update <recipe-angle-example>`, try a different
+identity. A direct gather of source messages followed by an
+``angular_bilinear`` sum on a common incoming view can use
+``angular_bmm``. The packing code verifies each source and target share
+a receiver and that every ordered edge pair has at most one coefficient
+row. Repeated pairs, unsupported layouts, instrumented operations or
+unsafe value ranges can send the call back to the original graph.
+Like the channel-product schedules, this choice is available only after
+lowering. Inspect ``core.layer_plan.recipe_search.describe()`` on a
+compiled model for these schedules. ``explain_rewrites`` lists source
+rewrites alone.
+
+For example, for a seven-frame HcgC trajectory stored as ``R`` and ``z``
+in an NPZ file, fit two endpoints, check the decision on two other
+frames, then report on the remaining three. Repeat with ``--mode train``
+to include force-loss gradients.
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe example/compiler/angle_sum.yaml \
+       --dataset hcg-frames.npz --frame 2 --edge-frame 6 \
+       --holdout 0 3 --test-frames 1 4 5 --device cuda \
+       --dtype float64 --mode frozen --algebra --workspace-mib 1024 \
+       --max-variants 1 --expected-calls 500 --repeats 6 --out angles.json
+
+Here the padded matrix sizes depend on atom count :math:`N` and
+maximum incoming degree :math:`K`. Transfer is restricted to a common,
+unrestricted view covering all input rows, with both sizes fixed. The
+live edge and triplet counts must each lie strictly between the same two
+ordered calibration endpoints. Look for ``source_edges`` and
+``source_triplets`` in the trace. A change in the distribution of degrees
+can still affect runtime or rounding. Check the number of active test
+frames alongside the errors. An exact match has priority and can be used
+without interpolation.
+
+Sharing reciprocal radial rows on CPU
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Several filters reading the same basis can stack their weights and biases
+into :math:`W,b`. If each edge has one distinct reverse and the radial
+rows are bitwise identical and finite, computing :math:`p_e=W x_e+b`
+once per pair is sufficient. The reverse direction can have a different
+loss derivative :math:`g_e=\partial L/\partial p_e`. The backward pass
+uses every directed row,
+
+.. math::
+
+   \frac{\partial L}{\partial x_e}=W^\top g_e,\qquad
+   \frac{\partial L}{\partial W}=\sum_e g_e x_e^\top,\qquad
+   \frac{\partial L}{\partial b}=\sum_e g_e.
+
+This also preserves the paths needed for a force-loss backward pass.
+The measured CPU variant checks the pairing and value bounds on every
+call. Multiple images of one atom pair, unequal rows, overflow risk
+and excess workspace can prevent reuse. Look for
+``reciprocal_projection`` with ``--algebra`` in a recipe profile or
+``reciprocal`` in a native radial-group trial. Measuring the plain
+grouped projection separately isolates the benefit of pairing.
+
+Reading the numerical checks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 For :doc:`recipe programs </user_guide/models/recipe>`, calibration tests
 whole graphs. It divides the absolute error of **each entry** by one plus

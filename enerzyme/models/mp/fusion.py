@@ -28,7 +28,7 @@ from .dataflow import layer_flow as _layer_flow
 from .fusion_cost import FusionPolicy, declined, program_signature, run_kernel
 from .nn.guards import can_inline
 from .nn.md_kernels import allow_eager_kernels, md_edge_limit
-from .nn.radial_projection import project_radial_group, projection_key
+from .nn.radial_projection import project_radial_group, projection_key, reciprocal_projection_bytes
 
 
 if TYPE_CHECKING:
@@ -435,7 +435,7 @@ class LayerPlan:
             execution = search.reference if reference else search.choose(model, ctx, self.policy)
             if execution.atomic_products:
                 ctx.cache["_atomic_products"] = True
-            if execution.grouped and not self._project_recipe(model, ctx):
+            if execution.grouped and not self._project_recipe(model, ctx, reciprocal=execution.reciprocal):
                 declined("recipe_contractions")
                 execution = self.recipe_search.reference
             binding = getattr(model, "block_recipe", {})
@@ -464,30 +464,34 @@ class LayerPlan:
             x = _basis_input(ctx, source)
             if x is None:
                 continue
-            outputs = self._project(model, source, x, ctx.num_nodes, modules)
+            outputs = self._project(model, source, x, ctx.num_nodes, modules, ctx=ctx)
             if outputs is not None:
                 ctx.cache["_projection_group"] = True
                 for m, output in zip(modules, outputs):
                     ctx.cache[projection_key(m, source)] = output
 
     def run_products(self, model, inputs, ctx):
-        """Only return the measured CPU plan or the complete reference graph."""
+        """Only return the measured product plan or the complete reference graph."""
         from .equivariant.product_sum import RetryProducts
 
         # Identical graph sizes can require different receiver padding.
         # A late refusal must also discard successful earlier rewrites.
         rng = torch.get_rng_state()
+        device = ctx.receiver.device
+        cuda_rng = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
         try:
             # A joined precision span consumes its private FP64 geometry.
             # Preserve the original arguments for a possible full retry.
             return model._run_core(inputs.copy(), ctx)
         except RetryProducts:
             torch.set_rng_state(rng)
+            if cuda_rng is not None:
+                torch.cuda.set_rng_state(cuda_rng, device)
         fresh = model.context(inputs)
         self.prepare(model, fresh, reference=True)
         return model._run_core(inputs, fresh)
 
-    def _project(self, model, source, x, nodes, modules):
+    def _project(self, model, source, x, nodes, modules, *, ctx=None):
         if self.policy is not None and not self.policy.considering("radial_projection"):
             return None
         # In sensitive stacks a different GEMM shape can perturb forces
@@ -497,34 +501,49 @@ class LayerPlan:
             return None
         biases = tuple(m.bias for m in modules) if modules[0].bias is not None else None
         weights = tuple(m.weight for m in modules)
+        reciprocal = None
         if self.policy is not None:
             widths = [len(w) for w in weights]
             packed = sum(w.numel() for w in (*weights, *(biases or ())))
-            if not self.policy.choose(
+            workspace = (len(x) * sum(widths) + packed) * x.element_size()
+            variants = [("full", {}, workspace)]
+            if (
+                self.policy.algebra and ctx is not None and x.device.type == "cpu"
+                and x.ndim == 2 and x.dtype in (torch.float32, torch.float64)
+                and 0 < len(x) == ctx.num_edges and len(x) % 2 == 0 and ctx.sender is not None
+            ):
+                # Pair construction and validation belong to the measured path.
+                size = reciprocal_projection_bytes(x, sum(widths), bias=biases is not None)
+                variants.append(("reciprocal", {"reciprocal": True}, size))
+            choice = self.policy.select(
                 model,
                 "radial_projection",
                 x,
+                variants,
                 widths=widths,
                 bias=biases is not None,
                 nodes=nodes,
                 trainable=[w.requires_grad for w in (*weights, *(biases or ()))],
-                workspace=(len(x) * sum(widths) + packed) * x.element_size(),
                 traffic=(x.numel() * (len(weights) - 1)) * x.element_size(),
                 flops=2 * x.numel() * sum(widths),
                 **({"basis": source} if source != "rbf" else {}),
-            ):
+            )
+            if choice is None:
                 return None
+            if choice == "reciprocal":
+                reciprocal = ctx.receiver, ctx.sender, nodes
         outputs = project_radial_group(
             x,
             weights,
             biases=biases,
             max_output_bytes=self.policy.workspace_bytes if self.policy else None,
+            **({"reciprocal": reciprocal} if reciprocal is not None else {}),
         )
         if outputs is None and self.policy is not None:
             declined("radial_projection")
         return outputs
 
-    def _project_recipe(self, model, ctx):
+    def _project_recipe(self, model, ctx, *, reciprocal=False):
         """Publish grouped projections only if the entire measured graph can run."""
         cache = {}
         groups = _radial_groups(model)
@@ -538,6 +557,7 @@ class LayerPlan:
                 tuple(m.weight for m in modules),
                 biases=tuple(m.bias for m in modules) if modules[0].bias is not None else None,
                 max_output_bytes=self.policy.workspace_bytes,
+                reciprocal=(ctx.receiver, ctx.sender, ctx.num_nodes) if reciprocal else None,
             )
             if outputs is None:
                 return False
@@ -697,6 +717,7 @@ def plan_layers(model, *, policy=None):
         else:
             spans.append((position, end))
     search = None
+    signature = program_signature(model) if policy is not None else None
     if policy is not None and supports_recipe_search(model, algebra=policy.algebra):
         from .recipe.execution import compile_search
 
@@ -705,6 +726,7 @@ def plan_layers(model, *, policy=None):
         interaction_groups = () if boundary_projection else groups
         search = compile_search(
             model, interaction_groups, policy.max_variants, algebra=policy.algebra,
+            fields=projection_fields, recorded=policy.recorded_operations(signature),
             workspace_bytes=policy.workspace_bytes,
             search_strategy=getattr(policy, "search_strategy", "breadth_first"),
         )
@@ -715,7 +737,7 @@ def plan_layers(model, *, policy=None):
         tuple(start for start, _ in spans),
         tuple(skipped),
         policy,
-        program_signature(model) if policy is not None else None,
+        signature,
         tuple(spans),
         search,
         tuple(projection_fields),

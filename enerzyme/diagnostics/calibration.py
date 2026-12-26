@@ -193,6 +193,7 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
                 node_local=e.get("node_local"),
                 layout=e["workload"].get("layout"),
                 source_edges=e.get("source_edges"),
+                **({"source_triplets": e["source_triplets"]} if "source_triplets" in e else {}),
                 selected=e["selected"],
                 reason=e["reason"],
             )
@@ -270,7 +271,7 @@ def main(argv=None):
     parser.add_argument("--test-frames", type=int, nargs="+",
                         help="test the final profile on disjoint dataset batches after all vetoes")
     parser.add_argument("--edge-frame", type=int,
-                        help="second calibration frame for channel products between two measured edge counts")
+                        help="second endpoint for eligible edge and angle programs on the same atoms")
     parser.add_argument("--calibration-frames", type=int, nargs="+",
                         help="additional dataset frames for --auto-precision, disjoint from holdouts")
     parser.add_argument("--holdout-seeds", type=int, nargs="+",
@@ -287,7 +288,7 @@ def main(argv=None):
     parser.add_argument("--repeats", type=int, default=8)
     parser.add_argument("--activate-zero-matrices", type=float, metavar="STD",
                         help="Probe initially dormant projections with the same seeded weights as enerzyme audit forces.")
-    parser.add_argument("--algebra", action="store_true", help="include transport, irreps and SO(2) identities")
+    parser.add_argument("--algebra", action="store_true", help="try algebraic rewrites, including shared radial rows, angle reductions, irreps and SO(2)")
     parser.add_argument("--search-strategy", choices=SEARCH_STRATEGIES,
                         help="candidate order (coverage with --algebra, otherwise breadth_first)")
     parser.add_argument("--tolerance", type=float, help="positive validation error limit, default follows dtype")

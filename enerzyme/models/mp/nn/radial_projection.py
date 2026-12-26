@@ -1,5 +1,6 @@
 """Project one edge basis through independent linear maps."""
 
+import math
 from typing import NamedTuple, Sequence
 
 import torch
@@ -77,16 +78,86 @@ def cached_projection(owner, ctx):
     return None
 
 
+def reciprocal_projection_bytes(rbf: Tensor, width: int, *, bias: bool) -> int:
+    """Bound explicit forward storage for a reciprocal projection of total width."""
+    edges, channels = rbf.shape
+    half = edges // 2
+    # Eight int64 vectors cover endpoints, sorted keys, permutation and inverse.
+    # Both basis halves are live for comparison, only one during projection.
+    packed = (channels + int(bias)) * width
+    projection = packed + half * channels + (edges + half) * width
+    return 64 * edges + rbf.element_size() * max(edges * channels, projection)
+
+
+@torch.no_grad()
+def _reciprocal_rows(rbf, graph, params):
+    """Prove a bijection of reverse edges and equal finite basis rows per call."""
+    if not isinstance(graph, tuple) or len(graph) != 3:
+        return None
+    receiver, sender, nodes = graph
+    edges = len(rbf)
+    if (
+        rbf.device.type != "cpu"
+        or edges % 2
+        or type(nodes) is not int
+        or not 0 < nodes < 2**31
+        or any(
+            not isinstance(index, Tensor) or index.device != rbf.device or index.dtype != torch.long
+            or index.layout != torch.strided or index.shape != (edges,)
+            for index in (receiver, sender)
+        )
+    ):
+        return None
+
+    lo, hi = torch.minimum(receiver, sender), torch.maximum(receiver, sender)
+    if lo.min() < 0 or hi.max() >= nodes:
+        return None
+    keys, order = lo.mul_(nodes).add_(hi).sort()
+    if not torch.equal(keys[::2], keys[1::2]) or (keys[1:-1:2] == keys[2::2]).any():
+        return None
+    left, right = order[::2], order[1::2]
+    # Equal unordered keys with different receivers must be reverse edges.
+    if (receiver.index_select(0, left) == receiver.index_select(0, right)).any():
+        return None
+
+    half = rbf.index_select(0, left)
+    bits = torch.int32 if rbf.dtype == torch.float32 else torch.int64
+    if not torch.equal(half.view(bits), rbf.index_select(0, right).view(bits)):
+        return None  # Includes opposite signs of zero.
+    # A shorter GEMM can reorder partial sums. Bound every dot product even
+    # without cancellation, and reject nonfinite operands (including NaN).
+    limit = math.sqrt(torch.finfo(rbf.dtype).max / (2 * rbf.shape[1]))
+    for operand in (half, *params):
+        low, high = torch.aminmax(operand)
+        if not (-limit <= low.item() and high.item() <= limit):
+            return None
+    inverse = torch.empty_like(order)
+    inverse.scatter_(0, order, torch.arange(edges, device=order.device) // 2)
+    return half, inverse
+
+
+def _joint_linear(rbf, weights, biases, rows):
+    weight = torch.cat(weights)
+    bias = torch.cat(biases) if biases else None
+    if rows is None:
+        return F.linear(rbf, weight, bias)
+    half, inverse = rows
+    return F.linear(half, weight, bias).index_select(0, inverse)
+
+
 class _Project(torch.autograd.Function):
     """Keep unused branches disconnected, including under weight decay."""
 
     @staticmethod
-    def forward(ctx, rbf, n, *params):
+    def forward(ctx, rbf, plan, *params):
+        # Only the primal values coincide. Keep every independent input row for
+        # the VJP and mixed derivatives, including gradients through the weights.
+        n, rows = plan
         weights, biases = params[:n], params[n:]
         ctx.save_for_backward(rbf, *weights)
         ctx.biased = bool(biases)
         ctx.set_materialize_grads(False)
-        y = F.linear(rbf, torch.cat(weights), torch.cat(biases) if biases else None)
+        y = _joint_linear(rbf, weights, biases, rows)
         outputs = y.split([len(w) for w in weights], dim=-1)
         if not rbf.requires_grad:
             ctx.mark_non_differentiable(
@@ -102,6 +173,8 @@ class _Project(torch.autograd.Function):
     def backward(ctx, *grads):
         rbf, *weights = ctx.saved_tensors
         live = [i for i, grad in enumerate(grads) if grad is not None]
+        if not live:
+            return (None,) * len(ctx.needs_input_grad)
         cols = [len(weights[i]) for i in live]
         dy = torch.cat([grads[i] for i in live], dim=-1)
         dx = dy @ torch.cat([weights[i] for i in live]) if ctx.needs_input_grad[0] else None
@@ -126,11 +199,14 @@ def project_radial_group(
     *,
     biases: Sequence[Tensor] | None = None,
     max_output_bytes: int | None = None,
+    reciprocal: tuple[Tensor, Tensor, int] | None = None,
 ) -> tuple[Tensor, ...] | None:
     """Return channel views of one GEMM, or None to keep per-block evaluation.
 
     Callers verify module semantics and instrumentation. The combined output
     stays live across blocks, so bound it before concatenating any parameters.
+    With reciprocal=(receiver, sender, num_nodes), require verified CPU pairs
+    and bound the additional workspace. Decline if either check fails.
     """
     if (
         torch.compiler.is_compiling()
@@ -169,10 +245,18 @@ def project_radial_group(
         )
     ):
         return None
-    if torch.is_grad_enabled() and any(t.requires_grad for t in (rbf, *weights, *(biases or ()))):
-        return _Project.apply(rbf, len(weights), *weights, *(biases or ()))
-    bias = torch.cat(tuple(biases)) if biases is not None else None
-    return F.linear(rbf, torch.cat(tuple(weights)), bias).split(widths, dim=-1)
+    biases = tuple(biases) if biases is not None else ()
+    params = (*weights, *biases)
+    rows = None
+    if reciprocal is not None:
+        if reciprocal_projection_bytes(rbf, sum(widths), bias=bool(biases)) > budget:
+            return None
+        rows = _reciprocal_rows(rbf, reciprocal, params)
+        if rows is None:
+            return None
+    if torch.is_grad_enabled() and any(t.requires_grad for t in (rbf, *params)):
+        return _Project.apply(rbf, (len(weights), rows), *params)
+    return _joint_linear(rbf, tuple(weights), biases, rows).split(widths, dim=-1)
 
 
 def parallel_linear(x: Tensor, *layers: nn.Linear) -> tuple[Tensor, ...]:

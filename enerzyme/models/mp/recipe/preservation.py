@@ -677,6 +677,12 @@ def verify_alternatives(reference, candidates, *, core=None, layers=None):
             if candidate.grouped:
                 report["projection_groups"] = groups
                 report["laws"]["radial_projection"] = _LAWS["radial_projection"]
+                if candidate.reciprocal:
+                    report["laws"]["reciprocal_projection"] = (
+                        "A bijection of reverse edges with identical finite rows permits one affine "
+                        "evaluation per pair. Expand before every consumer and retain each original "
+                        "directed input for the full affine pullback."
+                    )
             yield report
 
 

@@ -60,10 +60,10 @@ def test_periodic_moment_rewrites(name, count, device):
 
     # Full-length FFT filters have a fixed workspace even on a tiny graph.
     budget = 512 if name == "spinconv" else 32
-    # Keep all sixteen original MACE graphs under test when the CPU
-    # contraction adds a schedule ahead of the algebraic alternatives.
-    bmm = name == "mace" and device == "cpu"
-    count += int(bmm)
+    # Keep all original algebraic alternatives alongside a CPU lowering.
+    cpu_rule = {"mace": "bmm_channel_products", "grace": "packed_cg", "grace_fs": "packed_cg"}.get(name)
+    schedule = cpu_rule if device == "cpu" else None
+    count += int(schedule is not None)
     report = calibrate_layers(model, fields, repeats=3, stress=True, algebra=True,
                               max_variants=max(16, count), workspace_bytes=budget << 20)
     assert report["reference_repeat_verified"] and not report["skipped"]
@@ -74,9 +74,9 @@ def test_periodic_moment_rewrites(name, count, device):
         "grace": {"degree_modulate_sum", "exchange_cg", "shared_cg"},
     }
     family = "grace" if name == "grace_fs" else name
-    if bmm:
-        families["mace"].add("bmm_channel_products")
-        assert sum(r["workload"]["operations"] == ["bmm_channel_products"] for r in report["records"]) == 1
+    if schedule:
+        families[family].add(schedule)
+        assert sum(r["workload"]["operations"] == [schedule] for r in report["records"]) == 1
     if family in families:
         assert {op for r in report["records"] for op in r["workload"]["operations"]} == families[family]
     if name in ("dpa4c", "spinconv"):

@@ -119,4 +119,6 @@ def emit(graph, module, op, inputs, n):
         return graph.call_method("flatten", (projected, 1))
     channels, hidden, width, orders = op.literal
     weight = module(lambda: BilinearAggregate(channels, hidden, width), attribute=True)
-    return graph.call_function(_contract, (weight, *inputs, orders))
+    result = graph.call_function(_contract, (weight, *inputs, orders))
+    result.meta["message_channels"] = channels
+    return result

@@ -263,6 +263,53 @@ to one R-channel basis. ``order_contract`` contracts each row with its L
 angular values. ``angular_bilinear`` aggregates source messages using
 the angular rows, destination filters and destination indices.
 
+.. _recipe-angle-example:
+
+Build an angular update from two directed edges
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+This complete network uses the ordinary embedding and readout. Run
+``enerzyme assess example/compiler/angle_sum.yaml`` to check the graph
+before training. The single block has no dependency on a named core.
+
+.. literalinclude:: ../../../example/compiler/angle_sum.yaml
+   :language: yaml
+
+Write :math:`e=(j\to i)` for the target edge. The ordered sources
+:math:`f=(k\to i)` have :math:`k\ne j` because ``images: false``
+compares atom identities. The same two edges appear again with opposite
+roles. Write :math:`u_e` for the cutoff window and :math:`b_{er}` for
+the radial basis. For :math:`\ell=0,\ldots,3` the filter and the zonal
+harmonic at the angle between the two bonds are
+
+.. math::
+
+   R_{ea\ell} = \sum_r B_{a\ell r} b_{er}, \qquad
+   A_{ef\ell} = \sqrt{\frac{2\ell+1}{4\pi}}\,
+                 P_\ell(\cos\theta_{ef}).
+
+Here :math:`P_\ell` is a Legendre polynomial. ``shared: true`` reuses the
+same input basis at every degree. Each of the eight output channels
+:math:`a` has a learned map for each degree. The remaining steps are
+
+.. math::
+
+   m_{fc} &= u_f x_{kc}, &
+   S_{e\ell c} &= \sum_{f} A_{ef\ell}\,m_{fc}, \\
+   y_{eo} &= \sum_{\ell,a,c} W_{cao}\, R_{ea\ell}\,S_{e\ell c}, &
+   x'_{io} &= x_{io} + \sum_{e\to i} u_e\,y_{eo}.
+
+Both arms carry a window. Removing a source suppresses its contribution
+to the first sum. Removing a target suppresses its entire contribution to
+the update. The compiled ``angular_bmm`` variant can arrange the same
+sum as :math:`S_i=A_i M_i` with the rows of :math:`A_i` indexed by
+:math:`(e,\ell)` and its columns by :math:`f`. Padding and excluded
+pairs have zero coefficients. This avoids a message table of shape
+:math:`T\times L\times C` for :math:`T` angles, :math:`L` degrees
+and :math:`C` channels. A single crowded atom can make padding expensive.
+Inserting a gate that depends on both edges after ``per_angle`` also
+changes the algebra. See :ref:`angle-calibration` for the dispatch checks.
+
 Preserving symmetry under neighbor limits
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
