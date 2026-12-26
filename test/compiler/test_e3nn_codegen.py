@@ -264,6 +264,37 @@ def test_default_respects_process_wide_fx_and_restores_codegen_after_failure():
     assert e3nn.get_optimization_defaults()["jit_script_fx"] is previous
 
 
+def test_dual_kernel_observes_temporary_tables_and_precision_without_rebinding():
+    from copy import deepcopy
+    from e3nn import o3
+    from enerzyme.models._e3nn_codegen import traceable_e3nn_kernels
+    from enerzyme.models.mp.equivariant.e3nn.dispatch import install_generated_kernels
+    from enerzyme.models.mp.precision_core import _call_double
+
+    with traceable_e3nn_kernels():
+        layer = o3.TensorProduct("2e", "2e", "0e + 2e + 4e",
+                                 [(0, 0, i, "uuu", True) for i in range(3)], shared_weights=False).float()
+    original = deepcopy(layer)
+    install_generated_kernels(layer)
+    kernel = layer._compiled_main_left_right
+    name, table = next((k, t) for k, t in layer.named_buffers() if "_w3j_2_2_2" in k)
+    args = tuple(torch.ones(2, d, dtype=torch.float32, requires_grad=True) for d in (5, 5, 3))
+    expected = layer(*args)
+    constants = {name: torch.full_like(table, 2., requires_grad=True)}
+    actual = torch.func.functional_call(layer, constants, args)
+    assert not torch.equal(expected, actual)
+    torch.testing.assert_close(actual, torch.func.functional_call(original, constants, args))
+    assert torch.autograd.grad(actual.sum(), constants[name])[0].abs().sum() > 0
+
+    wide = tuple(t.double() for t in args)
+    result = _call_double(layer, *wide)
+    torch.testing.assert_close(result, original.double()(*wide))
+    assert result.dtype == torch.float64
+    assert layer.get_buffer(name) is table
+    assert getattr(kernel._script, name.rsplit(".", 1)[-1]) is table
+    torch.testing.assert_close(layer(*args), expected)
+
+
 def _generated_linear(**options):
     from e3nn import o3
     from enerzyme.models._e3nn_codegen import traceable_e3nn_kernels

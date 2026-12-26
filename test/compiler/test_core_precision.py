@@ -436,6 +436,39 @@ def test_joined_precision_preserves_public_geometry_and_bypasses_internal_roundi
         bind_precision_spans(renamed, [[*_RADIUS, "steps.0"]])
 
 
+def test_joint_precision_keeps_geometry_on_late_backend_decline():
+    from pathlib import Path
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, recipe_pipeline
+    from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
+
+    layers, params = recipe_pipeline(Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_equflashv2.yaml")
+    torch.manual_seed(41)
+    model = build("recipe", layers, dict(params, dim_embedding=4, e3nn_codegen="dual")).float().train()
+    compile_layers(model, enabled=False)
+    region = next(r for r in core_regions(model) if r.joined and r.steps == (1, 1))
+    bind_precision_spans(model, region.spans)
+    policy = FusionPolicy(algebra=True, max_variants=8)
+    compile_layers(model, policy=policy)
+    batch = make_batch(random_molecules(63, [4]))
+    # A live trainable coefficient table vetoes one site after the
+    # radial features have already been passed to the wide core.
+    next(b for k, b in model.named_buffers() if "_w3j_2_2_2" in k).requires_grad_()
+
+    def trial():
+        model.zero_grad(set_to_none=True)
+        with trace_fusions() as events:
+            out = forward(model, batch, torch.float32, train=True)
+            (out["E"].square().sum() + out["Fa"].square().sum()).backward()
+        row, = (r for r in events if r["workload"].get("operations") == ["grouped_channel_products"])
+        return row, (out["E"].detach(), out["Fa"].detach(), [p.grad for p in model.parameters()])
+
+    row, expected = trial()
+    policy._trial = row["workload"]
+    replay, actual = trial()
+    assert replay["reason"] == "backend declined"
+    torch.testing.assert_close(actual, expected, rtol=0., atol=0.)
+
+
 def test_recipe_radial_span_guards_instrumentation_and_mutable_stages():
     from enerzyme.models.mp.fusion_cost import FusionPolicy
 

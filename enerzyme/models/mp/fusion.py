@@ -478,7 +478,9 @@ class LayerPlan:
         # A late refusal must also discard successful earlier rewrites.
         rng = torch.get_rng_state()
         try:
-            return model._run_core(inputs, ctx)
+            # A joined precision span consumes its private FP64 geometry.
+            # Preserve the original arguments for a possible full retry.
+            return model._run_core(inputs.copy(), ctx)
         except RetryProducts:
             torch.set_rng_state(rng)
         fresh = model.context(inputs)

@@ -62,6 +62,9 @@ class _GeneratedKernel(torch.nn.Module):
     def _sync_script_buffers(self):
         for name, value in self._buffers.items():
             setattr(self._script, name, value)
+        # An identity check on a small Python dict avoids reading every
+        # constant through the TorchScript C++ interface on every step.
+        self._script_buffers = self._buffers.copy()
 
     def _apply(self, fn, recurse=True):
         result = super()._apply(fn, recurse)
@@ -74,6 +77,7 @@ class _GeneratedKernel(torch.nn.Module):
         if native is not None and name in self._buffers:
             # Also covers load_state_dict(assign=True). Ordinary loads copy in place.
             setattr(native, name, value)
+            self._script_buffers[name] = value
 
     def train(self, mode=True):
         # These graphs have no children. Repeated model.train()/eval() calls
@@ -90,6 +94,7 @@ class _GeneratedKernel(torch.nn.Module):
         graph = state.pop("_fx")
         state.pop("_script")
         state.pop("_script_forward")
+        state.pop("_script_buffers")
         # FX's reducer stores generated code rather than the live graph. The
         # enclosing serializer shares its buffer storage and honors map_location.
         state["_generated_code"] = graph.__reduce__()
@@ -119,6 +124,12 @@ class _GeneratedKernel(torch.nn.Module):
         # lose mixed position/weight derivatives despite matching forces.
         if torch._C._are_functorch_transforms_active():
             return self._fx(*args)
+        # functional_call temporarily swaps _buffers entries without
+        # __setattr__. Only FX sees them. Never bind temporary parameters
+        # or an FP64 view to the shared script.
+        for name, value in self._script_buffers.items():
+            if self._buffers.get(name) is not value:
+                return self._fx(*args)
         return self._script_forward(*args)
 
 
