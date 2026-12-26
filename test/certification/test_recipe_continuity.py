@@ -411,6 +411,15 @@ def test_rescaling_the_exponentials_after_the_maximum():
     assert survivor(1e-10, 40.0, 0.0) < 1e-10
 
 
+@pytest.mark.parametrize("name", ["channel_mixing", "pair_response", "species_feedback", "weighted_paths"])
+def test_default_unwindowed_gaussian_is_known_to_survive_edge_deletion(name):
+    from enerzyme import assess
+
+    report = assess(CONFIG / "recipes" / f"{name}.yaml")
+    assert report["continuity"]["status"] == "risk"
+    assert any(i["witness"]["reason"] == "nonzero_radial" for i in report["continuity"]["issues"])
+
+
 @pytest.mark.parametrize("example", ["channel_mixing", "species_feedback", "weighted_paths"])
 def test_tensor_products_keep_all_radial_factors(example):
     spec = load_recipe(CONFIG / "recipes" / f"{example}.yaml")

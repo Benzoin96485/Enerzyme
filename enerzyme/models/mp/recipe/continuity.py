@@ -198,6 +198,9 @@ def _packed(name, columns):
 
 
 def _window(name, kind, radius, boundary, *, positive=False):
+    if kind == "raw_gaussian":
+        # The centers depend on a length scale, but the basis has no compact support.
+        return _Fact(0, "nonzero_radial", (name,))
     if radius is None or not 0 < radius < math.inf:
         return _Fact(None, "unknown_window", (name,))
     if kind == "unclamped_cosine":
@@ -206,9 +209,6 @@ def _window(name, kind, radius, boundary, *, positive=False):
         if radius != boundary:
             return _Fact(0, "window_radius_mismatch", (name,))
         kind = "cosine"
-    if kind == "raw_gaussian":
-        # The centers depend on a length scale, but the basis has no compact support.
-        return _Fact(0, "nonzero_radial", (name,))
     if kind not in _POWERS:
         return _Fact(None, "unknown_window", (name,))
     support = radius if positive else None
