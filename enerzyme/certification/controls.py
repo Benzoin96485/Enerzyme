@@ -3,9 +3,12 @@
 import math
 
 
-def _reverse_edges(data):
-    """Change row order only. Keep every endpoint aligned with its image."""
-    return dict(data, **{k: data[k].flip(0) for k in ("idx_i", "idx_j", "offsets")})
+def _reverse_edges(data, dtype):
+    """Change edge order only, declining an identical input at model precision."""
+    reverse = dict(data, **{k: data[k].flip(0) for k in ("idx_i", "idx_j", "offsets")})
+    if (not data["idx_i"].equal(reverse["idx_i"]) or not data["idx_j"].equal(reverse["idx_j"])
+            or not data["offsets"].to(dtype).equal(reverse["offsets"].to(dtype))):
+        return reverse
 
 
 def _reindex(data, order):
@@ -179,9 +182,16 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
             controls["shuffle_shift"] = 1 if shuffle[0] == 0 else -1
             shuffle = original.roll(controls["shuffle_shift"])
         for name, order in (("reverse_atoms", reverse), ("shuffle_atoms", shuffle)):
+            if order.equal(original) or (name == "shuffle_atoms" and order.equal(reverse)):
+                controls.setdefault("skipped_permutations", []).append(name)
+                continue
             graph, inverse = _reindex(data, order)
             observe(name, graph, inverse=inverse)
-        observe("reverse_edges", _reverse_edges(data))
+        reversed_edges = _reverse_edges(data, fmt[1])
+        if reversed_edges is None:
+            controls.setdefault("skipped_permutations", []).append("reverse_edges")
+        else:
+            observe("reverse_edges", reversed_edges)
     if rotate:
         controls["poses"] = [eye.tolist(), rotation.tolist()]
     if "translation" in actions:

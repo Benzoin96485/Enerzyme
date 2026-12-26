@@ -404,6 +404,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
 
     device, dtype = _format(model)
     maxima, metrics, timings = {}, {}, []
+    skipped_permutations = Counter()
     errors = dict.fromkeys(observables, 0.)
     n, atoms, count = 0, 0, 0
     inputs, targets = sha256(), sha256()
@@ -498,6 +499,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             force = predictions[1]
             _record_controls(maxima, controls, index, scale, force)
             cyclic_shuffles += "shuffle_shift" in controls
+            skipped_permutations.update(controls.get("skipped_permutations", ()))
             nonzero += int(force.any())
             checked += 1
             checked_pairs += len(graph["idx_i"])
@@ -615,6 +617,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     # when at least one draw repeated the identity or reverse order.
     if cyclic_shuffles:
         result["cyclic_shuffles"] = cyclic_shuffles
+    if skipped_permutations:
+        result["skipped_permutations"] = dict(skipped_permutations)
     if policy_graphs is not None:
         result["policy_graph_matches"] = matches
         if multisets:
@@ -1114,7 +1118,7 @@ def compare_assessments(baseline, candidate):
         if objective(a) != objective(b):
             raise ValueError("Incompatible assessment samples (training_loss).")
         for key in ("graphs_sha256", "labels_sha256", "target", "reference_target", "dtype", "input_dtype", "frozen",
-                    "graph_after_geometry", "control_indices", "checked_frames", "cyclic_shuffles", "mode",
+                    "graph_after_geometry", "control_indices", "checked_frames", "cyclic_shuffles", "skipped_permutations", "mode",
                     "train_batch_size"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
@@ -1337,6 +1341,8 @@ def _summary(report):
         worst = data["control_maxima"][action]["Fa"]
         lines.append(f"Frame {worst['frame']}  {action} on {worst['atoms']} atoms  "
                      f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
+        for action, count in data.get("skipped_permutations", {}).items():
+            lines.append(f"  {action} skipped on {count}/{data['checked_frames']} controls without a distinct order")
         probes = [r["fusion_warmup"] for r in data.get("timing", {}).get("graphs", ()) if "fusion_warmup" in r]
         if probes:
             hits = sum(bool(p["selected"]) for p in probes)

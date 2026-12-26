@@ -1333,6 +1333,36 @@ def test_reference_drift_is_separate_from_a_target_failure(monkeypatch):
     assert gradients["device_dL"]["worst"]["error"] == 0.
 
 
+def test_no_distinct_order_is_missing_evidence_for_a_permutation_limit():
+    from enerzyme.diagnostics.assessment import _summary, compare_assessments
+
+    net = load_model(EXAMPLE, init_seed=23, dtype=torch.double)
+    pair = dict(Za=[1, 8], Ra=[[0., 0., 0.], [1., 0., 0.]])
+    reverse = dict(WATER, idx_i=[0, 1, 0], idx_j=[2, 2, 2])
+    for graph, action in ((pair, "shuffle_atoms"), (reverse, "reverse_edges")):
+        key = action + "_Fa"
+        limits = {key: 1.e-8}
+        missing = assess(net, dataset=graph, limits=limits)
+        assert missing["status"] == "review" and key in missing["missing"] and key not in missing["metrics"]
+        assert action not in missing["sample"]["control_maxima"]
+        assert f"{action} skipped on 1/1" in _summary(missing)
+        mixed = assess(net, dataset=[graph, WATER], all_frames=True, limits=limits)
+        assert key in mixed["metrics"] and mixed["sample"]["control_maxima"][action]["Fa"]["frame"] == 1
+        old = deepcopy(mixed)
+        assert old["sample"].pop("skipped_permutations")[action] == 1
+        with pytest.raises(ValueError, match="skipped_permutations"):
+            compare_assessments(old, mixed)
+
+
+def test_edge_reordering_uses_image_offsets_at_the_actual_input_precision():
+    from enerzyme.certification.controls import _reverse_edges
+
+    graph = dict(idx_i=torch.tensor([0, 0]), idx_j=torch.tensor([1, 1]),
+                 offsets=torch.tensor([[1., 0., 0.], [1. + 1.e-9, 0., 0.]], dtype=torch.double))
+    assert _reverse_edges(graph, torch.float32) is None
+    assert _reverse_edges(graph, torch.double)["offsets"].equal(graph["offsets"].flip(0))
+
+
 def test_no_training_reordering_evidence_when_rows_are_identical():
     source = load_model(EXAMPLE, init_seed=23, dtype=torch.float64)
     sample = dict(WATER, idx_i=[0], idx_j=[2])

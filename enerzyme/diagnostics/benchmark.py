@@ -282,8 +282,8 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None, *,
     if unavailable is not None:
         raise MutableExecution(unavailable)
     if "reverse_edges_dL" in limits:
-        reverse = _reverse_edges(graph)
-        if any(not graph[k].equal(reverse[k]) for k in ("idx_i", "idx_j", "offsets")):
+        reverse = _reverse_edges(graph, _format(model)[1])
+        if reverse is not None:
             try:
                 trials = _training_gradients(model, reverse, repeats=max(2, repeats), terms=terms)
                 for index, after in enumerate(trials):

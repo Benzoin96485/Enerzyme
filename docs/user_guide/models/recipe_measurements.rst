@@ -141,6 +141,13 @@ to compare the potential execution time.
   records the shift when applicable. Repeat older assessments if the
   probe sets differ. These checks sample permutations. They do not
   establish invariance for all permutations.
+  A singleton admits no atom permutation and a pair has no third
+  order beyond identity and reversal. Reversing an edge list can
+  also leave every endpoint and image offset unchanged at input
+  precision. ``sample.skipped_permutations`` counts those cases.
+  Limits for a named permutation use only frames that exercise it.
+  If none do, the requested measurement is missing. Use a larger
+  molecule or a graph with distinguishable rows to check it.
   If every tested pose gives zero force, ``zero_force_controls`` asks for
   review. Try an off-equilibrium input and check the output head.
 * **Devices.** Add ``--device cuda --reference-device cpu`` to evaluate
@@ -242,10 +249,14 @@ settings. It adds no forward pass and turns off tracing before timing.
   where available. For a selection between measured edge counts,
   ``source_edges`` gives the endpoints. An empty list means that the
   policy made no selection during this warmup.
-* A selected graph can still fail a runtime guard. Use a separate
+* A reported ``backend declined`` retracts the selection. Use a separate
   profiler run to confirm kernel execution. Dedicated MD kernels
   can also run independently of the policy. The field is absent
   when no policy was observed.
+
+In MD mode these counts refer to the enabled measurement. The
+corresponding disabled arm is recorded under
+``sample.timing.graphs[i].disabled.fusion_warmup``.
 
 Check independence across molecules
 -------------------------------------
