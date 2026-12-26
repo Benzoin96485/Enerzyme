@@ -169,7 +169,7 @@ def _training_gradients(model, graph, *, repeats, terms=None, require_double=Fal
     fmt = _format(model)
     data = _prepare(graph, *fmt, torch.eye(3, dtype=torch.double))
     stress = "cell" in data
-    targets = _targets(terms, *fmt)
+    targets = _targets(terms, *fmt, data)
     net = _benchmark_copy(model, "train").train()
     # Dropout and moving statistics make the two experiments incomparable.
     # Seeding two different devices need not give coupled random masks.
@@ -211,7 +211,7 @@ def _loss_signals(model, graph, terms, signals, ids):
     params = {k: p for k, p in net.named_parameters() if p.requires_grad}
     with _fixed_execution(fmt, models=(net,)):
         out = _stress_output(net, fields) if stress else net(fields)
-        parts = _loss_terms(out, stress, "mean", _targets(terms, *fmt))
+        parts = _loss_terms(out, stress, "mean", _targets(terms, *fmt, data))
         for key, loss in parts.items():
             if signals.get(key, {}).get("active"):
                 continue
@@ -317,7 +317,7 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
         net.train()
     batch = _prepare(data, device, dtype, torch.eye(3, dtype=torch.double))
     periodic = "cell" in batch
-    targets = _targets(terms, device, dtype)
+    targets = _targets(terms, device, dtype, batch)
     if periodic or net.training:
         from ..models.mp.calibration import _force_step, _step_fields
 

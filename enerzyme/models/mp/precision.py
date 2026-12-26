@@ -184,7 +184,7 @@ class _Probe:
         self.net = net
         self.batch, terms = _split_labels(batch, loss_weights)
         self.device = batch["Ra"].device
-        self.targets = {promote: _targets(terms, self.device, dtype)
+        self.targets = {promote: _targets(terms, self.device, dtype, self.batch)
                         for promote, dtype in ((False, torch.float32), (True, torch.float64))}
         self.stress = stress
         self.reduction = reduction

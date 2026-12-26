@@ -275,8 +275,10 @@ def test_fresh_recipe_probes_ignore_previous_hosts_profile(tmp_path, monkeypatch
     assert len(digests) == 1
 
 
-@pytest.mark.parametrize("size", [1, 2])
-def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_replay(monkeypatch, tmp_path, size):
+@pytest.mark.parametrize("size, objective", [(1, "E"), (2, "E"), (2, "E_per_atom")])
+def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_replay(
+    monkeypatch, tmp_path, size, objective
+):
     import numpy as np
     from enerzyme.models.mp import calibration, precision
 
@@ -295,7 +297,10 @@ def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_re
     def check(net, fields, *args, targets, **kwargs):
         assert not {"E", "Fa", "stress"} & fields.keys()
         (e, w1, energy), (f, w2, force) = targets
-        assert (e, w1, f, w2) == ("E", .2, "Fa", 1.)
+        assert (e, w1, f, w2) == (objective, .2, "Fa", 1.)
+        if objective == "E_per_atom":
+            energy, counts = energy
+            assert torch.equal(counts, energy.new_full((size,), 3))
         key = round(energy.flatten()[0].item() * 3)
         dtype = fields["Ra"].dtype
         assert energy.dtype == force.dtype == dtype
@@ -315,11 +320,11 @@ def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_re
             "--out", path, "--repeats", 3, "--mode", "train", "--frame", 2*size, "--edge-frame", 0,
             "--train-batch-size", size, "--algebra", "--auto-precision", "--calibration-frames", size,
             "--holdout", 3*size, "--replay", "--test-frames", 4*size,
-            "--tolerance", .005, "--loss", "Fa=1", "--loss", "E=.2",
+            "--tolerance", .005, "--loss", "Fa=1", "--loss", f"{objective}=.2",
             "--energy-scale", "std", "--energy-shift", "mean"]
     assert _run(monkeypatch, *args) == 0
     result = json.loads(path.read_text())
-    loss = {"mean_square": {"E": .2, "Fa": 1.}}
+    loss = {"mean_square": {objective: .2, "Fa": 1.}}
     assert result["training_loss"] == dict(loss, scale=3., shift=shift)
     assert result["edge_controls"]["training_loss"] == result["precision"]["schnet"]["training_loss"] == loss
     assert result["precision"]["schnet"]["calibration_frames"] == [2*size, size, 0]
@@ -424,6 +429,44 @@ def test_independent_batches_remain_unused_after_a_precision_veto(monkeypatch, t
     assert report["frame_checks"]["graphs"] == 2
     with pytest.raises(ValueError, match="independent test"):
         FusionPolicy(report)
+
+
+def test_energy_per_atom_divides_the_residual_before_squaring_and_preserves_both_terms():
+    from enerzyme.models.mp.calibration import _loss_terms, _split_labels, _targets
+
+    data = dict(Ra=torch.zeros(256, 3), batch_seg=torch.arange(32).repeat_interleave(8),
+                N=torch.full((32,), 8, dtype=torch.uint8), E=torch.zeros(32))
+    fields, terms = _split_labels(data, {"E_per_atom": 2.})
+    assert "E" not in fields
+    labels = _targets(terms, "cpu", torch.float32, fields)
+    out = {"E": torch.zeros(32)}
+    out["E"][0] = 2.e19  # Squaring this total overflows FP32.
+    scaled = _loss_terms(out, False, "mean", labels)
+    assert torch.isfinite(scaled["E_per_atom"])
+    torch.testing.assert_close(scaled["E_per_atom"], torch.tensor(2 * (2.e19 / 8)**2 / 32, dtype=torch.float32))
+    out["E"][0] = 16.
+    _, terms = _split_labels(data, {"E": .5, "E_per_atom": 2.})
+    losses = _loss_terms(out, False, "mean", _targets(terms, "cpu", torch.float32, fields))
+    assert losses == {"E": 4., "E_per_atom": .25}
+    for counts in (None, [8], [8.] * 32, [0, 16] + [8] * 30, [7, 9] + [8] * 30, [9] * 32):
+        with pytest.raises(ValueError, match="E_per_atom"):
+            _targets(terms, "cpu", torch.float32, dict(fields, N=counts))
+
+    mixed = dict(Ra=torch.zeros(5, 3), N=[True, 4], E=torch.ones(2))
+    fields, terms = _split_labels(mixed, {"E_per_atom": 1.})
+    with pytest.raises(ValueError, match="E_per_atom"):
+        _targets(terms, "cpu", torch.float32, fields)
+
+
+@pytest.mark.parametrize("weight", [1.e-46, 1.e39])
+def test_loss_weights_must_survive_the_execution_cast(weight):
+    from enerzyme.models.mp.calibration import _split_labels, _targets
+
+    batch = dict(Ra=torch.zeros(3, 3), E=torch.tensor([1.e19]))
+    fields, terms = _split_labels(batch, {"E_per_atom": weight})
+    with pytest.raises(ValueError, match="weights.*execution precision"):
+        _targets(terms, "cpu", torch.float32, fields)
+    assert _targets(terms, "cpu", torch.float64, fields)[0][1] == weight
 
 
 def test_supervised_calibration_rejects_missing_or_invalid_targets(monkeypatch, tmp_path):

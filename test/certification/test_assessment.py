@@ -1484,7 +1484,8 @@ def test_label_gradients_and_timing_use_the_same_physical_targets(monkeypatch, p
         compare_assessments(r, different)
 
 
-def test_assess_training_uses_the_selected_collated_batch_for_loss_and_timing(monkeypatch):
+@pytest.mark.parametrize("energy", ["E", "E_per_atom"])
+def test_assess_training_uses_the_selected_collated_batch_for_loss_and_timing(monkeypatch, energy):
     from enerzyme.diagnostics import compare_assessments
     from enerzyme.diagnostics.assessment import _summary
     from enerzyme.diagnostics.harness import make_batch
@@ -1498,7 +1499,10 @@ def test_assess_training_uses_the_selected_collated_batch_for_loss_and_timing(mo
     # atoms, not the two separate molecule means.
     inputs = make_batch([dict(Ra=np.array(g["Ra"]), Za=np.array(g["Za"]), N=len(g["Za"])) for g in (a, b)])
     out = model(inputs)
-    loss = .2 * (out["E"] - torch.tensor([.5, -1.5])).square().mean()
+    residual = out["E"] - torch.tensor([.5, -1.5])
+    if energy == "E_per_atom":
+        residual = residual / torch.tensor([3, 2])
+    loss = .2 * residual.square().mean()
     loss = loss + (out["Fa"] - torch.from_numpy(np.concatenate([a["Fa"], b["Fa"]])) / 2.).square().mean()
     loss.backward()
     expected = {k: p.grad for k, p in model.named_parameters() if p.grad is not None}
@@ -1513,8 +1517,18 @@ def test_assess_training_uses_the_selected_collated_batch_for_loss_and_timing(mo
     monkeypatch.setattr(calibration, "_force_step", record)
     report = assess(model, dataset=[b, a, a, b], all_frames=True, control_indices=[3, 1],
                     mode="train", train_batch_size=2, check_batch=True, reference_device="cpu",
-                    loss_weights={"E": .2, "Fa": 1}, energy_scale=2., energy_shift=shift, repeats=1)
+                    loss_weights={energy: .2, "Fa": 1}, energy_scale=2., energy_shift=shift, repeats=1)
     sample = report["sample"]
+    assert sample["loss_signals"][energy]["active"]
+    other = deepcopy(report)
+    other["sample"]["training_loss"]["shift"] += 1
+    with pytest.raises(ValueError, match="training_loss"):
+        compare_assessments(other, report)
+    if energy == "E_per_atom":
+        other = deepcopy(report)
+        other["sample"]["training_loss"]["mean_square"] = {"E": .2, "Fa": 1.}
+        with pytest.raises(ValueError, match="training_loss"):
+            compare_assessments(other, report)
     assert len(snapshots) == 1 + 2 + 3 + 1
     for actual in snapshots:
         torch.testing.assert_close(actual, expected)

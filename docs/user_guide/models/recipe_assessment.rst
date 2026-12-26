@@ -537,6 +537,8 @@ with its dtype and device at the start to bind the right metadata.
 A matching digest alone cannot establish which frames a third party
 used for training.
 
+.. _recipe-energy-objective:
+
 Test a force loss before a training run
 -----------------------------------------
 
@@ -546,6 +548,29 @@ data**. A fitted model can show zero label error and still have large
 gradients in that probe. Use ``--loss E=0.2 --loss Fa=1`` for a weighted
 energy and force loss, or ``--loss Fa=1`` for forces alone. The same
 objective applies to the gradient checks and timing.
+
+If training uses energy per atom, supply the **same total energies** as
+labels and use ``--loss E_per_atom=0.2 --loss Fa=1``. For a batch of
+:math:`B` structures with atom counts :math:`N_b`, energy shift
+:math:`\mu` and scale :math:`s`, the energy contribution is
+
+.. math::
+
+    r_b = \hat E_b - (E_b^{\rm label}-\mu)/s,
+    \qquad L_{E/N} = \frac{w}{B}\sum_{b=1}^{B}
+                     \left(\frac{r_b}{N_b}\right)^2 .
+
+Here :math:`\hat E_b` is the predicted total in model units. With
+``--loss E=0.2`` the term is :math:`w \sum_b r_b^2/B`. For equal
+total residuals in a two-atom and a five-atom structure, the first
+structure contributes :math:`25/4` times as much as the second with
+``E_per_atom``. A single constant weight on ``E`` cannot reproduce
+that ratio. Supplying both terms adds them. The force mean still uses
+every Cartesian component in the batch.
+
+Keep the same loss when comparing candidates. A switch to
+``E_per_atom`` changes the training objective even if a failing gradient
+check now passes.
 
 Read ``sample.training_objective`` in the JSON. It is ``zero_target``
 by default or ``supervised`` with ``--loss``. In older training reports,

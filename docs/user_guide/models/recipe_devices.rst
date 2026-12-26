@@ -279,9 +279,12 @@ disagreement. When both paths ran in FP64, the maximum scaled gradient
 difference for the indexed path was :math:`2.40\times10^{-13}` or less.
 
 Replaying those same choices with :math:`\lambda=N^{-2}` passed every
-check. For this fixed atom count and zero labels, the equivalent mean
-square weights are ``--loss E=0.000244140625 --loss Fa=1 --loss stress=9``.
-The stress weight reverses the mean over nine entries. This changes the
+check. With explicit zero labels, use
+``--loss E_per_atom=1 --loss Fa=1 --loss stress=9``. At exactly 64 atoms
+one can also use ``--loss E=0.000244140625`` for the energy term.
+The two expressions weight variable sizes differently, as shown in
+:ref:`recipe-energy-objective`. The stress weight reverses the mean
+over nine entries. This changes the
 optimization objective. Report a failure for the original objective
 even when a different loss would pass.
 

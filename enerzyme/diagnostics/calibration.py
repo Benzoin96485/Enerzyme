@@ -15,7 +15,7 @@ import torch
 import yaml
 
 from enerzyme.models.mp.calibration import (
-    _double_snapshot, _loss_weights, _step_timer, _unselected, calibrate_layers, compare_snapshots,
+    LOSS_FIELDS, _double_snapshot, _loss_weights, _step_timer, _unselected, calibrate_layers, compare_snapshots, loss_label,
 )
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import DEFAULT_MAX_VARIANTS, FORMAT, SEARCH_STRATEGIES, FusionPolicy, trace_fusions
@@ -131,7 +131,7 @@ def _dataset_batches(args, model, indices, dtype, targets, graph_hashes, *, sour
             pending.clear()
         batch = _transfer(graph, args.device, dtype)
         if terms:
-            batch.update({k: y for k, _, y in terms})
+            batch.update({loss_label(k): y for k, _, y in terms})
         yield index, batch
 
 
@@ -395,7 +395,7 @@ def _run(parser, args):
         parser.error("--stress and --graph-radius require --dataset.")
     if args.stress and args.train_batch_size != 1:
         parser.error("Use one cell per batch for --stress.")
-    fields = ("E", "Fa", "stress") if args.stress else ("E", "Fa")
+    fields = LOSS_FIELDS if args.stress else LOSS_FIELDS[:-1]
     weights = _loss_weights(_limits(args.loss, fields), True, args.stress) if args.loss else None
     if args.checkpoint and (args.activate_zero_matrices is not None or (args.only and len(args.only) != 1)):
         parser.error("Use --checkpoint with one model and unmodified weights.")

@@ -776,6 +776,18 @@ fields contribute. For each field the mean is over all its entries,
 including all force components across the batch. Targets stay outside
 the network. They transfer to each execution precision before timing.
 
+For a per-atom energy objective use ``loss_weights={"E_per_atom": .2, "Fa": 1.}``
+or ``--loss E_per_atom=.2 --loss Fa=1``. Supply one total ``E`` label per
+structure. For a packed batch supply an integer ``N`` per structure.
+Counts are checked against ``batch_seg`` when present. The loss divides
+each residual by its own count before squaring, then averages over
+structures. A single structure can omit ``N``. See
+:ref:`recipe-energy-objective` for the formula and a mixed-size example.
+This option names a diagnostic loss term. The network output is still
+``E``. It does not add a new output name to the training configuration.
+A loss weight that rounds to zero or infinity at the execution precision
+is rejected before timing.
+
 Validate the measured costs
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

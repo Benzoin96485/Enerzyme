@@ -836,7 +836,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     The default uses zero targets even when the graphs include labels.
     Set loss_weights to a mapping such as {"E": .05, "Fa": 1.} to use
     weighted mean-square errors against labels in model units for both
-    gradient comparison and timing. Omitted fields carry no loss.
+    gradient comparison and timing. E_per_atom uses total E labels and
+    divides each energy residual by its atom count before squaring.
+    Omitted fields carry no loss.
     compare_fp64 checks predictions on each original rounded input and
     replays the largest force discrepancy on two pairs of FP64 inputs
     to distinguish input rounding from execution differences.
@@ -1134,7 +1136,8 @@ def compare_assessments(baseline, candidate):
             if sample.get("training_objective", kind) != kind:
                 raise ValueError("Inconsistent training_objective and training_loss.")
             # A total-energy offset never enters a force or stress target.
-            if isinstance(loss, dict) and isinstance(loss.get("mean_square"), dict) and "E" not in loss["mean_square"]:
+            if (isinstance(loss, dict) and isinstance(loss.get("mean_square"), dict)
+                    and not {"E", "E_per_atom"}.intersection(loss["mean_square"])):
                 return dict(loss, shift=0.)
             return loss
 
@@ -1472,6 +1475,7 @@ def run(args):
     import yaml
 
     from ..certification.cli import _limits
+    from ..models.mp.calibration import LOSS_FIELDS
 
     try:
         report = assess(
@@ -1483,7 +1487,7 @@ def run(args):
             energy_scale=args.energy_scale, energy_shift=args.energy_shift,
             repeats=args.repeats, mode=args.mode, reference_device=args.reference_device, compare_fp64=args.compare_fp64,
             limits=_limits(args.limit, _LIMIT_NAMES), stress=args.stress, precision_policy=args.precision_policy,
-            loss_weights=_limits(args.loss, ("E", "Fa", "stress")) if args.loss else None,
+            loss_weights=_limits(args.loss, LOSS_FIELDS) if args.loss else None,
             check_batch=args.check_batch, train_batch_size=args.train_batch_size,
         )
         if args.baseline:

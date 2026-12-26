@@ -52,27 +52,70 @@ def _step_fields(batch, stress, *, promote=False):
     return fields
 
 
+LOSS_FIELDS = ("E", "E_per_atom", "Fa", "stress")
+
+
+def loss_label(term):
+    """Both energy objectives compare one total-energy label per structure."""
+    return "E" if term == "E_per_atom" else term
+
+
 def _loss_weights(weights, training, stress):
     if weights is None:
         return
     if not training:
         raise ValueError("A supervised loss requires train mode.")
-    fields = ("E", "Fa", "stress") if stress else ("E", "Fa")
+    fields = LOSS_FIELDS if stress else LOSS_FIELDS[:-1]
     weights = dict(weights)
     if not weights or any(k not in fields or type(w) not in (int, float) or not 0 < w < math.inf
                           for k, w in weights.items()):
-        raise ValueError("Use positive finite loss weights for E, Fa or enabled stress.")
+        raise ValueError("Use positive finite loss weights for E, E_per_atom, Fa or enabled stress.")
     return {k: float(weights[k]) for k in fields if k in weights}
 
 
-def _targets(terms, device, dtype):
-    """Transfer model-unit labels once, outside the measured step."""
+def _atom_counts(batch, energy):
+    """Validate once before timing. A packed residual has one divisor per structure."""
+    total, structures = len(batch["Ra"]), energy.numel()
+    seg = batch.get("batch_seg")
+    counts = batch.get("N")
+    if counts is None:
+        if structures != 1:
+            raise ValueError("Supply N for each structure of a packed E_per_atom loss.")
+        counts = [total]
+    if isinstance(counts, (tuple, list)) and any(isinstance(n, bool) for n in counts):
+        raise ValueError("E_per_atom requires integer counts, not flags.")
+    counts = torch.as_tensor(counts, device="cpu")
+    if (counts.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64, torch.uint8)
+            or counts.ndim > 1 or not structures or counts.numel() != structures):
+        raise ValueError("E_per_atom requires one integer N per energy.")
+    # Compare with the batch total in a wide integer type even when N is stored in bytes.
+    n = counts.long().reshape(-1)
+    if (n <= 0).any() or (n > total).any() or n.sum().item() != total:
+        raise ValueError("E_per_atom requires positive counts with sum(N) matching Ra.")
+    if seg is not None:
+        ids = torch.as_tensor(seg, device="cpu")
+        if (ids.dtype not in (torch.int32, torch.int64) or ids.shape != (total,)
+                or (ids < 0).any() or (ids >= structures).any()
+                or not torch.equal(torch.bincount(ids, minlength=structures), n)):
+            raise ValueError("N must match the batch_seg counts for E_per_atom.")
+    return n.to(energy)
+
+
+def _targets(terms, device, dtype, batch):
+    """Transfer model-unit labels and any structure sizes outside the measured step."""
     if terms is None:
         return
 
-    data = [(key, weight, y.detach().to(device=device, dtype=dtype)) for key, weight, y in terms]
-    if not all(torch.isfinite(y).all() for _, _, y in data):
-        raise ValueError("Training labels must be finite at the execution precision.")
+    data = []
+    for key, weight, y in terms:
+        # A positive CLI or Python number can round to zero at execution,
+        # silently removing its entire derivative from the comparison.
+        if not 0 < torch.tensor(weight, dtype=dtype, device="cpu").item() < math.inf:
+            raise ValueError("Loss weights must stay positive and finite at the execution precision.")
+        y = y.detach().to(device=device, dtype=dtype)
+        if not torch.isfinite(y).all():
+            raise ValueError("Training labels must be finite at the execution precision.")
+        data.append((key, weight, (y, _atom_counts(batch, y)) if key == "E_per_atom" else y))
     return data
 
 
@@ -80,11 +123,11 @@ def _split_labels(batch, weights):
     """Keep labels out of the network and round from source independently for each precision."""
     if not weights:
         return batch, None
-    inputs = {k: v for k, v in batch.items() if k not in ("E", "Fa", "stress")}
+    inputs = {k: v for k, v in batch.items() if k not in LOSS_FIELDS}
     if not all(torch.is_tensor(batch.get(k)) and not batch[k].is_complex() and batch[k].dtype != torch.bool
-               for k in weights):
+               for k in map(loss_label, weights)):
         raise ValueError("Supply real label tensors for every requested training loss in each batch.")
-    terms = [(k, w, batch[k]) for k, w in weights.items()]
+    terms = [(k, w, batch[loss_label(k)]) for k, w in weights.items()]
     return inputs, terms
 
 
@@ -97,11 +140,17 @@ def _loss_terms(out, stress, reduction, targets):
             parts["stress"] = out["stress"].square().sum()
         return parts
     parts = {}
-    for name, weight, expected in targets:
+    for term, weight, target in targets:
+        name = loss_label(term)
         value = out[name]
+        expected, counts = target if term == "E_per_atom" else (target, None)
         if value.shape != expected.shape and not (name == "E" and value.numel() == expected.numel() == 1):
             raise ValueError(f"Training loss requires a prediction matching the {name} label.")
-        parts[name] = weight * (value - expected.reshape_as(value)).square().mean()
+        residual = value - expected.reshape_as(value)
+        if counts is not None:
+            # Normalize before squaring. Scaling a squared total can overflow.
+            residual = residual / counts.reshape_as(value)
+        parts[term] = weight * residual.square().mean()
     return parts
 
 
@@ -261,6 +310,8 @@ def calibrate_layers(
     Pass loss_weights such as {"E": .2, "Fa": 1.} to replace that objective
     with a weighted sum of mean squared errors. Include the corresponding
     E, Fa or stress label tensors in each batch, already in model units.
+    E_per_atom uses the same total E labels and divides each residual
+    by the corresponding atom count before computing the mean square.
     Check startup, warmed and timed steps. Copy and compare snapshots
     outside the timer. An optional FP64 control checks the original too.
     Calibration deliberately runs candidates, including their first compilations.
@@ -335,7 +386,7 @@ def _step_timer(batch, stress, *, total_peak=False, loss_weights=None, setup_los
 
     def step(net, *, check=True, promote=False):
         if promote not in targets:
-            targets[promote] = _targets(terms, device, torch.float64 if promote else batch["Ra"].dtype)
+            targets[promote] = _targets(terms, device, torch.float64 if promote else batch["Ra"].dtype, batch)
         fields = _step_fields(batch, stress, promote=promote)
         net.zero_grad(set_to_none=True)
         torch.random.set_rng_state(cpu_rng)

@@ -3,6 +3,7 @@
 import math
 
 from ..certification.inputs import _real, molecular_graph
+from ..models.mp.calibration import loss_label
 
 
 def label_arguments(parser, *, stress=False):
@@ -12,7 +13,8 @@ def label_arguments(parser, *, stress=False):
                         help="add a number or checkpoint mean to scaled total E")
     fields = "E, Fa and/or stress" if stress else "E and/or Fa"
     parser.add_argument("--loss", action="append", metavar="FIELD=WEIGHT",
-                        help="train on weighted mean squared errors in model units. Repeat for " + fields)
+                        help="train on weighted mean squared errors in model units. Repeat for " + fields
+                             + ". E_per_atom divides each total E residual by its atom count before squaring.")
 
 
 def units(energy_scale, energy_shift, normalization):
@@ -42,10 +44,15 @@ def graph_and_labels(sample, observables, index, build=molecular_graph, *, needs
 def model_targets(labels, weights, scale, shift, index):
     if not weights:
         return
-    if not weights.keys() <= labels.keys():
-        raise ValueError(f"Missing labels for the requested training loss at frame {index}.")
-    # Subtract large energy offsets in FP64 before casting the residual target.
-    return [(k, w, (labels[k] - (shift if k == "E" else 0.)) / scale) for k, w in weights.items()]
+    terms = []
+    for term, weight in weights.items():
+        key = loss_label(term)
+        if key not in labels:
+            raise ValueError(f"Missing labels for the requested training loss at frame {index}.")
+        # Subtract large energy offsets in FP64 before casting the residual target.
+        y = (labels[key] - (shift if key == "E" else 0.)) / scale
+        terms.append((term, weight, y))
+    return terms
 
 
 def training_batch(rows):
@@ -60,6 +67,6 @@ def training_batch(rows):
         targets = []
         for field in zip(*terms, strict=True):
             key, weight, _ = field[0]
-            values = [y.reshape(1) if key == "E" else y for _, _, y in field]
+            values = [y.reshape(1) if loss_label(key) == "E" else y for _, _, y in field]
             targets.append((key, weight, torch.cat(values)))
     return dict(frames=list(indices)), pack_graphs(graphs), targets
