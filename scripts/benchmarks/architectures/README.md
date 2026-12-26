@@ -338,6 +338,14 @@ Selected FP32 medians in milliseconds. Each cell gives publisher / recipe / BMM.
 
 Measure memory in a fresh process per model, route and phase. We sampled Linux `getrusage(RUSAGE_SELF).ru_maxrss` after the first complete call, including imports and setup in the high-water mark. On the box, the three MACE peaks in MiB were 13,196 / 17,746 / 11,599 for E + F and 29,540 / 33,931 / 30,699 for training. NequIP-S training used 20,989 / 22,542 / 24,433 MiB. Faster execution can cost more host memory. Check the deployment precision, shape, thread count and budget before selecting a schedule.
 
+For a scalar gate consumed only by a receiver sum, move the scalar onto the angular input before contraction. In 64 single-threaded CPU checks, the energies, forces and force-loss gradients passed the same component-wise tolerances. On four batches per fit and three trained weighted-path fits, the FP32 median fell from 72.02 to 69.01 ms on PyTorch 2.13 and 66.19 to 63.86 ms on 2.5. The FP64 medians fell from 96.80 to 87.54 ms and 86.54 to 77.09 ms. The initialized EqNorm control got slower on both stacks (FP32 75.95 to 84.57 ms and 74.83 to 84.14 ms). Keep the unmodified route in each calibration.
+
+### Complete linear partitions
+
+In dual e3nn dispatch, a complete set of disjoint slices of the input and the shared weights can use two split operations. To isolate this effect, construct the baseline with `_split_linear_partitions` returning its unchanged graph and the candidate with the normal dispatcher. Hold the contraction schedule, model state, graph and trainable parameter mask fixed. Alternate which model runs first and compare the median times. The program signature records the rewrite.
+
+Across 34 CPU pairs the largest absolute difference between the two runs was zero for energy, force, and where requested stress and loss gradients. The 24 NequIP-S, NequIP-M and MACE comparisons on aspirin and HcgC also passed against the publishers' implementations (largest absolute difference 9.54e−6). The other ten pairs used the EquFlashV2 OAM weights on Si and LiF. The median speed ratio was 1.009× and 28 of 34 pairs favored split. Small changes at this scale can reflect timing noise. In one Si training step with eight atoms and 360 edges on one Xeon thread, `aten::slice_backward` calls fell from 3,283 to 2,536, and median time from 4,310 to 4,007 ms. Treat this as a separate ablation from the receiver contraction.
+
 ### Adjacent receivers
 
 For the follow-up, use the same eight inputs including `shear.npz` and

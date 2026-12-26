@@ -1,9 +1,15 @@
 """Use e3nn's scripted kernel eagerly and trace the same generated FX operations."""
+from copy import deepcopy
+from math import prod
+import operator
+
 import torch
 from e3nn import o3
 from e3nn.o3._spherical_harmonics import _spherical_harmonics
 from e3nn.util import jit
 from e3nn.util.codegen import CodeGenMixin
+
+from ...nn.guards import can_inline
 
 _SCRIPTED_SH = torch.jit.script(_spherical_harmonics)
 
@@ -116,6 +122,69 @@ class _GeneratedKernel(torch.nn.Module):
         return self._script_forward(*args)
 
 
+def _split_linear_partitions(owner, name, graph):
+    """Give a complete group of disjoint linear slices a single concatenating VJP."""
+    if (type(owner) is not o3.Linear or name != "_compiled_main" or owner._compiled_main is not graph
+            or not owner.internal_weights or not owner.shared_weights or owner.bias_numel or owner.weight.ndim != 1
+            or len(owner.irreps_in) < 2 or len(owner.instructions) < 2 or len(owner.irreps_out) < 2
+            or {path.i_in for path in owner.instructions} != set(range(len(owner.irreps_in)))
+            or not isinstance(graph, torch.fx.GraphModule) or graph._buffers or graph._tracer_cls is not None
+            or not can_inline(owner) or not can_inline(graph)):
+        return graph
+    # A split returns sibling views with stricter mutation rules than narrow.
+    # Accept only the generated, read-only contractions ending in a fresh cat.
+    # Avoid recompiling pending graph edits or modifying a shared FX module.
+    if ([n.target for n in graph.graph.nodes if n.op == "placeholder"] != ["x", "w", "b"]
+            or graph.code != graph.graph.python_code("self").src):
+        return graph
+    fx = deepcopy(graph.graph)
+    slices = {}
+    functions = (getattr, operator.getitem, operator.add, operator.mul, torch.einsum, torch.tensordot, torch.cat)
+    for node in fx.nodes:
+        if node.op == "call_method" and node.target == "narrow":
+            if len(node.args) != 4 or node.kwargs:
+                return graph
+            base, dim, start, width = node.args
+            if (dim != -1 or type(start) is not int or type(width) is not int or width <= 0
+                    or not isinstance(base, torch.fx.Node) or base.kwargs
+                    or base.op != "call_method" or base.target != "reshape" or base.args[1:-1] != (-1,)
+                    or not isinstance(base.args[0], torch.fx.Node) or base.args[0].op != "placeholder"):
+                return graph
+            slices.setdefault(base, []).append(node)
+        elif node.op == "call_function":
+            if node.target not in functions or node.kwargs.get("out") is not None:
+                return graph
+        elif node.op == "output":
+            out = node.args[0]
+            if (not isinstance(out, torch.fx.Node) or out.target != "reshape" or not out.args
+                    or not isinstance(out.args[0], torch.fx.Node) or out.args[0].target is not torch.cat):
+                return graph
+        elif node.op == "call_method" and node.target in ("reshape", "permute", "new_zeros"):
+            continue
+        elif node.op != "placeholder":
+            return graph
+    expected = {"x": [t.dim for t in owner.irreps_in], "w": [prod(t.path_shape) for t in owner.instructions]}
+    if len(slices) != 2 or {base.args[0].target for base in slices} != expected.keys():
+        return graph
+    for base, group in slices.items():
+        widths = expected[base.args[0].target]
+        if len(group) != len(widths) or base.args[-1] != sum(widths):
+            return graph
+        offset = 0
+        for node, width in zip(group, widths, strict=True):
+            if node.args[2:] != (offset, width):
+                return graph
+            offset += width
+        with fx.inserting_before(group[0]):
+            parts = fx.call_method("split", (base, widths, -1))
+            items = [fx.call_function(operator.getitem, (parts, i)) for i in range(len(group))]
+        for node, item in zip(group, items, strict=True):
+            node.replace_all_uses_with(item)
+            fx.erase_node(node)
+    fx.lint()
+    return torch.fx.GraphModule(graph, fx)
+
+
 def install_generated_kernels(model):
     """Install dispatch only on generated, parameter-free tensor operations."""
     scripted = False
@@ -132,7 +201,11 @@ def install_generated_kernels(model):
                 if (isinstance(graph, torch.fx.GraphModule) and not graph._parameters
                         and not graph._modules
                         and all(n.target in graph._buffers for n in graph.graph.nodes if n.op == "get_attr")):
-                    setattr(owner, name, _GeneratedKernel(graph))
+                    lowered = _split_linear_partitions(owner, name, graph)
+                    kernel = _GeneratedKernel(lowered)
+                    if lowered is not graph:
+                        kernel._partitioned_linear = True
+                    setattr(owner, name, kernel)
                 else:
                     if isinstance(graph, torch.fx.GraphModule):
                         setattr(owner, name, jit.compile(graph, recurse=False))

@@ -605,6 +605,24 @@ dispatch matched ordinary autograd on CPU and a Tesla V100. The largest
 absolute difference in an FP64 force-loss gradient was 4.1e-14.
 See :file:`test/fixtures/validation/recipe_so2_flash.json`.
 
+The same dispatcher recognizes a complete partition of an e3nn linear
+map's input and internal weights. For consecutive, disjoint slices
+:math:`P_1,\dots,P_k` covering the last dimension, the pullback is
+
+.. math::
+
+   \sum_{i=1}^k P_i^\mathsf{T} g_i
+     = \operatorname{concat}(g_1,\ldots,g_k).
+
+Replacing separate ``narrow`` calls with one ``split`` per tensor lets
+autograd concatenate the adjoints. This avoids a full zero-filled tensor
+for every slice. The contraction order and parameter names stay unchanged.
+The compiler checks the generated graph, slice widths and offsets against
+the irreducible representations and the weight instructions. Gaps,
+overlaps, bias, external weights and unrecognized consumers keep the
+original graph. Splitting changes the mutation rules for sibling views,
+so the rewrite requires read-only uses and a fresh output allocation.
+
 The following CPU example uses the same model, weights, two structures and
 squared loss as the recorded checks. Run it from the repository checkout.
 Keep the dynamic-shape and scalar capture settings active when executing the

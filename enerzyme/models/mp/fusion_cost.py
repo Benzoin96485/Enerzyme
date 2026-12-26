@@ -162,6 +162,9 @@ def program_signature(model):
         schedule=getattr(model, "schedule", ()),
         recipe=getattr(model, "recipe_plan", None),
     )
+    partitions = [name for name, m in model.named_modules() if getattr(m, "_partitioned_linear", False)]
+    if partitions:
+        signature["linear_partitions"] = partitions
     if getattr(model, "precision_spans", None):
         signature["precision_spans"] = model.precision_spans
     precision = [(path, m.accumulation_precision, getattr(m, "include_readout", False))

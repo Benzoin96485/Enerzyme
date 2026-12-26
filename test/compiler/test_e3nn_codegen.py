@@ -264,6 +264,125 @@ def test_default_respects_process_wide_fx_and_restores_codegen_after_failure():
     assert e3nn.get_optimization_defaults()["jit_script_fx"] is previous
 
 
+def _generated_linear(**options):
+    from e3nn import o3
+    from enerzyme.models._e3nn_codegen import traceable_e3nn_kernels
+
+    with traceable_e3nn_kernels():
+        return o3.Linear("2x0e + 3x1o + 1x2e", "3x0e + 2x1o + 3x2e + 2x1o", **options).double()
+
+
+def test_partitioned_projection_changes_the_measured_program(monkeypatch):
+    import copy
+    from enerzyme.models.mp.equivariant.e3nn import dispatch
+    from enerzyme.models.mp.fusion_cost import program_signature
+
+    first = _generated_linear()
+    second = copy.deepcopy(first)
+    dispatch.install_generated_kernels(first)
+    monkeypatch.setattr(dispatch, "_split_linear_partitions", lambda owner, name, graph: graph)
+    dispatch.install_generated_kernels(second)
+    assert type(first._compiled_main) is type(second._compiled_main)
+    assert program_signature(first) != program_signature(second)
+    assert program_signature(first) == program_signature(copy.deepcopy(first))
+
+
+@pytest.mark.parametrize("optimized", [True, False])
+def test_generated_linear_splits_share_input_and_weight_pullbacks(optimized):
+    import copy
+    import io
+    from e3nn.util.jit import script
+    from enerzyme.models.mp.equivariant.e3nn.dispatch import install_generated_kernels
+
+    torch.manual_seed(912)
+    layer = _generated_linear(_optimize_einsums=optimized)
+    plain = copy.deepcopy(layer)
+    original = layer._compiled_main
+    install_generated_kernels(layer)
+    assert sum(n.target == "split" for n in layer._compiled_main._fx.graph.nodes) == 2
+    assert sum(n.target == "narrow" for n in original.graph.nodes) == 7
+    stream = io.BytesIO()
+    torch.save(copy.deepcopy(layer), stream)
+    stream.seek(0)
+    layer = torch.load(stream, weights_only=False)
+    with torch.no_grad():
+        plain.weight.mul_(-1.25)
+    layer.load_state_dict(copy.deepcopy(plain.state_dict()), strict=True, assign=True)
+    x = torch.randn(5, 32, dtype=torch.float64)[:, 1::2].requires_grad_()
+    probe = torch.randn(5, layer.irreps_out.dim, dtype=x.dtype, requires_grad=True)
+
+    def evaluate(fn, weight):
+        value = fn(x)
+        grad = torch.autograd.grad(value.sin(), (x, weight), probe, create_graph=True)
+        mixed = torch.autograd.grad(sum(g.square().sum() for g in grad), (x, weight, probe))
+        return value, grad, mixed
+
+    ref = evaluate(plain, plain.weight)
+    scripted = script(copy.deepcopy(layer))
+    torch.testing.assert_close(evaluate(scripted, scripted.weight), ref, atol=0., rtol=0.)
+    torch.testing.assert_close(evaluate(layer, layer.weight), ref, atol=0., rtol=0.)
+
+    def aliased(fn):
+        # An explicit weight argument can share storage and gradients with x.
+        weight = x.flatten()[:layer.weight_numel]
+        assert weight.data_ptr() == x.data_ptr()
+        grad, = torch.autograd.grad(fn(x, weight).square().sum(), x, create_graph=True)
+        return grad, torch.autograd.grad(grad.sin().sum(), x)
+
+    torch.testing.assert_close(aliased(layer), aliased(plain), atol=0., rtol=0.)
+    tangent = torch.randn_like(x)
+    torch.testing.assert_close(torch.func.jvp(layer, (x,), (tangent,)), torch.func.jvp(plain, (x,), (tangent,)))
+    torch.compiler.reset()
+    try:
+        compiled = torch.compile(layer, backend="eager", fullgraph=True)
+        torch.testing.assert_close(evaluate(compiled, layer.weight), ref, atol=0., rtol=0.)
+    finally:
+        torch.compiler.reset()
+
+
+@pytest.mark.parametrize("case", ["overlap", "gap", "alias", "inplace", "custom", "stale", "hook"])
+def test_generated_linear_preserves_modified_or_instrumented_fx(case):
+    from enerzyme.models.mp.equivariant.e3nn.dispatch import _split_linear_partitions
+
+    owner = _generated_linear()
+    kernel = owner._compiled_main
+    graph = kernel.graph
+    first, second, *_ = (n for n in graph.nodes if n.target == "narrow")
+    output = next(n for n in graph.nodes if n.op == "output")
+    if case in ("overlap", "gap"):
+        second.update_arg(2, 1 if case == "overlap" else 3)
+    elif case == "alias":
+        output.args = (first,)
+    elif case == "inplace":
+        with graph.inserting_after(first):
+            graph.call_method("add_", (first, 1.))
+    elif case == "hook":
+        kernel.register_forward_hook(lambda m, args, value: value + 1)
+    elif case == "stale":
+        # A pending edit still uses standard arithmetic, but the caller
+        # hasn't recompiled it and the old forward remains observable.
+        import operator
+        scale = next(n for n in graph.nodes if n.target is operator.mul)
+        scale.update_arg(1, .375)
+    else:
+        with graph.inserting_before(output):
+            output.args = (graph.call_function(torch.sin, (output.args[0],)),)
+    if case != "stale":
+        kernel.recompile()
+    assert _split_linear_partitions(owner, "_compiled_main", kernel) is kernel
+
+
+@pytest.mark.parametrize("options", [
+    {"shared_weights": False}, {"biases": True}, {"f_in": 2, "f_out": 3}, {"instructions": [(0, 0), (1, 1)]},
+])
+def test_generated_linear_declines_nonstandard_or_partial_partitions(options):
+    from enerzyme.models.mp.equivariant.e3nn.dispatch import _split_linear_partitions
+
+    owner = _generated_linear(**options)
+    kernel = owner._compiled_main
+    assert _split_linear_partitions(owner, "_compiled_main", kernel) is kernel
+
+
 def test_generated_tensor_product_keeps_one_set_of_movable_constants():
     import copy
     import io
