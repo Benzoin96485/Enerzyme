@@ -1,6 +1,7 @@
 """Benchmark operators in pairs or complete steps on a fixed molecular graph."""
 
 import json
+import math
 from contextlib import nullcontext
 
 from ..certification.cli import model_arguments
@@ -135,12 +136,21 @@ class NonfiniteTraining(ValueError):
         super().__init__(f"Non-finite training {kind} {name}[{index}] = {value}.")
 
 
+def _check_loss(loss, repetition):
+    value = float(loss)
+    if not math.isfinite(value):
+        raise NonfiniteTraining("loss", "loss", 0, value, repetition)
+
+
 def _check_training_values(outputs, grads, repetition):
     import torch
     from ..models.mp.recipe.precision_report import MutableExecution
 
     for kind, tensors in (("output", outputs), ("gradient", grads)):
         for name, tensor in tensors.items():
+            if kind == "output" and name == "_training_loss":
+                _check_loss(tensor, repetition)
+                continue
             finite = torch.isfinite(tensor).flatten()
             if not finite.all():
                 k = int((~finite).nonzero()[0, 0])
@@ -241,7 +251,7 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
     batch = _prepare(data, device, dtype, torch.eye(3, dtype=torch.double))
     periodic = "cell" in batch
     targets = _targets(terms, device, dtype)
-    if periodic or targets is not None:
+    if periodic or net.training:
         from ..models.mp.calibration import _force_step, _step_fields
 
         batch = _step_fields(batch, periodic)
@@ -249,7 +259,7 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
     samples = []
 
     def run():
-        if periodic or targets is not None:
+        if periodic or net.training:
             if net.training:
                 net.zero_grad(set_to_none=True)
                 for key in ("Ra", "cell", "offsets"):
@@ -257,7 +267,9 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
                         batch[key].grad = None
             out = _force_step(net, batch, periodic, targets=targets)
             result = out["E"].detach(), out["Fa"].detach()
-            return (*result, out["stress"].detach()) if periodic else result
+            if periodic:
+                result += (out["stress"].detach(),)
+            return (*result, out["_training_loss"]) if net.training else result
         return force_step(net, batch)
 
     with torch.enable_grad(), torch.random.fork_rng(devices=devices), _construction(seed):
@@ -268,11 +280,12 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
         memory = {}
         median, peak, (energy, forces, *extra) = measure_steps(
             run, device, repeats, warmup=warmup, samples=samples, memory_stats=memory,
+            after_step=(lambda result, index: _check_loss(result[-1], index)) if net.training else None,
         )
         grads = {k: p.grad for k, p in net.named_parameters() if p.grad is not None}
         if mode == "train":
             outputs = dict(E=energy, Fa=forces)
-            if extra:
+            if periodic:
                 outputs["stress"] = extra[0]
             _check_training_values(outputs, grads, warmup + repeats - 1)
         elif not all(torch.isfinite(x).all() for x in (energy, forces, *extra, *grads.values())):

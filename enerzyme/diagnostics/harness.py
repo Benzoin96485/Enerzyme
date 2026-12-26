@@ -181,22 +181,25 @@ def force_step(model, batch):
     return out["E"].detach(), out["Fa"].detach()
 
 
-def measure_steps(run, device, repeats, *, warmup=3, samples=None, memory_stats=None):
-    """Time identical warmed-up steps, synchronizing every GPU sample."""
+def measure_steps(run, device, repeats, *, warmup=3, samples=None, memory_stats=None, after_step=None):
+    """Check warmup and timed outputs outside the timer, synchronizing every GPU sample."""
     import statistics
     import time
 
     if type(repeats) is not int or repeats < 1 or type(warmup) is not int or warmup < 1:
         raise ValueError("Use at least one warmup and one timed repetition.")
     cuda = device.type == "cuda"
-    for _ in range(warmup):
-        run()
+    for index in range(warmup):
+        outputs = run()
+        if after_step is not None:
+            after_step(outputs, index)
+        del outputs
     if cuda:
         torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
         baseline = torch.cuda.memory_allocated(device) / 2**20
     times = []
-    for _ in range(repeats):
+    for index in range(repeats):
         # A retained output can otherwise dominate the next step's measured peak.
         outputs = None
         start = time.perf_counter()
@@ -204,6 +207,8 @@ def measure_steps(run, device, repeats, *, warmup=3, samples=None, memory_stats=
         if cuda:
             torch.cuda.synchronize(device)
         times.append((time.perf_counter() - start) * 1000)
+        if after_step is not None:
+            after_step(outputs, warmup + index)
     memory = torch.cuda.max_memory_allocated(device) / 2**20 if cuda else None
     if memory_stats is not None:
         memory_stats["incremental_peak_mib"] = memory - baseline if cuda else None

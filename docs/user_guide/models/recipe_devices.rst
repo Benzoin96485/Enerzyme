@@ -10,8 +10,8 @@ Compare training gradients across devices
 
 A small energy error can hide a large error in the gradient of a force
 loss. First use ``--mode train`` on a single target, even without a
-timer. The probe checks for non-finite outputs and gradients and repeats
-the backward pass. Add ``--reference-device`` to measure the discrepancy
+timer. The probe checks for non-finite outputs, loss and gradients.
+It repeats the backward pass. Add ``--reference-device`` to measure the discrepancy
 on a second device. For example, use a standalone recipe with several
 angular paths.
 
@@ -142,7 +142,13 @@ A model can meet its limit in a larger batch and miss it on single
 examples. Match the intended batch and loss with
 :doc:`../operations/performance` before choosing a precision policy.
 
-If a target training control produces a non-finite output or gradient,
+Squaring an FP32 residual of :math:`10^{20}` overflows even though the
+derivative :math:`2\cdot10^{20}` is finite. The check uses the actual
+loss passed to backward. Its value must be finite, but its difference
+between two *finite* runs is not an additional error budget. Warm-up
+and measured steps check it outside the timer.
+
+If a target training control produces a non-finite output, loss or gradient,
 ``sample.training_gradients.failure`` identifies the kind, tensor,
 flat index, value and zero-based repetition. The parent record gives
 the frame. This makes the assessment fail even without an error limit.

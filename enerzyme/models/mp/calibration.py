@@ -27,7 +27,8 @@ def _snapshot(model, out, *, extra_outputs=()):
     """Own both outputs and gradients even when execution reuses CPU storage."""
     outputs = {
         k: out[k].detach().to(device="cpu", copy=True)
-        for k in ("E", "Fa", "M2", "E_ele_a", "E_disp_a", "E_pol_a", "drude_offset", "stress", *extra_outputs)
+        for k in ("E", "Fa", "M2", "E_ele_a", "E_disp_a", "E_pol_a", "drude_offset", "stress",
+                  "_training_loss", *extra_outputs)
         if torch.is_tensor(out.get(k))
     }
     gradients = {k: p.grad.detach().to(device="cpu", copy=True) for k, p in model.named_parameters()
@@ -103,6 +104,9 @@ def _force_step(net, fields, stress, reduction="mean", *, before_backward=None, 
         if before_backward is not None:
             before_backward()
         loss.backward()
+        # Squaring a finite residual can overflow even when its derivative
+        # is representable. Keep the actual objective for untimed checks.
+        out["_training_loss"] = loss.detach()
     return out
 
 
@@ -174,6 +178,14 @@ def _details(before, after, tolerance):
 
 def compare_snapshots(reference, candidate, tolerance, *, elementwise=True, details=True):
     """Compare model outputs and parameter gradients, locating any failing entries."""
+    if "_training_loss" in reference[0] and "_training_loss" in candidate[0]:
+        # The error budget applies to physical outputs and gradients only.
+        if not all(math.isfinite(float(row[0]["_training_loss"])) for row in (reference, candidate)):
+            return dict(verified=False, errors={"reason": "training loss is nonfinite"})
+        reference, candidate = (
+            ({k: v for k, v in out.items() if k != "_training_loss"}, grads)
+            for out, grads in (reference, candidate)
+        )
     ok, errors = _compare(reference, candidate, tolerance, elementwise=elementwise)
     if any(isinstance(x, float) and not math.isfinite(x) for x in errors.values()):
         return dict(verified=False, errors={"reason": "comparison overflow"})
@@ -262,7 +274,7 @@ def calibrate_layers(
     return report
 
 
-def _step_timer(batch, stress, *, total_peak=False, loss_weights=None):
+def _step_timer(batch, stress, *, total_peak=False, loss_weights=None, setup_losses=None):
     """Reset random draws every step. Keep all input setup and snapshots outside the timer."""
     device = batch["Ra"].device
     cuda = device.type == "cuda"
@@ -288,6 +300,9 @@ def _step_timer(batch, stress, *, total_peak=False, loss_weights=None):
             torch.cuda.synchronize(device)
         elapsed = (perf_counter() - start) * 1000
         peak = torch.cuda.max_memory_allocated(device) - baseline if cuda else 0
+        # Unscored warmups need only the scalar, never another gradient snapshot.
+        if not check and setup_losses is not None and net.training:
+            setup_losses.append(float(out["_training_loss"]))
         return elapsed, peak, _snapshot(net, out) if check else None
 
     return step
@@ -315,7 +330,8 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         workspace_bytes=budget, max_variants=max_variants, algebra=algebra, search_strategy=search_strategy,
     )
     compile_layers(model, policy=policy)
-    measure = _step_timer(batch, stress, loss_weights=loss_weights)
+    setup_losses = []
+    measure = _step_timer(batch, stress, loss_weights=loss_weights, setup_losses=setup_losses)
 
     def step(trial, check=False, net=model):
         policy._trial = trial
@@ -403,8 +419,11 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
     def paired(key, pointwise, *, reverse=False, count=repeats):
         times = [[], []]
         peaks = [0, 0]
-        for trial in (None, key):
+        for route, trial in (("reference", None), ("candidate", key)):
             step(trial)
+            if setup_losses and not math.isfinite(setup_losses.pop()):
+                return dict(failure=dict(phase="warmup", route=route,
+                                         errors={"reason": "training loss is nonfinite"}))
         for n in range(count):
             values = [None, None]
             for k in (1, 0) if (n + reverse) % 2 else (0, 1):

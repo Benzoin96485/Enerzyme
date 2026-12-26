@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 import random
 from statistics import median
@@ -90,7 +91,8 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
     device = batch["Ra"].device
     if tolerance is None:
         tolerance = 1e-8 if batch["Ra"].dtype == torch.float64 else 1e-4
-    step = _step_timer(batch, False, total_peak=True, loss_weights=loss_weights)
+    setup_losses = []
+    step = _step_timer(batch, False, total_peak=True, loss_weights=loss_weights, setup_losses=setup_losses)
     failures, errors = {}, {}
     wide = {}
     gold = None
@@ -109,13 +111,18 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
             for key, value in check["errors"].items():
                 errors[key] = max(value, errors.get(key, 0.)) if isinstance(value, (int, float)) else value
 
+    def setup(route, index):
+        step(model, check=False)
+        if setup_losses and not math.isfinite(setup_losses.pop()):
+            failures.setdefault(route, dict(step=index, errors={"reason": "training loss is nonfinite"}))
+
     def run(active, plain=None):
         if active:
             compile_layers(model, policy=policy)
         else:
             _unselected(model, policy)
-        for _ in range(3):
-            step(model, check=False)
+        for i in range(3):
+            setup("candidate_warmup" if active else "reference_warmup", i)
         times, peak = [], 0
         for i in range(repeats):
             ms, memory, observation = step(model)
@@ -143,7 +150,7 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
         ref, ref_peak, base = run(False)
         duration, peak, _ = run(True, base)
         with trace_fusions() as events:
-            step(model, check=False)
+            setup("trace", 0)
     return dict(
         plain_ms=ref,
         auto_ms=duration,
