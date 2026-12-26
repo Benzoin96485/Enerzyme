@@ -310,6 +310,54 @@ and :math:`C` channels. A single crowded atom can make padding expensive.
 Inserting a gate that depends on both edges after ``per_angle`` also
 changes the algebra. See :ref:`angle-calibration` for the dispatch checks.
 
+Test both cutoff windows
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Removing either window above preserves rotation invariance. Does the
+energy still follow the work done by the forces? Move one atom through
+the cutoff at 5 Å. Keep the parameters fixed by constructing each
+variant with the same seed and checking the resulting tensors.
+
+.. code-block:: python
+
+   from pathlib import Path
+   from tempfile import TemporaryDirectory
+   import numpy as np
+   import torch
+   import yaml
+   from enerzyme import assess
+
+   source = Path("example/compiler/angle_sum.yaml")
+   positions = [[[0., 0., 0.], [d, 0., 0.], [.8, 1.1, 0.]]
+                for d in (4.99, 5.01)]
+   digests = set()
+   with TemporaryDirectory() as folder:
+       path = Path(folder) / "crossing.npz"
+       np.savez(path, z=[6, 1, 8], R=positions)
+       for drop in (None, "message", "bond"):
+           spec = yaml.safe_load(source.read_text())
+           ops = spec["blocks"]["angular_update"]["ops"]
+           if drop:
+               window = next(op for op in ops if op[0] == drop)
+               ops.remove(window)
+               reader = next(op for op in ops if op[2] == drop)
+               reader[2] = window[2]
+           report = assess(spec, init_seed=31, dtype=torch.float64,
+                           dataset=path, all_frames=True, trajectory=path,
+                           limits={"contact_work": 1.e-7, "symmetry_Fa": 1.e-10})
+           digests.add(report["model"]["tensors_sha256"])
+           print(drop, report["metrics"]["contact_work"], report["exceeded"])
+   assert len(digests) == 1
+
+With these FP64 CPU weights, force symmetry errors were below
+:math:`10^{-14}` in all three runs. The
+:doc:`work residual <recipe_measurements>` was below
+:math:`10^{-14}` with both windows, 0.0313 with the source window
+removed and 0.0172 with the target window removed. The first failure
+traces to ``angles:wedge leg=source`` and the second to
+``edges:local leg=row``. That distinction tells you where to restore
+the window. These values use the untrained model's units.
+
 Preserving symmetry under neighbor limits
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

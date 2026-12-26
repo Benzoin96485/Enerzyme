@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .._execution import deterministic_argument
 from .api import METHODS, METHOD_OPTIONS, certify
-from .inputs import load_model
+from .inputs import _load_model as load_model
 from .frames import certify_frames, frames
 
 

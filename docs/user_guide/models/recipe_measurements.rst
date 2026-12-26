@@ -134,6 +134,13 @@ to compare the potential execution time.
   transformed inputs. Each force maximum includes the atom count and
   original force norm (``reference_norm``, largest ensemble member).
   Neither rescales your limit. Check ``sample.nonzero_force_controls``.
+  For three or more atoms the shuffle must differ from the original
+  and reverse orders. When a seeded draw repeats either order, a
+  cyclic shift supplies a distinct probe. ``sample.cyclic_shuffles``
+  counts substitutions and ``shuffle_shift`` on the worst shuffle
+  records the shift when applicable. Repeat older assessments if the
+  probe sets differ. These checks sample permutations. They do not
+  establish invariance for all permutations.
   If every tested pose gives zero force, ``zero_force_controls`` asks for
   review. Try an off-equilibrium input and check the output head.
 * **Devices.** Add ``--device cuda --reference-device cpu`` to evaluate

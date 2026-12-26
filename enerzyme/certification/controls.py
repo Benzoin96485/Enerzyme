@@ -124,6 +124,7 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
     eye = torch.eye(3, dtype=torch.double)
     fmt = _format(model)
     results = {}
+    controls = dict(errors=results, reference="identity_pose", scope="fixed_controls_without_probability_limits")
 
     def evaluate(label, graph, q):
         args = _prepare(graph, *fmt, q)
@@ -163,19 +164,24 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
         observe("translation", dict(data, Ra=data["Ra"] + shift))
     if "permutation" in actions:
         n = len(data["Ra"])
-        for name, order in (("reverse_atoms", torch.arange(n-1, -1, -1)),
-                            ("shuffle_atoms", torch.randperm(n, generator=torch.Generator().manual_seed(seed)))):
+        controls["shuffle_seed"] = seed
+        original = torch.arange(n)
+        reverse = original.flip(0)
+        shuffle = torch.randperm(n, generator=torch.Generator().manual_seed(seed))
+        # A random draw can repeat a control we already ran. Move every
+        # atom by one position when a third distinct order is possible.
+        if n >= 3 and (shuffle.equal(original) or shuffle.equal(reverse)):
+            controls["shuffle_shift"] = 1 if shuffle[0] == 0 else -1
+            shuffle = original.roll(controls["shuffle_shift"])
+        for name, order in (("reverse_atoms", reverse), ("shuffle_atoms", shuffle)):
             graph, inverse = _reindex(data, order)
             observe(name, graph, inverse=inverse)
         edges = {k: data[k].flip(0) for k in ("idx_i", "idx_j", "offsets")}
         observe("reverse_edges", dict(data, **edges))
-    controls = dict(errors=results, reference="identity_pose", scope="fixed_controls_without_probability_limits")
     if rotate:
         controls["poses"] = [eye.tolist(), rotation.tolist()]
     if "translation" in actions:
         controls["translation"] = shift.tolist()
-    if "permutation" in actions:
-        controls["shuffle_seed"] = seed
     if witness is not None:
         # Let the caller check both original-pose calls against one FP64
         # prediction. A new call could miss a transient discrepancy.

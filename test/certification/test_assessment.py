@@ -154,6 +154,28 @@ def test_new_design_keeps_source_obligations_separate_from_contacts(tmp_path):
         compare_assessments(risk, guarded)
 
 
+def test_angle_messages_need_both_windows_even_with_exact_symmetry(tmp_path):
+    from enerzyme.diagnostics.assessment import _summary
+
+    spec = yaml.safe_load(EXAMPLE.with_name("angle_sum.yaml").read_text())
+    path = tmp_path / "crossing.npz"
+    np.savez(path, z=[6, 1, 8], R=[[[0., 0., 0.], [d, 0., 0.], [.8, 1.1, 0.]] for d in (4.99, 5.01)])
+    opts = dict(dataset=path, all_frames=True, trajectory=path, init_seed=31, dtype=torch.double,
+                limits={"contact_work": 1.e-7, "symmetry_Fa": 1.e-10})
+    guarded = assess(spec, **opts)
+    assert guarded["status"] == "pass" and guarded["metrics"]["contact_work"] < 1.e-10
+    for gate, location in (("message", "angles:wedge leg=source"), ("bond", "edges:local leg=row")):
+        changed = deepcopy(spec)
+        ops = changed["blocks"]["angular_update"]["ops"]
+        product = next(op for op in ops if op[0] == gate)
+        ops.remove(product)
+        next(op for op in ops if op[2] == gate)[2] = product[2]
+        report = assess(changed, **opts)
+        assert report["model"]["tensors_sha256"] == guarded["model"]["tensors_sha256"]
+        assert report["exceeded"] == ["contact_work"] and report["metrics"]["contact_work"] > 1.e-3
+        assert location + " cutoff=5" in _summary(report)
+
+
 def test_attention_denominator_changes_a_surviving_message_with_the_same_numerator(tmp_path):
     from enerzyme.diagnostics.assessment import _summary
 
@@ -614,6 +636,22 @@ def test_python_fits_differ_even_with_identical_parameter_counts_and_names():
     assert not summarize(pairs, metric)["summary"]
 
 
+def test_private_cli_load_hashes_the_actual_model_once(monkeypatch, capsys):
+    from enerzyme.certification import api, inputs
+
+    hashes, digest = [], inputs.model_digest
+
+    def count(model):
+        hashes.append(digest(model))
+        return hashes[-1]
+
+    monkeypatch.setattr(inputs, "model_digest", count)
+    monkeypatch.setattr(api, "model_digest", count)
+    monkeypatch.setattr(sys, "argv", ["enerzyme", "certify", str(EXAMPLE), "--json"])
+    assert main() == 0
+    assert hashes == [json.loads(capsys.readouterr().out)["metadata"]["tensors_sha256"]]
+
+
 def test_reference_device_compares_original_pose_and_checks_once_per_stream(monkeypatch):
     import enerzyme.certification.inputs as inputs
 
@@ -940,6 +978,43 @@ def test_cell_dependent_readouts_cannot_be_checked_on_image_offsets_alone():
     net = load_model(EXAMPLE.parents[2] / "enerzyme/config/recipe_penne.yaml", init_seed=105)
     with pytest.raises(ValueError, match="PBC flags"):
         assess(net, dataset=dict(WATER, cell=np.eye(3) * 50), graph_radius=12.)
+
+
+def test_shuffle_adds_a_distinct_permutation_and_identifies_changed_probes():
+    from enerzyme.diagnostics import compare_assessments
+
+    # A term coupling only the first and last atom survives reversal.
+    # Any other nontrivial permutation on three atoms changes the pair.
+    def endpoints(module, args, out):
+        r = args[0]["Ra"]
+        e = (r[0] - r[-1]).square().sum()
+        return dict(out, E=out["E"] + e, Fa=out["Fa"] - torch.autograd.grad(e, r)[0])
+
+    model = load_model(EXAMPLE.with_name("angle_sum.yaml"), init_seed=31, dtype=torch.double)
+    model.register_forward_hook(endpoints)
+    graph = dict(Za=[1, 6, 8], Ra=[[0., 0., 0.], [1., 0., 0.], [0., 2., 0.]])
+    # Find all three cases without fixing PyTorch's sequence across versions.
+    cases = {}
+    for i in range(64):
+        order = torch.randperm(3, generator=torch.Generator().manual_seed(419 + i)).tolist()
+        cases.setdefault({(0, 1, 2): 1, (2, 1, 0): -1}.get(tuple(order), 0), i)
+    assert cases.keys() == {0, 1, -1}
+    for shift, i in cases.items():
+        controls = certify(model, graph, method="sampled", pairs=1, permutation=True, seed=419+i).evidence["controls"]
+        assert controls.get("shuffle_shift", 0) == shift
+        report = assess(model, dataset=[graph] * (i+1), indices=[i],
+                        limits={"reverse_atoms_Fa": 1.e-8, "shuffle_atoms_Fa": 1.e-8})
+        assert report["exceeded"] == ["shuffle_atoms_Fa"]
+        assert report["metrics"]["shuffle_atoms_Fa"] == pytest.approx(controls["errors"]["shuffle_atoms"]["Fa"])
+        sample = report["sample"]
+        assert sample["control_maxima"]["shuffle_atoms"]["Fa"].get("shuffle_shift", 0) == shift
+        legacy = deepcopy(report)
+        legacy["sample"].pop("cyclic_shuffles", None)
+        if shift:
+            with pytest.raises(ValueError, match="cyclic_shuffles"):
+                compare_assessments(legacy, report)
+        else:
+            assert not any(compare_assessments(legacy, report)["candidate_minus_baseline"].values())
 
 
 def test_label_stream_keeps_unprobed_errors_and_separates_each_control(tmp_path):
@@ -1391,6 +1466,35 @@ def test_original_pose_budget_uses_both_recorded_calls_and_rounded_inputs(monkey
     assert site["difference"] == pytest.approx(2., abs=1e-5)
     assert report["metrics"]["fp64_repeat_Fa"] == 0.
     assert compare_assessments(report, report)["candidate_minus_baseline"]["fp64_Fa"] == 0.
+
+
+@pytest.mark.parametrize("charge", [0., .1])
+def test_fp64_replay_reuses_only_identical_inputs_and_keeps_both_controls(monkeypatch, charge):
+    from enerzyme.certification import controls
+    from enerzyme.diagnostics import assessment
+
+    candidate, high = controls._pose, assessment._pose
+    seen = []
+
+    def translation(net, graph, *args, **kwargs):
+        e, f = candidate(net, graph, *args, **kwargs)
+        # Force the same witness with exactly representable coordinates.
+        return e, f + (1. if graph["Ra"][0, 0] == .25 else 0.)
+
+    def observe(net, graph, *args, **kwargs):
+        seen.append((float(graph["Ra"][0, 0].detach()), graph["Q"].item()))
+        return high(net, graph, *args, **kwargs)
+
+    monkeypatch.setattr(controls, "_pose", translation)
+    monkeypatch.setattr(assessment, "_pose", observe)
+    graph = dict(Za=[8, 1, 1], Ra=[[0., 0., 0.], [1., 0., 0.], [0., .5, 0.]], Q=charge)
+    report = assess(EXAMPLE, dataset=graph, dtype=torch.float32, compare_fp64=True)
+    assert report["sample"]["fp64_control"]["action"] == "translation"
+    rounded = float(torch.tensor(charge, dtype=torch.float32))
+    assert seen[:2] == [(0., rounded)] * 2
+    # Even a difference in an auxiliary field needs distinct executions.
+    extra = [(0., charge), (.25, charge)] if charge != rounded else []
+    assert sorted(seen[2:]) == sorted([(.25, rounded), *extra])
 
 
 def test_drifting_promoted_force_leaves_only_its_own_field_open(monkeypatch):

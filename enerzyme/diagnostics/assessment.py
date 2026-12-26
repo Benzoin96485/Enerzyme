@@ -139,7 +139,7 @@ def _gradient_probe(model, graph, frame, scale):
 
 
 def _check_predictions(rows, high, rounded, calls, fields, index, scale):
-    """Compare two actual identity calls to a repeated, fixed FP64 control."""
+    """Check both identity calls and return the first FP64 control force for replay."""
     import torch
 
     from ..models.mp.recipe.precision_report import _format, _prepare
@@ -160,6 +160,7 @@ def _check_predictions(rows, high, rounded, calls, fields, index, scale):
                 component = int(delta.abs().argmax())
                 rows[key] = dict(value=value, frame=index, repetition=run,
                                  shape=list(x.shape), index=component, difference=float(delta[component]) * scale)
+    return reference[1]
 
 
 def _explain_force(model, high, witness, scale):
@@ -170,23 +171,24 @@ def _explain_force(model, high, witness, scale):
 
     fmt, wide = _format(model), _format(high)
 
-    def evaluate(graph, q, rounded):
-        if rounded:
-            args = _prepare(_prepare(graph, *fmt, q), *wide, None)
-        else:
-            args = _prepare(graph, *wide, q)
-        return _pose(high, args, q, require_double=True)[1]
-
-    def difference(rounded):
-        a = evaluate(witness["base"], torch.eye(3, dtype=torch.double), rounded)
-        b = evaluate(witness["transformed"], witness["q"], rounded)
-        if witness["inverse"] is not None:
-            b = b[:, witness["inverse"]]
-        return b - a
+    def evaluate(graph, q, rounded_force=None):
+        original = _prepare(graph, *wide, q)
+        rounded = _prepare(_prepare(graph, *fmt, q), *wide, None)
+        # The same graph supplies all discrete inputs. Compare every
+        # floating operand, including cell, offsets and signed zeros.
+        same = all(x.stride() == rounded[k].stride() and x.view(torch.int64).equal(rounded[k].view(torch.int64))
+                   for k, x in original.items() if torch.is_tensor(x) and x.is_floating_point())
+        if rounded_force is None:
+            rounded_force = _pose(high, rounded, q, require_double=True)[1]
+        raw_force = rounded_force if same else _pose(high, original, q, require_double=True)[1]
+        return raw_force, rounded_force
 
     with _fixed_execution(wide, models=(high,)):
-        unrounded = difference(False)
-        rounded = difference(True)
+        base, rounded_base = evaluate(witness["base"], torch.eye(3, dtype=torch.double), witness["rounded_force"])
+        other, rounded_other = evaluate(witness["transformed"], witness["q"])
+    if (inverse := witness["inverse"]) is not None:
+        other, rounded_other = other[:, inverse], rounded_other[:, inverse]
+    unrounded, rounded = other - base, rounded_other - rounded_base
     observed = witness["residual"]
     if observed.shape != unrounded.shape or observed.shape != rounded.shape:
         raise ValueError("The FP64 control changed the force layout.")
@@ -286,6 +288,8 @@ def _record_controls(maxima, controls, index, scale, force):
                 worst[field] = dict(frame=index, value=value * scale)
                 if action == "rotation":
                     worst[field]["poses"] = controls["poses"]
+                if action == "shuffle_atoms" and "shuffle_shift" in controls:
+                    worst[field]["shuffle_shift"] = controls["shuffle_shift"]
                 if field == "Fa":
                     worst[field].update(atoms=size, reference_norm=reference)
 
@@ -342,7 +346,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     probe = None
     previous = None
     batch_check = dict(pairs=0)
-    checked, checked_pairs, nonzero = 0, 0, 0
+    checked, checked_pairs, nonzero, cyclic_shuffles = 0, 0, 0, 0
     eye = torch.eye(3, dtype=torch.double)
     def compare_pose(net, fmt, label, worst):
         args = _prepare(graph, *fmt, eye)
@@ -388,13 +392,15 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 monitor=monitor.start(index, graph) if monitor else None, witness=witness,
             )
             if witness is not None:
-                if witness["base"] is graph:
-                    witness["frame"] = index
                 rounded = _prepare(graph, device, dtype, eye)
-                _check_predictions(precision, high, rounded, (predictions, witness.pop("identity_repeat")),
-                                   observables, index, scale)
+                reference_force = _check_predictions(precision, high, rounded,
+                                                     (predictions, witness.pop("identity_repeat")),
+                                                     observables, index, scale)
+                if witness["base"] is graph:
+                    witness.update(frame=index, rounded_force=reference_force)
             force = predictions[1]
             _record_controls(maxima, controls, index, scale, force)
+            cyclic_shuffles += "shuffle_shift" in controls
             nonzero += int(force.any())
             checked += 1
             checked_pairs += len(graph["idx_i"])
@@ -506,6 +512,10 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                   nonzero_force_controls=nonzero,
                   symmetry_witnesses=witnesses, control_maxima=maxima, checked_frames=checked,
                   target=numerical_target(device), **_dtypes(model, (device, dtype)))
+    # With the same ordered inputs and seeds, older reports differ only
+    # when at least one draw repeated the identity or reverse order.
+    if cyclic_shuffles:
+        result["cyclic_shuffles"] = cyclic_shuffles
     if policy_graphs is not None:
         result["policy_graph_matches"] = matches
     if mode in ("eval", "train"):
@@ -949,7 +959,8 @@ def compare_assessments(baseline, candidate):
         if objective(a) != objective(b):
             raise ValueError("Incompatible assessment samples (training_loss).")
         for key in ("graphs_sha256", "labels_sha256", "target", "reference_target", "dtype", "input_dtype", "frozen",
-                    "graph_after_geometry", "control_indices", "checked_frames", "mode", "train_batch_size"):
+                    "graph_after_geometry", "control_indices", "checked_frames", "cyclic_shuffles", "mode",
+                    "train_batch_size"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
         if _same_device(a) != _same_device(b):
@@ -1102,7 +1113,9 @@ def _summary(report):
     lines.append(f"Local topology  {boundary['status']}")
     for issue in boundary["issues"][:3]:
         row = issue["witness"]
-        cause = " ".join(filter(None, (row.get("role"), row["reason"])))
+        leg = f"leg={row['leg']}" if row.get("leg") else ""
+        cutoff = f"cutoff={row['cutoff']}" if row.get("cutoff") is not None else ""
+        cause = " ".join(filter(None, (row.get("graph"), leg, cutoff, row.get("role"), row["reason"])))
         lines.append(f"  {cause}  {' -> '.join(row.get('path', []))}  {issue['advice'] or ''}".rstrip())
     if "swaps" in report:
         obs = report["swaps"]
