@@ -263,6 +263,26 @@ def _complete_pairs(graph):
             and torch.unique(i * n + j).numel() == len(i))
 
 
+def _input_radius(model, graph_radius, max_neighbors, dataset):
+    """Check list coverage and expose any externally truncated interaction."""
+    external = None
+    if graph_radius is not None:
+        if type(graph_radius) not in (int, float) or not 0 < graph_radius < math.inf or max_neighbors is not None:
+            raise ValueError("Use a finite positive graph_radius for an uncapped list.")
+        if getattr(getattr(model, "requires", None), "edge_set", None) == "lr":
+            external = graph_radius
+        else:
+            from ..models.mp.fusion import direct_range
+            from ..models.mp.recipe.continuity import input_pair_consumers
+
+            prefix = direct_range(model)
+            if input_pair_consumers(model):
+                external = graph_radius
+            if not prefix or graph_radius < prefix[1].cutoff_sr or dataset is None and external is None:
+                raise ValueError("For a short-range model, use a dataset and graph_radius covering its first cutoff.")
+    return external
+
+
 def _needs_short_pairs(model, boundary):
     """Only heads normalized for both directions of the short-range list."""
     from ..models.layers.reduce import EdgeEnergyReduceLayer
@@ -431,9 +451,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         if not isinstance(sample, dict):
             raise ValueError("Provide graph mappings with Ra and Za and optional E and Fa labels.")
         graph, labels = graph_and_labels(sample, observables, index,
-                                         _periodic_graph if "stress" in observables else molecular_graph)
-        if needs_cell and "cell" not in graph and graph["offsets"].any():
-            raise ValueError("This model reads the cell or PBC flags. Image offsets alone cannot describe the input.")
+                                         _periodic_graph if "stress" in observables else molecular_graph,
+                                         needs_cell=needs_cell)
         if check_pairs and "idx_i" in sample and incomplete is None and not _complete_pairs(graph):
             incomplete = index
         if check_explicit and "idx_i" in sample and short_issue is None:
@@ -853,21 +872,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         if isinstance(precision_policy, (str, Path)):
             precision_policy = json.loads(Path(precision_policy).read_text(encoding="utf8"))
         model = apply_rotation_precision(model, precision_policy)
-    external = None
-    if graph_radius is not None:
-        if type(graph_radius) not in (int, float) or not 0 < graph_radius < math.inf or max_neighbors is not None:
-            raise ValueError("Use a finite positive graph_radius for an uncapped list.")
-        if getattr(getattr(model, "requires", None), "edge_set", None) == "lr":
-            external = graph_radius
-        else:
-            from ..models.mp.fusion import direct_range
-            from ..models.mp.recipe.continuity import input_pair_consumers
-
-            prefix = direct_range(model)
-            if input_pair_consumers(model):
-                external = graph_radius
-            if not prefix or graph_radius < prefix[1].cutoff_sr or dataset is None and external is None:
-                raise ValueError("For a short-range model, use a dataset and graph_radius covering its first cutoff.")
+    external = _input_radius(model, graph_radius, max_neighbors, dataset)
     compiled = (hasattr(model, "block_recipe") or getattr(model, "recipe_spec", None) is not None
                 or getattr(model, "layer_plan", None) is not None)
     proof = certify(model, symmetry=symmetry, observables=observables, permutation=True,

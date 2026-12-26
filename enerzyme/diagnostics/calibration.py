@@ -1,4 +1,4 @@
-"""Calibrate complete force steps on a synthetic control or a selected molecular graph."""
+"""Calibrate complete force steps on a synthetic control or a selected molecular or periodic graph."""
 
 import argparse
 from collections import Counter
@@ -74,17 +74,26 @@ def _split_matches(args, keys):
     return matches
 
 
-def _dataset_batches(args, indices, dtype, targets, graph_hashes, *, source_ids=None):
+def _dataset_batches(args, model, indices, dtype, targets, graph_hashes, *, source_ids=None):
     # Each CLI index is a batch start. Read in dataset order, collate
     # local indices on CPU, then transfer the complete graph once.
     size = args.train_batch_size
     selected = _batch_rows(indices, size)
     pending = []
-    for index, data in frames(args.dataset, selected, False, with_labels=True, source_ids=source_ids):
-        graph, labels = graph_and_labels(data, ("E", "Fa"), index)
+    from ..models.mp.recipe.contacts import requires_cell
+    from .assessment import _periodic_graph
+    from ..certification.inputs import molecular_graph
+
+    graph_builder = _periodic_graph if args.stress else molecular_graph
+    needs_cell = requires_cell(model)
+    stream = frames(args.dataset, selected, False, with_labels=True, source_ids=source_ids,
+                    graph_radius=args.graph_radius, stress=args.stress,
+                    allow_images=args.stress or not needs_cell)
+    for index, data in stream:
+        graph, labels = graph_and_labels(data, ("E", "Fa", "stress"), index, graph_builder, needs_cell=needs_cell)
         if graph_hashes is not None and index not in graph_hashes:
             ordered = tensor_digest((k, v) for k, v in graph.items() if torch.is_tensor(v))
-            graph_hashes[index] = ordered, edge_multiset_digest(graph)
+            graph_hashes[index] = ordered, edge_multiset_digest(graph), edge_multiset_digest(graph, input_dtype=dtype)
         terms = None
         if targets:
             terms = model_targets(labels, targets["mean_square"], targets["scale"], targets["shift"], index)
@@ -104,7 +113,7 @@ def _dataset_batches(args, indices, dtype, targets, graph_hashes, *, source_ids=
 def _validation_inputs(args, model, dtype, targets, graph_hashes):
     """Stream ordinary replays. Only a precision search needs them before timing."""
     if args.dataset and args.holdout:
-        for frame, data in _dataset_batches(args, args.holdout, dtype, targets, graph_hashes):
+        for frame, data in _dataset_batches(args, model, args.holdout, dtype, targets, graph_hashes):
             yield "holdout", frame, data
     else:
         for frame in dict.fromkeys(args.holdout or ()):
@@ -114,14 +123,14 @@ def _validation_inputs(args, model, dtype, targets, graph_hashes):
         yield "holdout_seeds", seed, role_probe_inputs(model, _transfer(sample, args.device, dtype))
 
 
-def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None, reference="native"):
+def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None, reference="native", stress=False):
     """Use the installed policy on a new geometry, without adding evidence to it."""
 
     device = batch["Ra"].device
     if tolerance is None:
         tolerance = 1e-8 if batch["Ra"].dtype == torch.float64 else 1e-4
     setup_losses = []
-    step = _step_timer(batch, False, total_peak=True, loss_weights=loss_weights, setup_losses=setup_losses)
+    step = _step_timer(batch, stress, total_peak=True, loss_weights=loss_weights, setup_losses=setup_losses)
     failures, errors = {}, {}
     wide = {}
     gold = None
@@ -190,7 +199,7 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
         **({"float64_controls": wide} if wide else {}),
         failures=failures,
         errors=errors,
-        abs_error_vs_plain={k: errors.get(k) for k in ("E", "Fa")},
+        abs_error_vs_plain={k: errors.get(k) for k in (("E", "Fa", "stress") if stress else ("E", "Fa"))},
         choices=[
             dict(
                 rule=e["workload"]["rule"],
@@ -236,7 +245,7 @@ def _test_profile(model, report, args, dtype, targets, options, budget, graph_ha
     """Reload after vetoes. Never select a runner-up or refit on the test set."""
     policy = FusionPolicy(report, expected_calls=args.expected_calls, workspace_bytes=budget)
     trials = {k: _replay(model, batch, policy, **options)
-              for k, batch in _dataset_batches(args, args.test_frames, dtype, targets, graph_hashes)}
+              for k, batch in _dataset_batches(args, model, args.test_frames, dtype, targets, graph_hashes)}
     failed = [k for k, trial in trials.items() if not trial["verified"]]
     selected = [{item["rule"] for item in t["choices"] if item["selected"]} for t in trials.values()]
     active_by_rule = Counter(rule for batch in selected for rule in sorted(batch))
@@ -285,7 +294,7 @@ def main(argv=None):
     parser.add_argument("--ff", help="force field ID in --config (default FF01)")
     parser.add_argument("--checkpoint", type=Path, help="load a tensor checkpoint for one model")
     parser.add_argument("--weights", choices=("inference", "stored"), default="inference")
-    label_arguments(parser)
+    label_arguments(parser, stress=True)
     parser.add_argument("--core-params", type=json.loads, help="JSON overrides for a single named preset Core.")
     parser.add_argument("--block-backend", choices=("native", "recipe"), help="block implementation for --only")
     parser.add_argument("--mode", choices=("train", "eval", "frozen"), default="frozen")
@@ -300,6 +309,8 @@ def main(argv=None):
     source.add_argument("--atoms", type=int, default=64)
     source.add_argument("--hcg-frame", type=int, choices=range(7))
     source.add_argument("--dataset", type=Path, help="MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines")
+    parser.add_argument("--graph-radius", type=float, help="build a radius graph before the model input cast")
+    parser.add_argument("--stress", action="store_true", help="include strain derivatives for a single periodic cell")
     parser.add_argument("--frame", type=int, help="zero-based dataset index (default 0)")
     parser.add_argument("--train-batch-size", type=int, default=1, metavar="N",
                         help="treat each dataset index as the start of N consecutive training samples")
@@ -349,7 +360,12 @@ def _run(parser, args):
         parser.error("--loss requires --dataset and --mode train.")
     if not args.loss and (args.energy_scale != 1. or args.energy_shift != 0.):
         parser.error("Calibration uses --energy-scale and --energy-shift only with --loss.")
-    weights = _loss_weights(_limits(args.loss, ("E", "Fa")), True, False) if args.loss else None
+    if (args.stress or args.graph_radius is not None) and not args.dataset:
+        parser.error("--stress and --graph-radius require --dataset.")
+    if args.stress and args.train_batch_size != 1:
+        parser.error("Use one cell per batch for --stress.")
+    fields = ("E", "Fa", "stress") if args.stress else ("E", "Fa")
+    weights = _loss_weights(_limits(args.loss, fields), True, args.stress) if args.loss else None
     if args.checkpoint and (args.activate_zero_matrices is not None or (args.only and len(args.only) != 1)):
         parser.error("Use --checkpoint with one model and unmodified weights.")
     if args.weights == "stored" and not args.checkpoint:
@@ -435,6 +451,10 @@ def _run(parser, args):
         expected_calls=args.expected_calls,
         workspace_bytes=budget,
     )
+    if args.graph_radius is not None:
+        report["graph_radius"] = args.graph_radius
+    if args.stress:
+        report["stress"] = True
     if args.train_batch_size > 1:
         report.update(train_batch_size=args.train_batch_size,
                       frame_batches={i: list(range(i, i + args.train_batch_size)) for i in starts})
@@ -484,8 +504,11 @@ def _run(parser, args):
             scale, shift = units(args.energy_scale, args.energy_shift, normalization)
             targets = report["training_loss"] = dict(mean_square=weights, scale=scale, shift=shift)
         if args.dataset:
+            from .assessment import _input_radius
+
+            _input_radius(model, args.graph_radius, None, args.dataset)
             selected = [index] if args.edge_frame is None else [index, args.edge_frame]
-            batches = dict(_dataset_batches(args, selected, dtype, targets, graph_hashes, source_ids=source_ids))
+            batches = dict(_dataset_batches(args, model, selected, dtype, targets, graph_hashes, source_ids=source_ids))
             if source_ids is not None:
                 ids = source_ids.get("index")
                 if ids is not None:
@@ -516,13 +539,13 @@ def _run(parser, args):
             extra = [role_probe_inputs(model, _transfer(make_batch(random_molecules(seed, [args.atoms]), dtype),
                                                         args.device, dtype)) for seed in seeds]
             if args.calibration_frames:
-                extra.extend(b for _, b in _dataset_batches(args, args.calibration_frames, dtype, targets, graph_hashes))
+                extra.extend(b for _, b in _dataset_batches(args, model, args.calibration_frames, dtype, targets, graph_hashes))
             if edge_batch is not None:
                 extra.append(edge_batch)
             start = _search_clock(batch["Ra"].device)
             model, precision = compile_precision(
                 model, batch, calibration_batches=extra, holdouts=[data for _, _, data in validation],
-                loss_weights=weights,
+                loss_weights=weights, stress=args.stress,
                 tolerance=1e-4 if args.tolerance is None else args.tolerance, max_variants=args.max_variants,
             )
             precision["search_seconds"] = _search_clock(batch["Ra"].device) - start
@@ -551,6 +574,7 @@ def _run(parser, args):
             algebra=args.algebra,
             search_strategy=args.search_strategy,
             edge_batch=edge_batch,
+            stress=args.stress,
             loss_weights=weights,
             max_search_calls=None if args.search_fraction is None else args.search_fraction * args.expected_calls,
         )
@@ -593,7 +617,7 @@ def _run(parser, args):
                 use,
                 reason,
                 "minimum calls",
-                cost.break_even_calls,
+                cost.break_even_calls if cost is not None else None,
                 flush=True,
             )
         for row in result["skipped"]:
@@ -608,7 +632,7 @@ def _run(parser, args):
         report["skipped"].extend(result["skipped"])
         report["tolerance"] = result["tolerance"]
         replay_options = dict(repeats=args.repeats, tolerance=result["tolerance"], loss_weights=weights,
-                              reference=args.reference)
+                              reference=args.reference, stress=args.stress)
         if args.replay:
             replay = _replay(model, batch, policy, **replay_options)
             report.setdefault("replay", {})[name] = replay
@@ -636,15 +660,17 @@ def _run(parser, args):
     if graph_hashes is not None:
         exact = _split_matches(args, {i: pair[0] for i, pair in graph_hashes.items()})
         matches = _split_matches(args, {i: pair[1] for i, pair in graph_hashes.items()})
-        scope = ("Both checks exclude labels. Edge multiset matches include exact matches. "
+        rounded = _split_matches(args, {i: pair[2] for i, pair in graph_hashes.items()})
+        scope = ("All checks exclude labels. Edge multiset matches ignore edge order. "
+                 "Input matches also account for the input dtype and signed zeros. "
                  "A mismatch cannot establish independence.")
         report["frame_checks"].update(graphs=len(graph_hashes), exact_graph_matches=exact,
-                                      edge_multiset_matches=matches, scope=scope)
-        if matches:
-            print("Repeated input graphs across splits", matches, scope)
+                                      edge_multiset_matches=matches, input_matches=rounded, scope=scope)
+        if matches or rounded:
+            print("Repeated input graphs across splits", matches, rounded, scope)
         if args.test_frames and "trials" in report["independent_test"]:
             test = report["independent_test"]
-            payback = _search_payback(test, report["fusion_search_seconds"], "test" in matches)
+            payback = _search_payback(test, report["fusion_search_seconds"], "test" in matches or "test" in rounded)
             test["search_payback"] = payback
             if "reason" in payback:
                 print("No fusion search payback estimate,", payback["reason"])

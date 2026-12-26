@@ -108,3 +108,61 @@ def test_calibration_reports_reordered_holdout_without_changing_exact_witness(tm
     assert checks["edge_multiset_matches"] == {
         "holdout": dict(frame=1, other_split="calibration", other_frame=0),
     }
+
+
+def test_rounded_input_match_precludes_payback_even_if_coordinates_differ(tmp_path):
+    from enerzyme.diagnostics.calibration import main
+
+    dataset, output = tmp_path / "rounding.json", tmp_path / "profile.json"
+    nearby = deepcopy(WATER)
+    nearby["Ra"][0][0] += 1.e-10
+    dataset.write_text(json.dumps([WATER, nearby]))
+    assert main(["--only", "schnet", "--dataset", str(dataset), "--out", str(output), "--dtype", "float32",
+                 "--repeats", "3", "--test-frames", "1"]) == 0
+    report = json.loads(output.read_text())
+    checks = report["frame_checks"]
+    assert checks["exact_graph_matches"] == checks["edge_multiset_matches"] == {}
+    assert checks["input_matches"] == {"test": dict(frame=1, other_frame=0, other_split="calibration")}
+    assert "repeated" in report["independent_test"]["search_payback"]["reason"]
+
+
+def test_cell_dependent_model_cannot_replay_offsets_alone(tmp_path, capsys):
+    from enerzyme.diagnostics.calibration import main
+
+    dataset, output = tmp_path / "images.json", tmp_path / "profile.json"
+    fields = dict(Za=[6, 1], idx_i=[0, 1], idx_j=[1, 0], Ra=[[.2, .4, .3], [5.4, .2, .35]])
+    dataset.write_text(json.dumps([fields, dict(fields, offsets=[[-6., 0., 0.], [6., 0., 0.]])]))
+    with pytest.raises(SystemExit):
+        main(["--only", "penne", "--dataset", str(dataset), "--out", str(output), "--dtype", "float64",
+              "--test-frames", "1", "--repeats", "3"])
+    assert "Image offsets alone" in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_periodic_calibration_uses_same_stress_objective_on_all_splits(tmp_path):
+    import numpy as np
+    from pathlib import Path
+
+    from enerzyme.diagnostics.calibration import main
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    recipe = Path(__file__).resolve().parents[2] / "example/compiler/indexed_channels.yaml"
+    dataset, output = tmp_path / "cell.npz", tmp_path / "profile.json"
+    cells = np.repeat(np.diag([6., 7., 8.])[None], 4, axis=0)
+    cells[:, 1, 0] = np.linspace(.3, .5, 4)
+    # Atom one enters through an image. Avoid a zero stress-only update.
+    xyz = np.array([[[.21, .3, .4], [5.09+.02*i, .31, .41], [1.4, .88, .51]] for i in range(4)])
+    np.savez(dataset, R=xyz, z=[6, 8, 1], cell=cells, stress=np.ones_like(cells)*.03)
+    args = ["--recipe", str(recipe), "--dataset", str(dataset), "--out", str(output), "--mode", "train",
+            "--loss", "stress=.3", "--dtype", "float64", "--algebra", "--edge-frame", "1", "--repeats", "3",
+            "--holdout", "2", "--test-frames", "3", "--stress"]
+    assert main(args + ["--graph-radius", "5"]) == 0
+    result = json.loads(output.read_text())
+    FusionPolicy(result)
+    assert result["graph_radius"] == 5. and result["stress"] and result["edge_controls"]["stress"]
+    assert result["training_loss"]["mean_square"] == {"stress": .3}
+    for row in (result["holdout"]["recipe"]["2"], result["independent_test"]["trials"]["3"]):
+        assert row["verified"] and row["errors"]["gradients"] > 0 and "stress" in row["abs_error_vs_plain"]
+    for bad in ([], ["--graph-radius", "4.99"], ["--graph-radius", "5", "--train-batch-size", "2"]):
+        with pytest.raises(SystemExit):
+            main(args + bad)

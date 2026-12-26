@@ -26,10 +26,12 @@ def units(energy_scale, energy_shift, normalization):
     return energy_scale, energy_shift
 
 
-def graph_and_labels(sample, observables, index, build=molecular_graph):
+def graph_and_labels(sample, observables, index, build=molecular_graph, *, needs_cell=False):
     raw = dict(sample)
     labels = {k: _real(raw.pop(k), k) for k in observables if k in raw}
     graph = build(raw)
+    if needs_cell and "cell" not in graph and graph["offsets"].any():
+        raise ValueError("This model reads the cell or PBC flags. Image offsets alone cannot describe the input.")
     for key, y in labels.items():
         if ((key == "E" and y.numel() != 1) or (key == "Fa" and y.shape != (len(graph["Za"]), 3))
                 or (key == "stress" and y.shape != (3, 3))):
