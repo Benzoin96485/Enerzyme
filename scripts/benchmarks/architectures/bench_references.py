@@ -315,6 +315,8 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                 if hasattr(fn, "events"):
                     if route in PRODUCTS:
                         _require_dispatch(route, fn.events)
+                    elif tile_schedule == "bmm":
+                        _require_dispatch(tile_schedule, fn.events)
                     row["forward_dispatch"] = fn.events
             elif check_repeats:
                 # Copy only this sample, after timing and peak measurement.
@@ -440,6 +442,11 @@ def main():
         parser.error("Use the direct and cueq routes in the Allegro comparison.")
     elif set(args.models).intersection(COUPLINGS) and set(args.routes).intersection({"api", "native"}):
         parser.error("Use upstream, recipe, a product schedule, tiles or oeq for NequIP and MACE.")
+    elif "bmm" in args.routes or args.tile_schedule == "bmm":
+        incompatible = set(args.routes).intersection({*PRODUCTS, "oeq"}) - {"bmm"}
+        if (args.device != "cpu" or set(args.models) - set(COUPLINGS)
+                or incompatible or args.tile_schedule not in (None, "bmm")):
+            parser.error("Use bmm with CPU NequIP or MACE and no CUDA schedules.")
     elif args.tile_schedule or set(args.routes).intersection({*PRODUCTS, "oeq"}):
         if set(args.models) - set(COUPLINGS) or args.device != "cuda" or args.dtype != "float32":
             parser.error("Use CUDA FP32 and the NequIP or MACE models for product schedules and oeq.")

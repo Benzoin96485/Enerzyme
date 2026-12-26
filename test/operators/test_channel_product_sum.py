@@ -435,6 +435,133 @@ def test_mixed_width_schedule_preserves_each_weight_and_path():
             pass
 
 
+@pytest.mark.parametrize("gather", [True, False])
+@pytest.mark.parametrize("padded", [True, False])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_receiver_bmm_keeps_angular_paths_and_mixed_derivatives(gather, padded, dtype):
+    torch.manual_seed(319)
+    tp = _mixed().to(dtype).train()
+    i = (torch.tensor([0, 3, 1, 0, 1, 1, 3], dtype=torch.int32) if padded
+         else torch.arange(4).repeat_interleave(3))
+    n = len(i)
+    j = torch.arange(n) % 5 - 2 if gather else None
+    args = [v.to(dtype) for v in _inputs(tp, n, "cpu", gather=gather)]
+    q = torch.randn(4, tp.irreps_out.dim, dtype=dtype, requires_grad=True)
+
+    def evaluate():
+        z = ops.product_sum(tp, *args, i, 4, j)
+        g = torch.autograd.grad(z, args, q, create_graph=True)
+        gg = torch.autograd.grad(sum(t.square().mean() for t in g), (*args, q))
+        return z, g, gg
+
+    for update in (False, True):
+        if update:
+            for name, table in tp.named_buffers():
+                if "_w3j_" in name:
+                    table.normal_()
+        expected = evaluate()
+        with channel_product_kernels("bmm") as events:
+            actual = evaluate()
+        assert events["executed"] == events["attempts"] == 1
+        tol = 4.e-5 if dtype == torch.float32 else 1.e-11
+        torch.testing.assert_close(actual, expected, atol=tol, rtol=tol)
+        if padded:
+            assert actual[0][2].count_nonzero() == 0
+
+
+def test_receiver_bmm_declines_padding_hooks_and_override():
+    tp = _mixed().eval()
+    args = _inputs(tp, 6, "cpu")
+    i = torch.arange(3).repeat_interleave(2)
+    hub = torch.zeros_like(i)
+    reference = ops.product_sum(tp, *args, i, 3)
+    with channel_product_kernels("bmm") as hits:
+        with tp.register_forward_hook(lambda module, args, out: out + 1):
+            torch.testing.assert_close(ops.product_sum(tp, *args, i, 3), reference + 2)
+        torch.testing.assert_close(ops.product_sum(tp, *args, hub, 13), scatter_sum(tp(*args), hub, 13))
+        with md_inference_kernels(False):
+            torch.testing.assert_close(ops.product_sum(tp, *args, i, 3), reference)
+        assert not hits["executed"]
+        empty = ops.product_sum(tp, *(a[:0] for a in args), i[:0], 3)
+        assert not empty.requires_grad and not empty.count_nonzero()
+        assert not hits["executed"]
+
+
+def test_receiver_bmm_splits_hubs_without_dropping_edges_or_isolated_rows():
+    torch.manual_seed(51)
+    counts = torch.tensor([37, 0, 3, 0, 7, 2])
+    degree, blocks = ops._bmm_rows(counts, 64, 256)
+    assert blocks is not None and degree < 37 and int(blocks.sum()) * degree <= 2 * counts.sum()
+    index = torch.arange(len(counts)).repeat_interleave(counts)
+    perm = torch.randperm(len(index))
+    index = index[perm]
+    tp = _mixed().double()
+    args = [v.double() for v in _inputs(tp, len(index), "cpu", gather=True)]
+    j = perm % 5
+
+    def derivatives():
+        z = ops.product_sum(tp, *args, index, len(counts), j)
+        g = torch.autograd.grad(z.square().sum(), args, create_graph=True)
+        return z, g, torch.autograd.grad(sum(v.square().mean() for v in g), args)
+
+    expected = derivatives()
+    with channel_product_kernels("bmm") as hits:
+        actual = derivatives()
+    assert hits["executed"] == 1
+    assert not actual[0][counts == 0].count_nonzero()
+    torch.testing.assert_close(actual, expected, atol=1.e-10, rtol=1.e-10)
+
+
+def test_receiver_bmm_unused_output_and_edge_permutation():
+    torch.manual_seed(891)
+    tp = _product("uvu", 4)
+    args = _inputs(tp, 12, "cpu", gather=True)
+    j = torch.arange(12) % 5
+    for order in (torch.arange(12), torch.randperm(12)):
+        index = order % 3
+        ref = ops.product_sum(tp, *args, index, 3, j, python_index=False)
+        with channel_product_kernels("bmm") as hits:
+            actual = ops.product_sum(tp, *args, index, 3, j, python_index=False)
+        assert hits["executed"] == 1
+        assert not actual[:, -28:].count_nonzero()
+        torch.testing.assert_close(actual, ref)
+
+
+def test_receiver_bmm_calibration_checks_live_workspace():
+    from pathlib import Path
+
+    from enerzyme.certification import load_model
+    from enerzyme.diagnostics.harness import force_step
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
+
+    spec = Path(__file__).resolve().parents[2] / "enerzyme/config/recipes/weighted_paths.yaml"
+    net = load_model(spec, device="cpu", dtype=torch.float32, init_seed=28).train()
+    x = torch.tensor([[.1, .4, .3], [.9, 0., 0.], [-.5, .8, .7]])
+    i, j = torch.where(~torch.eye(3, dtype=torch.bool))
+    data = dict(Ra=x, Za=i.new_tensor([8, 1, 1]), idx_i=i, idx_j=j, batch_seg=i.new_zeros(3), N=[3])
+    for budget in (1, 2**25):
+        compile_layers(net, policy=FusionPolicy(workspace_bytes=budget, algebra=True))
+        with trace_fusions() as rows:
+            ref = force_step(net, data)
+        row, = [r for r in rows if r["workload"].get("operations") == ["bmm_channel_products"]]
+        net.layer_plan.policy._trial = row["workload"]
+        with trace_fusions() as trial:
+            current = force_step(net, data)
+        torch.testing.assert_close(ref, current, atol=2.e-4, rtol=2.e-4)
+        active, = [r for r in trial if r["workload"] == row["workload"]]
+        assert active["selected"] == (budget > 1)
+        assert active["backend_workspace_bytes"] > 1
+
+    from enerzyme.models.mp.calibration import calibrate_layers
+
+    report = calibrate_layers(net, data, workspace_bytes=1, repeats=3, algebra=True, max_variants=1)
+    assert not report["records"]
+    failed, = report["skipped"]
+    assert failed["reason"] == "workspace budget"
+    assert failed["workspace_bytes"] <= 1 < failed["backend_workspace_bytes"]
+
+
 @CUDA
 @pytest.mark.parametrize("schedule", ["joint", "grouped", "channels_last", "segmented"])
 def test_unequal_channel_widths_and_multiple_right_channels(schedule):

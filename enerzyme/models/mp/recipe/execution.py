@@ -517,6 +517,8 @@ def _channel_choice(reference, budget, schedule, *, cuda):
     sites, code = [], []
 
     def channel_node(n):
+        if schedule == "bmm":
+            return n.op == "call_function" and n.target is product_sum
         return (n.op == "call_function" and n.target in (channel_product, product_sum)
                 and ((cuda and schedule != "direct") or n.meta.get("analytic_uuu", False)))
 
@@ -627,10 +629,13 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
     baseline = compile_one(reference)
     choices = []
     if channels:
-        from ..nn.md_kernels import CHANNEL_SCHEDULES
+        from ..nn.md_kernels import CUDA_CHANNEL_SCHEDULES
 
         cuda = any(p.is_cuda and p.dtype == torch.float32 for p in model.parameters())
-        for layout in CHANNEL_SCHEDULES if cuda else ("joint",):
+        layouts = CUDA_CHANNEL_SCHEDULES if cuda else ("joint",)
+        if not cuda and all(p.device.type == "cpu" for p in model.parameters()):
+            layouts += ("bmm",)
+        for layout in layouts:
             if layout == "grouped" and not _mixed_shapes(model):
                 continue
             trial = _channel_choice(baseline, workspace_bytes, layout, cuda=cuda)

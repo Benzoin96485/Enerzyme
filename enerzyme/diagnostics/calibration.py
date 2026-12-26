@@ -502,7 +502,11 @@ def _run(parser, args):
                 flush=True,
             )
         for row in result["skipped"]:
-            print(name, row["workload"]["rule"], row["workload"].get("sites", ""), row["reason"], flush=True)
+            reason = row["reason"]
+            if reason == "workspace budget":
+                size = max(row["workspace_bytes"], row.get("backend_workspace_bytes", 0))
+                reason += f" (estimated {size} bytes, budget {budget})"
+            print(name, row["workload"]["rule"], row["workload"].get("sites", ""), reason, flush=True)
         if not result["records"] and not result["skipped"]:
             print(name, "no candidate on this workload", flush=True)
         report["records"].extend(result["records"])

@@ -158,6 +158,8 @@ def _tiles(args, net, batch):
             if cuda:
                 torch.cuda.synchronize(device)
             elapsed = (perf_counter() - start) * 1e3
+        if args.schedule == "bmm" and (not dispatch["attempts"] or dispatch["attempts"] != dispatch["executed"]):
+            raise ValueError(f"Incomplete CPU bmm dispatch {dispatch}")
         if index >= 0:
             row["times"].append(elapsed)
             if cuda:
@@ -204,6 +206,16 @@ def _pair(args, net, batch, upstream, name):
             return result
 
         steps["md"] = md
+    elif args.schedule == "bmm":
+        def bmm():
+            with channel_product_kernels("bmm") as dispatch:
+                result = steps["joint"]()
+            if not dispatch["attempts"] or dispatch["attempts"] != dispatch["executed"]:
+                raise ValueError(f"Incomplete CPU bmm dispatch {dispatch}")
+            bmm.dispatch = dispatch
+            return result
+
+        steps["bmm"] = bmm
     for key, evaluator in upstream.items():
         steps[key] = lambda call=evaluator: call(batch)
     first = {}
@@ -246,6 +258,8 @@ def _pair(args, net, batch, upstream, name):
               for k, t in times.items()}
     if args.md_kernels:
         report["md"].update(schedule=args.schedule, forward_dispatch=md.dispatch)
+    elif args.schedule == "bmm":
+        report["bmm"].update(schedule=args.schedule, forward_dispatch=bmm.dispatch)
     return report
 
 
@@ -284,7 +298,10 @@ def main():
     if args.tile and (args.repeats < 2 or name != _FLASH or args.native or args.md_kernels
                       or args.ggnn or args.replay or min(args.tile) < 1 or len(set(args.tile)) != len(args.tile)):
         parser.error("Use at least two repeats and distinct positive budgets on bound OAM without MD, GGNN or replay.")
-    if args.schedule != "joint" and (name != _FLASH or not (args.md_kernels or args.tile)):
+    if args.schedule == "bmm":
+        if args.device != "cpu" or name != _FLASH:
+            parser.error("Use bmm for CPU OAM comparisons.")
+    elif args.schedule != "joint" and (name != _FLASH or not (args.md_kernels or args.tile)):
         parser.error("Product schedules require OAM and --md-kernels or --tile.")
     if args.replay and (name != _FLASH or not args.md_kernels):
         parser.error("--replay requires an OAM checkpoint and --md-kernels.")

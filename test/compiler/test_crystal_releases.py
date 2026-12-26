@@ -2,6 +2,7 @@
 
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -58,7 +59,7 @@ def test_joint_benchmark_includes_stress_loss_and_keeps_image_vectors(tmp_path):
     assert graph["offsets"].abs().max() > 0
     graph = release.material_graph(atoms, "cpu")
     net = load_model("schnet", init_seed=105, dtype=torch.float32).train()
-    args = SimpleNamespace(repeats=1, warmup=1, md_kernels=False, replay=False, ggnn_compiled=False)
+    args = SimpleNamespace(repeats=1, warmup=1, md_kernels=False, replay=False, ggnn_compiled=False, schedule="joint")
     runs = bench_periodic._pair(args, net, graph, {}, "schnet")
     assert len(runs["separate"]["times_ms"]) == 2
     for delta in runs["joint"]["differences"]:
@@ -66,6 +67,25 @@ def test_joint_benchmark_includes_stress_loss_and_keeps_image_vectors(tmp_path):
         for item in delta.values():
             assert item["reference_norm"] > 0
             assert item["max_scaled"] < 1e-5
+
+
+def test_cpu_product_benchmark_counts_dispatch_and_checks_stress_gradients(tmp_path):
+    path = tmp_path / "crystal.npz"
+    np.savez(path, **crystal())
+    key, atoms = next(release._frames([path]))
+    graph = release._gg_graph(key, atoms, "cpu")
+    spec = Path(__file__).resolve().parents[2] / "enerzyme/config/recipes/weighted_paths.yaml"
+    net = load_model(spec, init_seed=17, dtype=torch.float32).train()
+    args = SimpleNamespace(repeats=1, warmup=1, md_kernels=False, replay=False, ggnn_compiled=False, schedule="bmm")
+    runs = bench_periodic._pair(args, net, graph, {}, release._FLASH)
+    counts = runs["bmm"]["forward_dispatch"]
+    assert counts["attempts"] == counts["executed"] > 0
+    for delta in runs["bmm"]["differences"]:
+        assert delta.keys() == {"E", "Fa", "stress", "grad"}
+        assert max(d["max_scaled"] for d in delta.values()) < 1.e-4
+    other = load_model("schnet", init_seed=39, dtype=torch.float32)
+    with pytest.raises(ValueError, match="Incomplete CPU bmm"):
+        bench_periodic._pair(args, other, graph, {}, release._FLASH)
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

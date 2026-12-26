@@ -9,7 +9,7 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from enerzyme.models.mp.nn.md_kernels import CHANNEL_SCHEDULES, channel_product_kernels
+from enerzyme.models.mp.nn.md_kernels import CUDA_CHANNEL_SCHEDULES, channel_product_kernels
 from scripts.audits.contacts.audit_topology_limits import equflash_model
 
 
@@ -138,7 +138,7 @@ if __name__ == "__main__":
     parser.add_argument("--recipe", type=Path, help="standalone recipe YAML, default is EquFlashV2")
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--replay", action="store_true", help="capture the training step on a fixed composition")
-    parser.add_argument("--channel-schedule", choices=CHANNEL_SCHEDULES,
+    parser.add_argument("--channel-schedule", choices=CUDA_CHANNEL_SCHEDULES,
                         help="require a specific channel schedule during training, keep validation unchanged")
     args = parser.parse_args()
     print(train(args.data, args.out, args.steps, recipe=args.recipe, seed=args.seed, replay=args.replay,

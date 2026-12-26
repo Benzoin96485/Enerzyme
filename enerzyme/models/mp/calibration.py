@@ -342,11 +342,13 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
             ms, _, values = step(key, True, net)
         if key is not None:
             chosen = [row for row in attempted if row["workload"] == key]
-            if not chosen or not all(row["selected"] for row in chosen):
-                return ms, None
-            required = max(row.get("backend_workspace_bytes", 0) for row in chosen)
+            # A live layout can exceed the budget even when the static
+            # estimate fits. Retain the guard's estimate on refusal too.
+            required = max((row.get("backend_workspace_bytes", 0) for row in chosen), default=0)
             if required:
                 trial["backend_workspace_bytes"] = max(required, trial.get("backend_workspace_bytes", 0))
+            if not chosen or not all(row["selected"] for row in chosen):
+                return ms, None
         return ms, values
 
     def controls(trial, first, pointwise, net=model):
@@ -426,6 +428,9 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
             peaks=peaks if cuda else None,
         )
 
+    def refused(info):
+        return "workspace budget" if info.get("backend_workspace_bytes", 0) > budget else "backend declined"
+
     seen = []
     for info in candidates:
         key = info["workload"]
@@ -437,12 +442,12 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
             continue
         first, values = trial_step(info)
         if values is None:
-            report["skipped"].append(dict(info, reason="backend declined"))
+            report["skipped"].append(dict(info, reason=refused(info)))
             continue
         elementwise = strict or key["rule"] == "drude_mesh_field"
         warm, candidate = controls(info, values, elementwise)
         if warm is None:
-            report["skipped"].append(dict(info, reason="backend declined"))
+            report["skipped"].append(dict(info, reason=refused(info)))
             continue
         cold_pair = validate(values, elementwise)
         warm_pair = validate(warm, elementwise, warm=True)
@@ -484,7 +489,7 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
             continue
         _, values = trial_step(record)
         if values is None:
-            record.update(verified=False, break_even_calls=None, confirmation_errors={"reason": "backend declined"})
+            record.update(verified=False, break_even_calls=None, confirmation_errors={"reason": refused(record)})
             continue
         confirmation = validate(values, True, warm=True)
         verified = confirmation["verified"]

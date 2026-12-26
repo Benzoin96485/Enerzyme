@@ -69,7 +69,8 @@ def _launches(paths, channels, columns, schedule):
 
 @lru_cache(maxsize=64)
 @torch.inference_mode(False)
-def _layout(left, right, output, instructions, specialized, device, stream_id=None, schedule="joint"):
+def _layout(left, right, output, instructions, specialized, device, stream_id=None, schedule="joint",
+            *, dtype=torch.float32):
     """Cache indices and normalization only. Read every Wigner buffer at execution."""
     if not instructions or not left or not right or not output or len(instructions) > 256:
         return
@@ -114,7 +115,7 @@ def _layout(left, right, output, instructions, specialized, device, stream_id=No
                    for channel in range(u) for start, d in zip(ys, dims, strict=True) for j in range(d)]
         order = torch.tensor(indices, device=device, dtype=torch.long)
         inverse = torch.tensor(indices, device="cpu").argsort().to(device)
-    base = torch.zeros((sum(dims), width), dtype=torch.float32, device="cpu")
+    base = torch.zeros((sum(dims), width), dtype=dtype, device="cpu")
     positions, scales = [], []
     for (t, first), path in zip(groups, paths, strict=True):
         i, j, k = t.i_in1, t.i_in2, t.i_out
@@ -140,7 +141,7 @@ def _layout(left, right, output, instructions, specialized, device, stream_id=No
         permutations = (*_permutation(left, device), *_permutation(output, device))
     return Layout(tuple(paths), tuple(tables), torch.tensor(ordered, device=device, dtype=torch.int32), launches,
                   base.to(device), torch.tensor(positions, device=device, dtype=torch.long),
-                  torch.tensor(scales, device=device, dtype=torch.float32), u, output.dim, columns, order, inverse,
+                  torch.tensor(scales, device=device, dtype=dtype), u, output.dim, columns, order, inverse,
                   *permutations, segmented=schedule == "segmented")
 
 
@@ -169,6 +170,129 @@ def _backend():
     return fused
 
 
+class _ReceiverBMM(torch.autograd.Function):
+    """Multiply along (neighbor, input component) without retaining a scaled edge tensor."""
+
+    @staticmethod
+    def forward(ctx, x, w, h, rows):
+        ctx.save_for_backward(x, w, h)
+        ctx.rows = rows
+        # One path. x[e,a,u], w[e,u], h[e,a,c], result[i,u,c].
+        left = (x * w[:, None, :]).reshape(rows, -1, x.shape[-1])
+        return left.transpose(1, 2).bmm(h.reshape(rows, -1, h.shape[-1]))
+
+    @staticmethod
+    def backward(ctx, grad):
+        x, w, h = ctx.saved_tensors
+        n = ctx.rows
+        dx = dw = dh = None
+        if ctx.needs_input_grad[0] or ctx.needs_input_grad[1]:
+            pull = h.reshape(n, -1, h.shape[-1]).bmm(grad.transpose(1, 2)).view_as(x)
+            if ctx.needs_input_grad[0]:
+                dx = pull * w[:, None, :]
+            if ctx.needs_input_grad[1]:
+                dw = (pull * x).sum(1)
+        if ctx.needs_input_grad[2]:
+            left = (x * w[:, None, :]).reshape(n, -1, x.shape[-1])
+            dh = left.bmm(grad).view_as(h)
+        return dx, dw, dh, None
+
+
+def _bmm_rows(counts, packed, output):
+    """Choose a uniform contraction length from the cost of padding and partial outputs."""
+    longest = int(counts.max())
+    # Keep unsplit rows as the first choice, including isolated atoms.
+    widths = counts.new_tensor([longest, *(1 << j for j in range(1, (longest - 1).bit_length()))])
+    blocks = (counts[None, :] + widths[:, None] - 1) // widths[:, None]
+    blocks[0] = 1
+    rows = blocks.sum(1)
+    slots = rows * widths
+    # With split rows we must materialize an extra row per partial sum.
+    cost = slots * packed
+    cost[1:] += rows[1:] * output
+    cost.masked_fill_(slots > 2 * counts.sum(), torch.iinfo(cost.dtype).max)
+    best = int(cost.argmin())
+    return int(widths[best]), blocks[best] if best else None
+
+
+def _bmm_edges(index, degree, counts, blocks):
+    """Map each edge into its receiver's consecutive slots, retaining its original order."""
+    rows = degree if blocks is None else degree * blocks
+    padding = rows - counts
+    offsets = padding.cumsum(0) - padding
+    ranks = torch.arange(len(index), device=index.device)
+    if (index[1:] < index[:-1]).any():
+        perm = index.argsort(stable=True)
+        ranks = torch.empty_like(ranks).scatter_(0, perm, ranks)
+    return offsets.index_select(0, index) + ranks
+
+
+def _receiver_bmm(tp, x, y, w, index, n, source, budget, plan):
+    """Pack CPU receiver rows with at most one extra slot per edge on average."""
+    if plan is None or plan.order is not None or type(n) is not int or n > 2 * len(w):
+        return
+    lo, hi = torch.aminmax(index)
+    if lo < 0 or hi >= n:
+        return
+    counts = torch.bincount(index, minlength=n)
+    columns = x.shape[1] + y.shape[1] + w.shape[1] + plan.base.shape[1]
+    degree, blocks = _bmm_rows(counts, columns, plan.output)
+    rows = n if blocks is None else int(blocks.sum())
+    slots = rows * degree
+    if slots > 2 * len(w):
+        return
+    if budget is not None:
+        from ..fusion_cost import backend_workspace
+
+        # Include packing, the dense angular projection, path scratch and
+        # adjoints. Higher derivatives can keep every path's pullback alive.
+        widths = [p.channels * p.a for p in plan.paths]
+        scratch = sum(widths) if tp.training else max(widths)
+        elements = slots * (3 * columns + 3 * scratch) + 3 * rows * plan.output
+        if blocks is not None:
+            elements += 3 * n * plan.output
+        elements += 2 * (plan.base.numel() + plan.positions.numel())
+        size = elements * x.element_size() + 64 * slots
+        backend_workspace("recipe_contractions", size)
+        if size > budget:
+            return
+    bank = _coefficients(plan, tp._compiled_main_left_right)
+    if bank is None:
+        return
+    if slots != len(w) or (index[1:] < index[:-1]).any():
+        dest = _bmm_edges(index, degree, counts, blocks)
+        if source is None:
+            source = torch.arange(len(w), device=x.device)
+        source = source.new_zeros(slots).index_copy_(0, dest, source)
+        y = y.new_zeros(slots, y.shape[1]).index_copy_(0, dest, y)
+        w = w.new_zeros(slots, w.shape[1]).index_copy_(0, dest, w)
+
+    left = []
+    for part, (u, ir) in zip(x.split([t.dim for t in tp.irreps_in1], -1), tp.irreps_in1, strict=True):
+        part = part.unflatten(1, (u, ir.dim)).transpose(1, 2)
+        left.append(part if source is None else part.index_select(0, source))
+    angular = (y @ bank).split([p.a * p.c for p in plan.paths], 1)
+    # uvu weights are channel-major. Distinct right channels share the
+    # same left feature, but have different angular matrices and weights.
+    weights = w.split([math.prod(t.path_shape) for t in tp.instructions], 1)
+    paths = ((t, row) for t, part in zip(tp.instructions, weights, strict=True)
+             for row in part.unflatten(1, t.path_shape).unbind(2))
+    parts = [None] * len(tp.irreps_out)
+    for (t, row), h, p in zip(paths, angular, plan.paths, strict=True):
+        term = _ReceiverBMM.apply(left[t.i_in1], row, h.unflatten(1, (p.a, p.c)), rows).flatten(1)
+        k = t.i_out
+        parts[k] = term if parts[k] is None else parts[k] + term
+    for k, irrep in enumerate(tp.irreps_out):
+        if parts[k] is None:
+            parts[k] = x.new_zeros(rows, irrep.dim)
+    _product_event(0)
+    result = parts[0] if len(parts) == 1 else torch.cat(parts, 1)
+    if blocks is None:
+        return result
+    receiver = torch.arange(n, device=x.device).repeat_interleave(blocks)
+    return x.new_zeros(n, plan.output).index_add_(0, receiver, result)
+
+
 def _accelerated(tp, x, y, w, index, n, source, budget, schedule):
     from e3nn import o3
 
@@ -177,7 +301,8 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule):
     if (type(tp) is not o3.TensorProduct or tp.internal_weights or tp.shared_weights
             or not isinstance(tp._compiled_main_left_right, (torch.fx.GraphModule, torch.jit.ScriptModule, _GeneratedKernel))
             or not all(can_inline(m) for m in tp.modules())
-            or x.dtype != torch.float32 or torch.get_float32_matmul_precision() != "highest"
+            or (x.dtype != torch.float32 and schedule != "bmm")
+            or (x.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")
             or torch.are_deterministic_algorithms_enabled() or n <= 0 or not x.numel()
             or w.ndim != 2 or any(t.dtype not in (torch.int32, torch.int64) or t.shape != (len(w),)
                    or not t.is_contiguous() or t.device != x.device for t in (index, source) if t is not None)
@@ -188,6 +313,8 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule):
         return
     key = (tp.irreps_in1, tp.irreps_in2, tp.irreps_out, tuple(tp.instructions),
            tp._specialized_code, x.device)
+    if schedule == "bmm":
+        return _receiver_bmm(tp, x, y, w, index, n, source, budget, _layout(*key, dtype=x.dtype))
     if torch.cuda.current_device() != x.device.index:
         with torch.cuda.device(x.device):
             return _accelerated(tp, x, y, w, index, n, source, budget, schedule)
@@ -255,12 +382,14 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, s
         return
     planned = budget is not None
     schedule = schedule if planned else channel_schedule()
-    if index is not None and schedule == "direct":
+    bmm = schedule == "bmm"
+    if (bmm and index is None) or (index is not None and schedule == "direct"):
         return
     _product_event()
     portable = weights is None or (index is None and (not x.is_cuda or x.dtype != torch.float32))
     direct = schedule == "direct"
-    if channel_kernel_enabled(x, tp.training, planned=planned, portable=portable):
+    eligible = not bmm or (x.device.type == "cpu" and weights is not None)
+    if eligible and channel_kernel_enabled(x, tp.training, planned=planned, portable=portable or bmm):
         rows = source
         if not direct and source is not None and python_index and source.dtype in (torch.int32, torch.int64):
             rows = torch.where(source < 0, source + len(x), source)

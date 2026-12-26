@@ -8,7 +8,8 @@ import torch
 from .guards import can_inline
 
 GATHER_SCHEDULES = ("channels_last", "segmented")
-CHANNEL_SCHEDULES = ("joint", "grouped", *GATHER_SCHEDULES, "direct")
+CUDA_CHANNEL_SCHEDULES = ("joint", "grouped", *GATHER_SCHEDULES, "direct")
+CHANNEL_SCHEDULES = (*CUDA_CHANNEL_SCHEDULES, "bmm")
 
 _nvrtc_unavailable = set()
 _edge_limit = ContextVar("enerzyme_md_edge_limit", default=0)
