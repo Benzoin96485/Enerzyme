@@ -357,6 +357,47 @@ vanishing feature. A trainable bias can violate that condition even when
 initialized to zero. Inspect the built pipeline to include this path.
 A standalone recipe cannot establish the behavior of an external head.
 
+A window can lose its protection
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Consider the same scalar window :math:`w(r_c)=w'(r_c)=0` in two messages,
+
+.. math::
+
+   m_{ij}=A(w(r_{ij})x_j)+b,\qquad
+   \tilde m_{ij}=w(r_{ij})(Ax_j+b).
+
+The first message approaches :math:`b` at the boundary. The second
+approaches zero with zero first derivative. In ``irreps_linear`` a learned
+offset is possible only for even scalar outputs (``0e``). The check follows
+the option ``bias: true`` even if that parameter is currently zero.
+After a projection with both scalar and tensor outputs the bound on
+the packed feature applies to the whole group.
+
+A different failure occurs when an operator skips the last empty
+graph. For ``divide`` with ``skip_empty: true`` the result is
+
+.. math::
+
+   y_i = \begin{cases}
+       x_i/d & |\mathcal E|>0,\\
+       x_i & |\mathcal E|=0 .
+   \end{cases}
+
+For nonzero :math:`d` the difference of the two formulas is
+:math:`(1/d-1)x_i`. A windowed sum approaching zero can protect the
+transition. An earlier residual addition can leave a finite node state
+and reopen it. Probe the last pair separately. An ordinary cutoff
+crossing with another pair present never takes the empty branch.
+
+When testing an edited recipe, build the proposed stack before loading
+compatible weights. An installed block from a wider cutoff can have
+identical parameter shapes. ``live_recipe_mismatch`` means the schedule,
+program or window on the live block disagrees with the source. Compare
+the installed block with the proposed one. Where the pipeline still
+identifies a cutoff, :doc:`probe it numerically <recipe_measurements>`.
+Such a probe tests that configuration at those coordinates.
+
 Following a row across several graphs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

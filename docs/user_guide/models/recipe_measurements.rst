@@ -274,9 +274,9 @@ to FP64 reduced the batch-size gap to :math:`1.14\times10^{-10}`.
 Keep the absolute budget. Check a fixed shape, repeated inputs and higher
 precision before assigning the cause to a cross-molecule interaction.
 
-We ran this two-structure control on 108 fixed YAML definitions,
+We ran this two-structure control on 110 fixed YAML definitions,
 initialized with seed 105 on CPU and V100, each in FP32 and FP64.
-All 432 checks had zero cross derivative on the tested poses. With
+All 440 checks had zero cross derivative on the tested poses. With
 absolute energy and force limits of :math:`10^{-4}` in FP32,
 DimeNet and DimeNet++ exceeded at least one limit on both devices.
 All definitions met :math:`10^{-8}` in FP64. This catalogue check

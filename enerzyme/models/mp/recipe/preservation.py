@@ -852,9 +852,7 @@ def _static_blocks(core, spec, saved):
     for i, (name, src) in enumerate(programs.items()):
         target, _ = plan(src, saved["optimize"], fuse_edges=saved["fuse_edges"])
         entry = saved["blocks"][name]
-        description = asdict(target)
-        if not target.fixed_inputs:
-            description.pop("fixed_inputs")
+        description = target.describe()
         if not _same(entry["index"], i) or not _same(description, entry["program"]):
             blocks[name] = dict(status="unknown", reason="Saved block or parameter owner differs from the plan.")
         else:

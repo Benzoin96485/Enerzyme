@@ -7,6 +7,10 @@ from .continuity import _POWERS, _SUM, _layers, explain_continuity
 from .ir import _instructions, check_recipe
 
 _ADVICE = {
+    "live_recipe_mismatch": (
+        "check_live_recipe",
+        "Compare the installed blocks, local cutoffs and window modules to the source. Rebuild before rechecking.",
+    ),
     "nonzero_radial": ("gate_basis", "Supply a windowed expansion or gate the affected edge path."),
     "affine_bias": ("gate_projection", "Apply the window after the last affine projection on this path."),
     "ungated_message": ("gate_message", "Multiply the message by a matching window before aggregation."),

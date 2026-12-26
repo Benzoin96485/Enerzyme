@@ -198,13 +198,23 @@ def test_optional_unclamped_gate_needs_matching_radius():
 
 
 def test_moving_centers_and_anchor_mass():
-    result = explain_continuity(build(entry("tucip")), order=2)
+    model = build(entry("tucip"))
+    result = explain_continuity(model, order=2)
     assert result["status"] == "guarded"
     assert result["checks"][0]["operation"] == "cloud_lift"
     clouds = result["checks"][1:]
     assert {r["role"] for r in clouds} == {"message", "memory_increment", "denominator"}
     assert all(r["power"] == 4 and r["graph"] == "cloud" for r in clouds)
     assert all(r["positive_null_mass"] for r in clouds if r["role"] == "denominator")
+    for owner, field in ((model.blocks[0], "r_max"), (model.blocks[0], "max_shift"),
+                         (model.pre_sequence[-1].initializer.rbf, "d_eff_max")):
+        value = getattr(owner, field)
+        setattr(owner, field, value + 0.5)
+        failed = explain_continuity(model, order=2)
+        assert failed["status"] == "unknown" and failed["checks"][0]["reason"] == "live_recipe_mismatch"
+        setattr(owner, field, value)
+    del model.pre_sequence[-1]
+    assert explain_continuity(model)["status"] == "unknown"
 
 
 @pytest.mark.parametrize("name", ["e2former_v3", "e2former_v3_flash"])

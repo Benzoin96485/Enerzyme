@@ -89,7 +89,6 @@ _PRESERVE = {
     "gelu",
     "normalized_silu",
     "tanh",
-    "irreps_linear",
     "zero_linear_no_bias",
     "cartesian_project",
     "irreps_unpack",
@@ -237,6 +236,18 @@ def _product(facts):
     return max(facts, key=lambda f: (f.power is None, priority.get(f.reason, 3), len(f.path)))
 
 
+def _preserves_zero(op):
+    if op.kind == "irreps_linear":
+        # Only even scalars admit an e3nn bias. It may move away
+        # from zero during training even when initialized to zero.
+        if not isinstance(op.literal, dict) or not op.literal.get("bias"):
+            return True
+        from e3nn import o3
+
+        return not any(ir.is_scalar() for _, ir in o3.Irreps(op.literal["out"]))
+    return op.kind in _PRESERVE
+
+
 def _edge(op, name, facts, cutoff):
     kind = op.kind
     if kind in {"switch_window", "power_window", "windowed_sine", "exp_normal"} and not facts[0].distance:
@@ -287,12 +298,12 @@ def _edge(op, name, facts, cutoff):
         return _product([facts[0], facts[0]]).via(name)
     if kind in _MIX:
         return _weakest(facts).via(name)
-    if kind in _PRESERVE:
+    if _preserves_zero(op):
         positive = kind in {"scale", "divide"} and isinstance(op.literal, (int, float)) and op.literal > 0
         return facts[0].via(name, support=facts[0].support if positive else None)
     if kind == "exp_normal":
         return _window(name, "cosine", op.literal["cutoff_sr"], cutoff)
-    if kind in _AFFINE:
+    if kind in _AFFINE or kind == "irreps_linear":
         if isinstance(op.literal, dict) and op.literal.get("bias") is False:
             return facts[0].via(name)
         if kind == "radial_mlp":
@@ -784,10 +795,10 @@ def _propagate_update(op, updates):
     if len(op.inputs) != 1 or op.inputs[0] not in updates:
         return
     fact = updates[op.inputs[0]]
-    if op.kind in _PRESERVE:
+    if _preserves_zero(op):
         for name in op.outputs:
             updates[name] = fact.via(name)
-    elif op.kind in {"linear", "so3_linear"}:
+    elif op.kind in {"linear", "so3_linear", "irreps_linear"}:
         if isinstance(op.literal, dict) and op.literal.get("bias") is False:
             updates[op.name] = fact.via(op.name)
         else:
@@ -839,7 +850,14 @@ def _block(program, carry, inputs, radii, record, region, spec, views):
             if region != "inside":
                 record(graph, radii[graph], fact.via(op.name), operation=op.kind, output=op.name, **context)
 
-        if op.kind == "site_step":
+        if (op.kind == "divide" and isinstance(op.literal, dict) and op.literal.get("skip_empty")
+                and domains[0] not in ("edge", "triplet")):
+            # The implementation returns x rather than x / d when the
+            # final edge leaves. A gated sum has a zero limit. A persistent
+            # state need not, even if every edge message vanishes.
+            key = op.inputs[0]
+            emit(updates.get(key, _Fact(None, "empty_graph_branch", (key,))), role="empty_graph")
+        elif op.kind == "site_step":
             bounds[op.name] = op.literal["radius"]
         elif op.kind == "site_neighbors":
             # The schema validates the two offset bounds. Recheck the *actual*
@@ -968,6 +986,36 @@ def explain_continuity(model, *, order=1, max_neighbors=None, external_cutoff=No
     return report
 
 
+def _live_mismatch(model, spec, programs):
+    # Plain source dictionaries and hypothetical edits do not own a
+    # concrete schedule. A live standalone recipe does.
+    if not hasattr(model, "recipe_plan"):
+        return
+    from .core import matches_window
+    from .optimize import plan
+
+    names = list(programs)
+    if len(names) != len(model.blocks) or tuple(map(names.index, spec["schedule"])) != tuple(model.schedule):
+        return ("schedule",)
+    if spec.get("sphc", {}).get("init") == "weighted_sum" and not matches_window(model.embed, spec):
+        return ("embedding", "window")
+    options = model.recipe_plan
+    if "clouds" in spec:
+        from .clouds import support_mismatch
+
+        if mismatch := support_mismatch(model, spec):
+            return mismatch
+    for name, block in zip(names, model.blocks, strict=True):
+        program = programs[name]
+        if "clouds" not in spec and (
+            getattr(block, "cutoff", None) != program.cutoff or not matches_window(block, spec, program.cutoff)
+        ):
+            return (name, "window")
+        target, _ = plan(program, options["optimize"], fuse_edges=options["fuse_edges"])
+        if target.describe() != getattr(block, "_recipe_program", None):
+            return (name, "program")
+
+
 def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input=None):
     windows, radii, caps = _layers(model)
     spec, repeats, source = _source(model, radii)
@@ -1018,6 +1066,17 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
         record("short", None, _Fact(None, "missing_recipe", ()))
     else:
         state, programs = check_recipe(spec)
+    if spec is not None and source == "recipe" and (mismatch := _live_mismatch(model, spec, programs)):
+        # Retain real crossing radii for numerical probes, without
+        # attributing the source's vanishing order to the changed code.
+        radius = external_cutoff if external else min(radii, default=None)
+        live = {block.cutoff for block in model.blocks if getattr(block, "cutoff", None)}
+        if radius is not None:
+            live = {r for r in live if r < radius} | {radius}
+        for value in sorted(live) or [None]:
+            record("short", value, _Fact(None, "live_recipe_mismatch", mismatch))
+        spec = None
+    if spec is not None:
         cutoff = external_cutoff or spec["cutoff"]
         if not external:
             cutoff = min([cutoff, spec["cutoff"], *radii])

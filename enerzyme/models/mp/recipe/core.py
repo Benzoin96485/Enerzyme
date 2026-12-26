@@ -35,6 +35,21 @@ def _window(spec, cutoff=None):
     return Envelope(kind, cutoff or spec.get("window_cutoff", spec["cutoff"]), exponent=exponent or 5)
 
 
+def matches_window(owner, spec, cutoff=None):
+    """Verify a live window against the geometry assumed by a source analysis."""
+    window = getattr(owner, "window", None)
+    if (type(window) is not Envelope or not can_inline(window) or "on_graph" in vars(window)
+            or getattr(owner, "window_input", None) != spec.get("window_input")):
+        return False
+    expected = _window(spec, cutoff)
+    if any(getattr(window, key) != getattr(expected, key) for key in ("kind", "cutoff", "cuton", "exponent")):
+        return False
+    if expected.c3 is None:
+        return window.c3 is None
+    return (type(window.c3) is type(expected.c3) and can_inline(window.c3)
+            and window.c3.rcut == expected.c3.rcut and window.c3.p == expected.c3.p)
+
+
 def _window_values(ctx, window, field, parent=None):
     if field == "cutoff_values_sr" and ctx.cutoff_values is not None:
         if ctx.cutoff_values.shape not in ((ctx.num_edges,), (ctx.num_edges, 1)):
@@ -839,17 +854,16 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
             guards["_cpu_force_training_option"] = {"pattern_matcher": False}
     diagnostics = {}
     for index, (name, (program, changes)) in enumerate(planned.items()):
-        description = asdict(program)
-        if not program.fixed_inputs:
-            # Preserve signatures of calibration records for earlier recipes.
-            description.pop("fixed_inputs")
+        # Keep a reference to the same description on its actual owner.
+        # A shape-compatible replacement can have different reductions.
+        blocks[index]._recipe_program = program.describe()
         diagnostics[name] = {
             "index": index,
             "rewrites": changes,
             "order_packing_candidates": [
                 op.name for op in program.ops if fuse_edges and op.kind == "so2_linear" and sphere.mmax
             ],
-            "program": description,
+            "program": blocks[index]._recipe_program,
             "cache_radial": blocks[index].cache_key is not None,
             "parameters": {k.split(".op_", 1)[1]: f"blocks.{index}.{k}" for k, _ in blocks[index].named_parameters()},
         }

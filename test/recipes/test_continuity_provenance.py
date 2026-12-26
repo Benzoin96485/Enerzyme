@@ -34,6 +34,74 @@ def _cross(model, radius, *, survivor=False, external=None):
     return report["calibration"]["summary"]
 
 
+def test_trainable_even_scalar_offset_reopens_a_closed_gate():
+    def case(bias):
+        return _model([["packed", "irreps_linear", "window", dict(out="8x0e", bias=bias)],
+                       ["weight", "irreps_unpack", "packed"]])
+
+    assert explain_continuity(case(False))["status"] == "guarded"
+    model = case(True)
+    bias = model.blocks[0].fn.op_packed.bias
+    assert not bias.count_nonzero()
+    report = assess(model)
+    assert "continuity" in report["review"]
+    assert report["continuity"]["issues"][0]["witness"]["reason"] == "affine_bias"
+    with torch.no_grad():
+        bias.fill_(.2)
+    coarse, fine = _cross(model, 5., survivor=True)
+    assert fine["max_jump"] > 1.e-4
+    assert fine["max_jump"] == pytest.approx(coarse["max_jump"], rel=1.e-5)
+
+
+def test_skipped_divisor_needs_a_vanishing_input_when_the_last_edge_leaves():
+    def case(key, skip):
+        residual = [["state", "add", "x", "pooled"]] if key == "state" else []
+        return _pipeline([
+            ["weight", "linear", "rbf", 8], ["edge", "mul", "weight", "window"],
+            ["pooled", "sum_receiver", "edge"], *residual,
+            ["normalized", "divide", key, dict(value=2., trainable=False, skip_empty=skip)],
+        ], ["normalized"])
+
+    changed = case("state", True)
+    issue = assess(changed)["continuity"]["issues"][0]
+    assert issue["witness"]["reason"] == "empty_graph_branch"
+    assert _cross(changed, 5.)[-1]["max_jump"] > 1.e-4
+    for smooth in (case("pooled", True), case("state", False)):
+        assert explain_continuity(smooth)["status"] == "guarded"
+        assert _cross(smooth, 5.)[-1]["max_jump"] < 1.e-9
+
+
+def test_reused_block_must_match_the_assumed_window_and_schedule():
+    from enerzyme.models.mp.basis.envelope import Envelope
+
+    ops = [["raw", "linear", "rbf", 8], ["weight", "mul", "raw", "window"]]
+    model = _model(ops)
+    assert explain_continuity(model)["status"] == "guarded"
+    other = _model(ops)
+    other.blocks[0].window = Envelope("cosine", 7.)
+    model.blocks[0] = other.blocks[0]
+    report = explain_continuity(model, suggest=True)
+    assert report["status"] == "unknown" and report["design"]["candidate"] is None
+    assert report["checks"][0]["reason"] == "live_recipe_mismatch"
+    assert "continuity" in assess(model)["review"]
+    assert _cross(model, 5., survivor=True)[-1]["max_jump"] > 1.e-4
+    model.blocks[0].window = Envelope("cosine", 5.)
+    assert explain_continuity(model)["status"] == "guarded"
+    model.blocks[0].cutoff = 4.
+    assert explain_continuity(model)["status"] == "unknown"
+
+
+def test_edited_source_or_block_cannot_certify_a_different_reduction():
+    safe = _model([["raw", "linear", "rbf", 8], ["weight", "mul", "raw", "window"]])
+    unsafe = _model([["weight", "linear", "rbf", 8]])
+    unsafe.recipe_spec = safe.recipe_spec
+    safe.blocks[0] = unsafe.blocks[0]
+    for model in (unsafe, safe):
+        report = explain_continuity(model)
+        assert report["status"] == "unknown" and report["checks"][0]["path"] == ["exchange", "program"]
+        assert _cross(model, 5., survivor=True)[-1]["max_jump"] > 1.e-4
+
+
 def test_exp_normal_requires_the_geometric_distance():
     def expansion(distance):
         return ["weight", "exp_normal", distance, dict(cutoff=5., width=8, trainable=False)]

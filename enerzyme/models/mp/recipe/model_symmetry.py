@@ -39,7 +39,7 @@ from .bind import _scalar_source, _ScalarStep, _vector_source, _VectorStep
 from . import neighbors, physical_symmetry, spherical_readout
 from .core import (RecipeBlock, _EdgeOutput, _ElementEmbed, _FeatureOutputs, _FragmentEmbed,
                    _NeighborhoodEmbed, _RecipeEmbed, _ReferenceHead, _SpinBlock, _SpinEmbed,
-                   _RoutedBlock, _BiKNNEmbed)
+                   _RoutedBlock, _BiKNNEmbed, matches_window)
 from .geometry import Geometry, _radial_width
 from .ir import Port
 from .irreps import _FlatLayout, _packed
@@ -403,11 +403,12 @@ def _core_source(core):
                 and ("roles" in spec or (
                     (core.embed.window is not None) == (spec.get("sphc", {}).get("init") == "weighted_sum")
                     and core.embed.window_input == spec.get("window_input")
+                    and (core.embed.window is None or matches_window(core.embed, spec))
                     and core.head.source == ("scalar" if source == "x" else source)))
                 and tuple(spec.get("add_embeddings", ())) == core.embed.add_fields
-                and all(block.window_input == spec.get("window_input") and type(block.window) is Envelope
-                        for block in core.blocks),
-                "The actual schedule or head differs from the recipe.")
+                and all(block.cutoff == spec["blocks"][name].get("cutoff") and matches_window(block, spec, block.cutoff)
+                        for name, block in zip(names, core.blocks, strict=True)),
+                "The actual schedule, window or head differs from the recipe.")
     else:
         spec = _named_source(core)
         _expect(type(core.head) in (FeatureHead, ReadoutHead) and core.head.source == "scalar"
@@ -1249,10 +1250,9 @@ class _Pipeline:
         for index, (name, program) in enumerate(programs.items()):
             expected = saved["blocks"].get(name)
             lowered, _ = plan(program, saved["optimize"], fuse_edges=saved["fuse_edges"])
-            description = asdict(lowered)
-            if not lowered.fixed_inputs:
-                description.pop("fixed_inputs")
-            _expect(expected is not None and description == expected["program"],
+            description = lowered.describe()
+            _expect(expected is not None and description == expected["program"]
+                    and description == getattr(self.core.blocks[index], "_recipe_program", None),
                     f"Source block {name} differs from the program used to build this Core.")
             try:
                 with torch.device("cpu"):

@@ -6,7 +6,7 @@ published method, compare the graph builder, the formula and the parameter
 choices on that path. Agreement between a named Enerzyme model and its
 compiled recipe only checks the last step of the port.
 
-The current order-one audit covers **109 YAML files**. Of these, 75 meet
+The current order-one audit covers **110 YAML files**. Of these, 76 meet
 the local sufficient conditions, 29 have a structural risk and five need
 upstream information. Of the 29, 19 have a corresponding mechanism in a
 reference implementation, two depend on the chosen variant (M3GNet and
@@ -17,12 +17,13 @@ Eleven include an optional edit to test on a copy.
 recipes ``channel_mixing``, ``pair_response``, ``species_feedback`` and
 ``weighted_paths`` leave the radial basis unspecified. Their default
 pipelines supply nonzero values at the cutoff. This changes the tallies
-to 75 guarded, 33 risks and one open input radius. On these built
-pipelines, 58 passed all default source requirements of
+to 76 guarded, 33 risks and one open input radius. On these built
+pipelines, 59 passed all default source requirements of
 :doc:`recipe_assessment` and 51 required review. That includes E(3),
 permutation, the gradient and applicable rewrite checks. These counts
-describe structure alone. The independent angular sum in
-``example/compiler/angle_sum.yaml`` contributes one guarded case.
+describe structure alone. The independent examples
+``example/compiler/angle_sum.yaml`` and ``example/compiler/indexed_channels.yaml``
+each contribute one guarded case.
 
 The last open case is XPaiNN. The optional XequiNet embedding supplies
 an unclamped cosine with a zero at 5 Å. For this full-list recipe try

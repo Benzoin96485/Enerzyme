@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -75,6 +75,13 @@ class Program:
     # Output -> (original operator, parameter path). A rewrite that changes
     # the operator must prove that it still represents a plain affine map.
     affine_paths: dict[str, tuple[str, str]] | None = None
+
+    def describe(self):
+        """Keep earlier calibration signatures for programs without fixed inputs."""
+        result = asdict(self)
+        if not self.fixed_inputs:
+            result.pop("fixed_inputs")
+        return result
 
 
 def _require(valid, message):

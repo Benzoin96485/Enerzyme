@@ -86,7 +86,7 @@ def _radial_boundary(target, radial, dynamic):
 
 def inline(core, spec, state, saved, name, target, index):
     from .clouds import lower_clouds
-    from .core import RecipeBlock, _RoutedBlock, _SpinBlock
+    from .core import RecipeBlock, _RoutedBlock, _SpinBlock, matches_window
 
     block = core.blocks[index]
     if "clouds" in spec:
@@ -95,9 +95,9 @@ def inline(core, spec, state, saved, name, target, index):
     extra = tuple((k, p.domain == "edge") for k, p in state.items() if k not in ("x", "v"))
     _require(type(block) is cls and can_inline(block) and block.vectors == ("v" in state)
              and _same(block.extra, extra) and _same(block.fixed_inputs, target.fixed_inputs)
-             and block.cutoff == target.cutoff and block.window_input == spec.get("window_input")
+             and block.cutoff == target.cutoff and matches_window(block, spec, target.cutoff)
              and getattr(block, "route", None) == spec["blocks"][name].get("route"),
-             "Different block, state order, fixed inputs or edge subset.")
+             "Different block, state order, fixed inputs, window or edge subset.")
     optimize = saved["optimize"]
     shared = spec["schedule"].count(name) > 1
     radial, dynamic = split_radial(target) if shared else (None, target)

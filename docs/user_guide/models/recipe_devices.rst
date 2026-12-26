@@ -511,7 +511,7 @@ varied by :math:`3.96\times10^{-7}` on the scaled test, so that
 comparison remained open. Initialization and the synthetic target both
 matter. Inspect the actual loss at several training checkpoints.
 
-On the same pose over 108 YAML definitions, six training controls on
+In the earlier training control over 108 YAML definitions, six training controls on
 each device were inconclusive due to a zero gradient, randomness or
 state changes. At a :math:`10^{-4}` gradient budget five definitions
 exceeded the limit on CPU and three on V100. The other gradient
