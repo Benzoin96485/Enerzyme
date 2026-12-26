@@ -68,6 +68,11 @@ to compare the potential execution time.
 
 * **Inputs.** A dataset is graph JSON, JSON Lines, XYZ, extended XYZ or
   NPZ with ``R[frames,atoms,3]`` and ``z[atoms]``.
+  In NPZ, give molecular charge ``Q`` and spin ``S`` as scalars or
+  one value per frame, optionally with a trailing singleton dimension.
+  Supply ``Q_init_a``, ``S_init_a``, ``cluster_ids`` and ``hoh_o_mask``
+  as ``[atoms]`` or ``[frames,atoms]``. The graph fingerprint includes
+  these inputs. Set them explicitly when comparing electronic states.
   Optional labels are total energy ``E`` and forces ``Fa`` in graph JSON,
   ``energy`` and ``forces`` in extended XYZ, or ``E`` and ``F`` in NPZ.
   The first frame is selected by default. Use ``--all-frames`` explicitly.
@@ -160,6 +165,9 @@ to compare the potential execution time.
   device to the original target pose. For two distance arrays it counts
   :math:`\sum_e |\mathbf{1}_{d_e<r_c}-\mathbf{1}_{d'_e<r_c}|`.
   ``sample.neighborhood`` reports totals by comparison and one witness.
+  With mixed precision, ``distance_dtype`` records any change from the
+  input dtype before the predicate. Forming distances in FP64 does not
+  guarantee an FP64 comparison.
   It sees only supplied candidates. It cannot recover an edge dropped
   before the model, or certify inner caps and subgraphs. An empty list
   or unsupported geometry leaves this measurement unavailable.
@@ -174,8 +182,11 @@ to compare the potential execution time.
   ``z`` and optionally a fixed lattice or one ``cell`` per frame.
   The tool finds crossings along straight segments between frames,
   including exits followed by reentry. The actual path between saved
-  frames can differ. The built-in evaluator rebuilds an uncapped graph
-  on a private FP64 copy. For a radius shared by several paths, an
+  frames can differ. Charge, spin, initial atomic values, group labels
+  and water roles must stay fixed during interpolation. The built-in
+  radius evaluator rebuilds an uncapped graph on a private FP64 copy.
+  For an external cap use :ref:`neighbor-swap-probes` separately.
+  For a radius shared by several paths, an
   observation belongs to the full model. A custom graph needs the
   ``evaluate`` callback of ``calibrate_continuity``.
 * **Cost.** Add ``--device cuda --repeats 20 --mode frozen`` to time
@@ -271,6 +282,80 @@ without evaluating the potential. A positive budget probes the first
 K in time order. Partial coverage prevents a pass and a cumulative
 energy attribution. Missing events carry no evidence of smoothness.
 
+.. _neighbor-swap-probes:
+
+What happens when two neighbors exchange rank?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A radial window can vanish at :math:`r_c` and still assign large
+weights to both neighbors competing for the last slot. For example,
+keep one incoming edge at a carbon atom. Move a hydrogen past an
+oxygen in distance while both remain well inside 5 Å.
+
+.. code-block:: bash
+
+   python - <<'PY'
+   import numpy as np
+   frames = [[[0., 0., 0.], [-d, 0., 0.], [2., 0., 0.]] for d in (1.95, 2.05)]
+   np.savez("replacement.npz", R=frames, z=[6, 1, 8])
+   PY
+   enerzyme assess example/compiler/exchange_windowed.yaml --init-seed 5 \
+       --trajectory replacement.npz --cutoff 5 --max-neighbors 1 \
+       --limit swap_Fa=1e-4 --json
+
+Use a trajectory alone for this test. ``--max-neighbors K`` without a
+trajectory flags a possible discontinuity. It does not truncate the
+graphs used for ordinary label errors. With a trajectory and the
+model's explicit short-range cutoff, the command tests one particular
+policy, the nearest :math:`K` senders **per receiver** inside that radius.
+
+Let :math:`v_a(t),v_b(t)` be displacements to the outgoing and incoming
+senders. Interpolate positions and row lattice vectors linearly over
+one frame interval. Keep the image shifts of both senders. A strict
+reversal brackets a unique root in :math:`(0,1)` of the quadratic
+
+.. math::
+
+   h(t)=\lVert v_a(t)\rVert^2-\lVert v_b(t)\rVert^2.
+
+At that root the evaluator holds the pose and all other input edges
+fixed. It runs a private FP64 model on two directed lists, one with
+:math:`a` and one with :math:`b`. The fields ``swap_E`` and ``swap_Fa``
+are maxima over accepted events of
+
+.. math::
+
+   |E_b-E_a|,\qquad \max_{i,k}|F^b_{ik}-F^a_{ik}|.
+
+For periodic stress, ``swap_stress`` takes the analogous component
+maximum. Use ``--stress`` for a fixed cell. A separate cell per frame
+enables this measurement automatically. Check ``swaps.worst`` for the
+step, fraction, receiver, sender indices and image shifts. Compare
+matched runs using ``--baseline``. The comparison checks the trajectory,
+cap, radius, target and a digest of the measured replacements.
+
+* Only substitutions visible between consecutive saved frames can
+  nominate an event. A switch and immediate return can go undetected.
+  The test measures sensitivity to a graph decision at equal distance.
+  It cannot predict how a particular production neighbor list breaks ties.
+* Inspect ``swaps.exclusions``. Multiple replacements, ambiguous ranks,
+  coincident radial boundaries and simultaneous ties are not isolated
+  interventions. ``--max-probes`` counts candidates in frame-pair and
+  receiver order, including exclusions. Zero counts candidates only.
+  Truncation or no accepted probes leaves ``swap_coverage`` missing.
+  A small observed change never clears the static cap warning.
+* Use a direct short-range split. A separate long-range input, an
+  additional cap, mandatory reverse pairs or a different selection
+  rule needs its own graph builder and intervention.
+
+On the 256 consecutive MD17 aspirin frames used in
+:doc:`recipe_assessment`, a hypothetical cap of 12 yielded 55 isolated
+replacements from 56 candidates. Across three fitted seeds, the median
+maximum force change fell from 18.80 to 10.03 kcal/(mol Å) with the
+window. At a cap of eight it **increased** from 27.03 to 31.91. The
+same window passed the 5 Å radial work budget on all three fits.
+Choose the coverage and limits for each mechanism separately.
+
 .. _contact-input-resolution:
 
 Can the input format resolve the crossing?
@@ -300,9 +385,13 @@ follows.
   Members of a coincident group contribute separately to this count.
 * ``rounded`` counts matches after casting positions and offsets to the
   input dtype and evaluating their distances in FP64.
-* ``resolved`` counts matches using the actual distance layer at input
-  precision. If only this count drops, inspect the norm calculation
-  near the threshold. Each count uses the same geometric reference.
+* ``resolved`` counts matches after the distance layer and any cast
+  before the cutoff comparison. If the predicate uses a narrower
+  ``distance_dtype`` than the graph input, inspect both arithmetic
+  steps. For example, computing :math:`5\pm2\times10^{-8}` Å in
+  FP64 and then converting distances to FP32 still rounds both to
+  5 Å. The strict comparison excludes both. Each count uses the
+  same geometric reference.
 * ``first_unresolved`` gives the step, interpolation fraction, atom pair,
   image and distances. Rows are before and after the crossing. Columns
   are forward and reverse. Nonfinite distances are reported as null.

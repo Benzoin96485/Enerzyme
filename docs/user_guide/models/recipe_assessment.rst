@@ -152,7 +152,9 @@ needs a new accuracy check. For attention, follow the normalization
 denominator too. Tapering the values alone can leave a changing set of
 keys in the denominator. With an external neighbor cap, add
 ``--max-neighbors K`` to the static check to flag possible replacements
-inside the cutoff. See :doc:`recipe_continuity_sources`.
+inside the cutoff. With a trajectory, :ref:`measure the effect of
+swapping one neighbor <neighbor-swap-probes>`. For architecture-specific
+assumptions see :doc:`recipe_continuity_sources`.
 
 What happened after training
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -334,8 +336,13 @@ report per design and seed, compare the attention runs with
 baseline changes. ``summary`` counts lower, tied and higher values
 for **each** quantity. A measured limit violation stays in the
 comparison. Incompatible targets, missing evidence, invalid training
-checks or duplicate weights within one side withhold the summary and
-produce exit code 1. Code 0 means comparable reports. Inspect the
+checks, repeated weights or a design change on either side withhold
+the summary and produce exit code 1. The check includes module layout,
+schedule and non-tensor options such as cutoffs and operator choices.
+Regenerate older reports that identify neither the configuration nor
+the in-memory program and its options. These fingerprints catch common
+mix-ups and do not compare arbitrary Python source or closures.
+Code 0 means comparable reports. Inspect the
 verdicts separately. The identifiers come from you. Verify the split,
 initialization protocol and training effort in your run records.
 Three seeds show the observed spread and cannot establish a population
@@ -650,7 +657,7 @@ Use the result in a workflow
      - Next decision
    * - ``fail``
      - A measured quantity exceeds a supplied limit or a training
-       control finds a non-finite target output or gradient.
+       control finds a non-finite target output, loss or gradient.
      - Inspect ``exceeded`` for budget violations and ``invalid`` for
        failed numerical checks. Read the witness and any missing evidence.
    * - ``review``

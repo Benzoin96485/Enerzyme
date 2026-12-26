@@ -52,9 +52,11 @@ def build(entry, reference=None):
 
 def measure(model, pos, direction, numbers, *, rank_exchange=False):
     radius = model.recipe_spec["cutoff"]
-    mask = np.zeros(len(pos), dtype=bool) if model.recipe_spec.get("roles", {}).get("water") else None
+    inputs = {}
+    if model.recipe_spec.get("roles", {}).get("water"):
+        inputs["hoh_o_mask"] = torch.zeros(len(pos), dtype=torch.bool)
     pairs = Pairs(Atoms(numbers=numbers, positions=pos), radius)
-    evaluate = _pipeline_evaluator(model, numbers, pairs, radius, 1.0, mask)
+    evaluate = _pipeline_evaluator(model, numbers, pairs, radius, 1.0, inputs)
     rows = []
     for h in (1e-3, 1e-6):
         d = h * direction

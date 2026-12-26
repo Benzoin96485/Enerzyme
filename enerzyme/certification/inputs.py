@@ -260,6 +260,38 @@ def _real(value, field):
     return x
 
 
+_ATOM_INPUTS = ("Q_init_a", "S_init_a", "cluster_ids", "hoh_o_mask")
+_GRAPH_INPUTS = ("Q", "S")
+_AUX_INPUTS = (*_ATOM_INPUTS, *_GRAPH_INPUTS)
+
+
+def _npz_inputs(data, frames, atoms, *, fixed=False):
+    """Separate shared from per-frame network inputs without expanding arrays."""
+    import numpy as np
+
+    shared, columns = {}, {}
+    for name in _AUX_INPUTS:
+        if name not in data.files:
+            continue
+        value = data[name]
+        shape = (atoms,) if name in _ATOM_INPUTS else ()
+        if not shape and value.shape == (frames, 1):
+            value = value[:, 0]
+        if value.shape == shape:
+            shared[name] = value
+        elif value.shape == (1, *shape):
+            shared[name] = value[0]
+        elif value.shape != (frames, *shape):
+            raise ValueError(f"Expected {name} with shape {shape} or {(frames, *shape)}.")
+        elif not fixed:
+            columns[name] = value
+        elif frames and np.all(value == value[0]):
+            shared[name] = value[0]
+        else:
+            raise ValueError(f"Contact and swap probes require fixed {name} throughout the trajectory.")
+    return shared, columns
+
+
 def molecular_graph(data):
     """Normalize one molecule or a fixed graph without modifying its tensors.
 
@@ -270,8 +302,7 @@ def molecular_graph(data):
     """
     import torch
 
-    allowed = {"Ra", "Za", "idx_i", "idx_j", "offsets", "N", "batch_seg", "Q", "S", "hoh_o_mask",
-               "Q_init_a", "S_init_a", "cluster_ids"}
+    allowed = {"Ra", "Za", "idx_i", "idx_j", "offsets", "N", "batch_seg", *_AUX_INPUTS}
     if not isinstance(data, dict) or not {"Ra", "Za"} <= data.keys() or data.keys() - allowed:
         raise ValueError("Expected one graph with Ra, Za and no unsupported input fields.")
     x, z = _real(data["Ra"], "Ra"), _indices(data["Za"], "Za")
@@ -300,6 +331,15 @@ def molecular_graph(data):
     if offsets.shape != (len(i), 3):
         raise ValueError("Expected one Cartesian offset per directed edge.")
     graph = dict(Ra=x, Za=z, N=[n], batch_seg=batch, idx_i=i, idx_j=j, offsets=offsets)
+    graph.update(_aux_inputs(data, z))
+    return graph
+
+
+def _aux_inputs(data, z):
+    """Validate shared fields on graphs and at interpolated contact geometries."""
+    import torch
+
+    graph, n = {}, len(z)
     if "cluster_ids" in data:
         labels = _indices(data["cluster_ids"], "cluster_ids")
         if len(labels) != n or labels.min() < 0:
@@ -317,7 +357,7 @@ def molecular_graph(data):
                 ((roles == 0) | ((roles == 1) & (z == 8))).all()):
             raise ValueError("hoh_o_mask must be binary, match Za and mark only water oxygen atoms.")
         graph["hoh_o_mask"] = roles.bool().clone()
-    for key in ("Q", "S"):
+    for key in _GRAPH_INPUTS:
         if key in data:
             value = _real(data[key], key)
             if value.numel() != 1:

@@ -205,6 +205,91 @@ def test_timing_and_missing_evidence(tmp_path):
     assert assess(EXAMPLE, max_neighbors=2)["status"] == "review"
 
 
+def test_npz_preserves_electronic_state_and_atom_roles(tmp_path):
+    from enerzyme.certification.frames import frames
+
+    path = tmp_path / "state.npz"
+    arrays = dict(R=[WATER["Ra"]] * 2, z=WATER["Za"], Q=[[0], [1]], S=1,
+                  hoh_o_mask=[1, 0, 0], cluster_ids=[[0, 1, 1], [1, 0, 0]],
+                  Q_init_a=[-.8, .4, .4], S_init_a=[[0., 1., 0.], [1., 0., 0.]])
+    np.savez(path, **arrays)
+    for i, data in frames(path, None, True, with_labels=True):
+        graph = molecular_graph(data)
+        expected = molecular_graph(dict(WATER, Q=i, S=1, Q_init_a=arrays["Q_init_a"],
+                                        S_init_a=arrays["S_init_a"][i], hoh_o_mask=arrays["hoh_o_mask"],
+                                        cluster_ids=arrays["cluster_ids"][i]))
+        assert graph.keys() == expected.keys()
+        for k in expected:
+            torch.testing.assert_close(graph[k], expected[k])
+    np.savez(path, **{k: arrays[k] for k in ("R", "z", "Q")})
+    with pytest.raises(ValueError, match="fixed Q"):
+        assess(EXAMPLE, trajectory=path, cutoff=5.)
+    for name in ("S", "Q_init_a", "cluster_ids", "hoh_o_mask"):
+        np.savez(path, **dict(arrays, **{name: np.zeros((2, 4))}))
+        with pytest.raises(ValueError, match=name):
+            next(frames(path, None, True, with_labels=True))
+
+
+def test_npz_charge_controls_tensornet_verdict_and_pairing(tmp_path):
+    from enerzyme.diagnostics import compare_assessments
+
+    model = load_model("tensornet", init_seed=7, dtype=torch.float32, block_backend="recipe").eval()
+    del model._certification_source
+    graph = molecular_graph(dict(WATER, Q=0.))
+    for k, value in graph.items():
+        if isinstance(value, torch.Tensor) and value.is_floating_point():
+            graph[k] = value.float()
+    graph["Ra"].requires_grad_()
+    forces = model(graph)["Fa"].detach().numpy()
+    path = tmp_path / "charged.npz"
+
+    def check(charge):
+        np.savez(path, R=[WATER["Ra"]], z=WATER["Za"], F=[forces], Q=[charge])
+        return assess(model, dataset=path, limits={"force_mae": 1.e-7})
+
+    neutral, ion = check(0), check(1)
+    assert neutral["status"] == "pass" and ion["exceeded"] == ["force_mae"]
+    direct = assess(model, dataset=dict(WATER, Q=1., Fa=forces), limits={"force_mae": 1.e-7})
+    assert compare_assessments(direct, ion)["candidate_minus_baseline"]["force_mae"] == 0
+    with pytest.raises(ValueError, match="graphs_sha256"):
+        compare_assessments(neutral, ion)
+
+
+def test_swap_cli_forwards_fixed_state_and_distinguishes_review(tmp_path, monkeypatch, capsys):
+    from enerzyme.models.mp import calibration
+
+    path = tmp_path / "exchange.npz"
+    np.savez(path, R=[[[0., 0., 0.], [-d, 0., 0.], [2., 0., 0.]] for d in (1.95, 2.05)],
+             z=[6, 1, 8], Q=[1., 1.], S=0., hoh_o_mask=[0, 0, 1])
+    observed = []
+    original = calibration._copy_model
+
+    def copy(model):
+        clone = original(model)
+
+        def check(module, args):
+            data, = args
+            observed.append((data["Q"].item(), data["S"].item(), data["hoh_o_mask"].tolist()))
+
+        clone.register_forward_pre_hook(check)
+        return clone
+
+    monkeypatch.setattr(calibration, "_copy_model", copy)
+    args = ["enerzyme", "assess", str(EXAMPLE.with_name("exchange_windowed.yaml")),
+            "--json", "--init-seed", "5", "--trajectory", str(path), "--cutoff", "5",
+            "--max-neighbors", "1", "--limit", "swap_Fa=0", "--require-pass"]
+    monkeypatch.setattr(sys, "argv", args)
+    assert main() == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["exceeded"] == ["swap_Fa"] and report["swaps"]["probed"] == 1
+    assert observed == [(1., 0., [False, False, True])] * 2
+    monkeypatch.setattr(sys, "argv", [*args, "--max-probes", "0"])
+    assert main() == 1
+    review = json.loads(capsys.readouterr().out)
+    assert review["status"] == "review" and "swap_coverage" in review["missing"]
+    assert "swap_Fa" not in review["metrics"] and len(observed) == 2
+
+
 def test_strict_checkpoint_observations_and_mae(tmp_path):
     model = load_model(EXAMPLE, init_seed=12, dtype=torch.double)
     ckpt = tmp_path / "data.pt"
@@ -358,6 +443,29 @@ def test_paired_fits_retain_budget_failures_and_block_incomplete_comparisons(tmp
     assert "2.baseline" in summarize(duplicate, [metric])["incomplete"]
     pairs[1][2]["sample"]["target"] = {"device": "another"}
     assert not summarize(pairs, [metric])["summary"]
+
+
+def test_python_fits_differ_even_with_identical_parameter_counts_and_names():
+    from example.compiler.paired import summarize
+
+    def measured(seed, taper):
+        model = load_model(design(taper), init_seed=seed)
+        del model._certification_source  # a caller supplying an in-memory pipeline
+        return assess(model, dataset=dict(WATER, E=20.))
+
+    pairs = [(i, measured(i, False), measured(i + 2, True)) for i in (1, 2)]
+    metric = ["energy_mae_per_atom"]
+    a, b = pairs[0][1:]
+    assert a["trainable_parameters"] == b["trainable_parameters"]
+    assert a["model"]["architecture"] == b["model"]["architecture"]
+    assert a["model"]["options_sha256"] != b["model"]["options_sha256"]
+    assert summarize(pairs, metric)["summary"]
+    crossed = [pairs[0], (2, pairs[1][2], pairs[1][1])]
+    assert set(summarize(crossed, metric)["incomplete"]) == {"2.baseline", "2.candidate"}
+    for _, left, right in pairs:
+        for report in (left, right):
+            del report["model"]["options_sha256"]
+    assert not summarize(pairs, metric)["summary"]
 
 
 def test_reference_device_compares_original_pose_and_checks_once_per_stream(monkeypatch):

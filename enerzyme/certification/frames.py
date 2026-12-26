@@ -7,7 +7,7 @@ from os import PathLike
 from pathlib import Path
 
 from .api import _evaluate, _graph_metadata, _resolve, _validate_options, certify
-from .inputs import molecular_graph
+from .inputs import _npz_inputs, molecular_graph
 from .journal import _decode, _digest
 
 
@@ -27,7 +27,7 @@ def _npz_graphs(path, sparse, stress=False):
         cells = box.get("cell")
         if cells is not None and cells.shape not in ((3, 3), (len(xyz), 3, 3)):
             raise ValueError("Use cell[3, 3] or cell[frames, 3, 3] with row lattice vectors.")
-        labels = {}
+        shared, columns = _npz_inputs(d, len(xyz), len(z))
         shapes = [("E", "E", (len(xyz),)), ("F", "Fa", xyz.shape)]
         if stress:
             shapes.append(("stress", "stress", (len(xyz), 3, 3)))
@@ -38,11 +38,11 @@ def _npz_graphs(path, sparse, stress=False):
                     y = y[:, 0]
                 if y.shape != shape:
                     raise ValueError(f"Expected {key} with shape {shape}.")
-                labels[dest] = y
+                columns[dest] = y
         for i, positions in enumerate(xyz):
             if cells is not None and cells.ndim == 3:
                 box["cell"] = cells[i]
-            yield dict(Ra=positions, Za=z, **box, **{k: v[i] for k, v in labels.items()})
+            yield dict(Ra=positions, Za=z, **box, **shared, **{k: v[i] for k, v in columns.items()})
 
 
 def _read(path, with_labels=False, sparse=False, stress=False):

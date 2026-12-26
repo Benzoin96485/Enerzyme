@@ -32,9 +32,12 @@ def summarize(pairs, metrics):
             if report.get("invalid") or report.get("missing"):
                 problems[f"{key}.{side}"] = "Invalid or missing measurements."
             ref = first.setdefault(side, report)
+            if not (model.get("config_sha256") or (model.get("program_sha256") and model.get("options_sha256"))):
+                problems[f"{key}.{side}"] = "Missing model definition. Reassess with this version."
             if (ref["trainable_parameters"] != report["trainable_parameters"]
                     or any(ref["model"].get(k) != model.get(k) for k in
-                           ("architecture", "config_sha256", "ff_id", "block_backend", "test_mode", "weights"))):
+                           ("architecture", "config_sha256", "program_sha256", "options_sha256",
+                            "ff_id", "block_backend", "test_mode", "weights"))):
                 problems[f"{key}.{side}"] = "Model definition or weight selection changed."
         try:
             # Validate the same experimental setting across and within pairs.

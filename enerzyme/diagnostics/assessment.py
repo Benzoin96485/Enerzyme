@@ -28,6 +28,7 @@ METRICS = (
     *_POSE_LIMITS,
     "energy_mae_per_atom", "force_mae", "symmetry_E", "symmetry_Fa", "repeat_E", "repeat_Fa", "cutoff_flips",
     "contact_work", "contact_dF", "contact_dstress", "contact_unresolved", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
+    "swap_E", "swap_Fa", "swap_stress",
     "stress_mae", "symmetry_stress", "repeat_stress", "device_stress",
     "kernel_E", "kernel_Fa", "kernel_stress",
     "device_dL", "repeat_dL", "fp64_dL", "fp64_repeat_dL", "batch_E", "batch_Fa", "batch_cross_Fa",
@@ -59,9 +60,14 @@ def _boundaries(report):
 class _CutoffMonitor:
     """Track edge membership at the first strict cutoff using the actual prepared inputs."""
 
-    def __init__(self, prefix):
+    def __init__(self, model, prefix):
+        from ..models.mp.recipe.contacts import _cutoff_dtype
+        from ..models.mp.recipe.precision_report import _format
+
         self.distance, layer = prefix
         self.cutoff = float(layer.cutoff_sr)
+        self.input_dtype = _format(model)[1]
+        self.distance_dtype = _cutoff_dtype(model, self.input_dtype)
         self.totals = Counter()
         self.maximum = 0
         self.witness = None
@@ -82,10 +88,11 @@ class _CutoffMonitor:
                     args["Ra"], args["idx_i"], args["idx_j"], args["offsets"]
                 )["Dij"]
 
-        dist = lengths(data)
+        dist = lengths(data).to(dtype=self.distance_dtype)
         if label == "identity":
             self.base = dist
-            # Compare the deployed input conversion to the supplied coordinates.
+            # Keep the supplied FP64 reference independent of both the
+            # coordinate conversion and the optional post-geometry cast.
             label = "input_precision"
             previous = lengths(self.graph)
         else:
@@ -102,8 +109,11 @@ class _CutoffMonitor:
                                 before=float(previous[edge]), after=float(dist[edge]))
 
     def report(self):
-        return dict(cutoff=self.cutoff, directed_flips=dict(self.totals), witness=self.witness,
-                    scope="first strict cutoff on the supplied candidates")
+        result = dict(cutoff=self.cutoff, directed_flips=dict(self.totals), witness=self.witness,
+                      scope="first strict cutoff on the supplied candidates")
+        if self.distance_dtype != self.input_dtype:
+            result["distance_dtype"] = str(self.distance_dtype)
+        return result
 
 
 def _gradient_probe(model, graph, frame, scale):
@@ -315,8 +325,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     pending = []
     gradients = {} if mode == "train" else None
     ref = _format(reference) if reference is not None else None
-    prefix = direct_range(model) if not hasattr(model, "precision_input_dtype") else None
-    monitor = _CutoffMonitor(prefix) if prefix else None
+    prefix = direct_range(model)
+    monitor = _CutoffMonitor(model, prefix) if prefix else None
     needs_cell, incomplete = requires_cell(model), None
     check_pairs = bool(input_pair_consumers(model))
     probe = None
@@ -526,20 +536,22 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     return result, metrics
 
 
-def _contacts(model, trajectory, cutoff, scale, max_probes, external, stress):
+def _contacts(model, trajectory, cutoff, scale, max_probes, external, stress, max_neighbors):
     from ..models.mp.recipe.contacts import _calibrate_file
     from ..models.mp.precision_identity import numerical_target
     from ..models.mp.recipe.precision_report import _format
 
     result = _calibrate_file(model, trajectory, cutoff=cutoff, energy_scale=scale, suggest=True,
-                             max_probes=max_probes, external_cutoff=external, stress=stress)
-    observations = result.pop("calibration")
+                             max_probes=max_probes, external_cutoff=external, stress=stress, max_neighbors=max_neighbors)
+    observations = result.pop("swaps" if max_neighbors is not None else "calibration")
     observations.update(target=numerical_target(_format(model)[0]), dtype="torch.float64")
     with Path(trajectory).open("rb") as stream:
         checksum = sha256()
         for block in iter(lambda: stream.read(1024**2), b""):
             checksum.update(block)
     observations["trajectory_sha256"] = checksum.hexdigest()
+    if max_neighbors is not None:
+        return result, observations
     measurements = observations.pop("measurements")
     for key in ("checks", "balance", "above_tolerance", "energy_tolerance", "force_tolerance"):
         observations.pop(key)
@@ -636,8 +648,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         raise ValueError("Frame selection, timing and device comparisons require a dataset.")
     if (cutoff is not None or max_probes is not None) and trajectory is None:
         raise ValueError("Select a trajectory before choosing a contact cutoff or budget.")
-    if max_neighbors is not None and trajectory is not None:
-        raise ValueError("Capped neighbor lists need a graph-aware calibrate_continuity callback.")
+    if max_neighbors is not None and trajectory is not None and (cutoff is None or dataset is not None):
+        raise ValueError("Use a trajectory with an explicit cutoff and no dataset to probe directed neighbor swaps.")
     limits = dict(limits or {})
     if (dataset is not None and limits.keys() & set(_POSE_LIMITS)
             or mode == "train" and {"fp64_dL", "fp64_repeat_dL"} & limits.keys()):
@@ -677,6 +689,12 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                 or getattr(model, "layer_plan", None) is not None)
     proof = certify(model, symmetry=symmetry, observables=observables, permutation=True,
                     gradient_consistency=True, verify_rewrites=compiled)
+    from ..models.mp.fusion_cost import program_signature
+    from ..models.mp.precision_identity import options_digest
+
+    # Two Python-built models can have the same name, parameter shapes
+    # and even checkpoint tensors but use different message equations.
+    proof.metadata.update(program_sha256=program_signature(model), options_sha256=options_digest(model))
     params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     weights_source = proof.metadata.setdefault("weights", "caller supplied")
     report = dict(schema=1, model=proof.metadata, trainable_parameters=params, symmetry=symmetry,
@@ -694,18 +712,24 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     metrics = {}
     missing = []
     if trajectory is not None:
-        boundary, obs = _contacts(model, trajectory, cutoff, energy_scale, max_probes, external, stress)
-        report["contacts"] = obs
-        if obs["coverage"] != "complete":
-            missing.append("contact_coverage")
-        elif "input_resolution" in obs:
-            bracket = obs["input_resolution"]["summary"][-1]
-            metrics["contact_unresolved"] = bracket["tested"] - bracket["resolved"]
-        if obs["isolated"] or obs["coincident_groups"]:
-            fine = obs["summary"][-1]
-            metrics.update(contact_work=fine["max_jump"], contact_dF=fine["max_dF"])
-            if "max_dstress" in fine:
-                metrics["contact_dstress"] = fine["max_dstress"]
+        boundary, obs = _contacts(model, trajectory, cutoff, energy_scale, max_probes, external, stress, max_neighbors)
+        if max_neighbors is not None:
+            report["swaps"] = obs
+            if not obs["probed"] or obs["examined"] != obs["replacements"]:
+                missing.append("swap_coverage")
+            metrics.update({k: v[k] for k, v in obs["worst"].items()})
+        else:
+            report["contacts"] = obs
+            if obs["coverage"] != "complete":
+                missing.append("contact_coverage")
+            elif "input_resolution" in obs:
+                bracket = obs["input_resolution"]["summary"][-1]
+                metrics["contact_unresolved"] = bracket["tested"] - bracket["resolved"]
+            if obs["isolated"] or obs["coincident_groups"]:
+                fine = obs["summary"][-1]
+                metrics.update(contact_work=fine["max_jump"], contact_dF=fine["max_dF"])
+                if "max_dstress" in fine:
+                    metrics["contact_dstress"] = fine["max_dstress"]
     else:
         boundary = explain_continuity(model, suggest=True, max_neighbors=max_neighbors, external_cutoff=external)
     report["continuity"] = _boundaries(boundary)
@@ -793,7 +817,7 @@ def compare_assessments(baseline, candidate):
                 or type(r.get("trainable_parameters")) is not int or "symmetry" not in r
                 or not all(isinstance(r.get(name), dict) for name in ("limits", "metrics", "contracts", "continuity"))
                 or any(not isinstance(v, dict) or "status" not in v for v in (*r["contracts"].values(), r["continuity"]))
-                or any(not isinstance(r.get(name, {}), dict) for name in ("sample", "contacts"))
+                or any(not isinstance(r.get(name, {}), dict) for name in ("sample", "contacts", "swaps"))
                 or not isinstance(r.get("contacts", {}).get("input_resolution", {}), dict)
                 or not isinstance(r.get("sample", {}).get("timing", {}), dict)
                 or any(k not in (*METRICS, *_ACTION_METRICS) or type(v) not in (float, int) or not math.isfinite(v) or v < 0
@@ -823,8 +847,18 @@ def compare_assessments(baseline, candidate):
                 any(k not in x or x[k] != y.get(k)
                     for k in ("trajectory_sha256", "cutoff", "input_pairs", "graph", "events", "target", "dtype"))):
             raise ValueError("Use the same fully probed contact trajectory, cutoff and target.")
-        if x.get("input_resolution", {}).get("dtype") != y.get("input_resolution", {}).get("dtype"):
-            raise ValueError("Use the same input precision for contact probes.")
+        def precision(contact):
+            steps = contact.get("input_resolution", {})
+            dtype = steps.get("dtype")
+            return dtype, steps.get("distance_dtype", dtype)
+
+        if precision(x) != precision(y):
+            raise ValueError("Use the same input precision and distance arithmetic for contact probes.")
+    x, y = baseline.get("swaps", {}), candidate.get("swaps", {})
+    if x or y:
+        if not x.get("probed") or any(k not in x or x[k] != y.get(k) for k in (
+                "trajectory_sha256", "cutoff", "max_neighbors", "probed", "probes_sha256", "target", "dtype")):
+            raise ValueError("Use the same neighbor swap probes, input cap and target.")
     if baseline["metrics"].keys() != candidate["metrics"].keys():
         raise ValueError("Missing comparison evidence. Check weights, labels and timing options.")
     delta = {k: v - baseline["metrics"][k] for k, v in candidate["metrics"].items()}
@@ -858,10 +892,10 @@ def add_arguments(subparsers):
                         help="compare FP32 predictions with FP64, split force errors and check gradients in train mode")
     parser.add_argument("--baseline", type=Path, help="compare with a saved assessment using the same limits and inputs")
     parser.add_argument("--trajectory", type=Path, help="NPZ with unwrapped R, z and optional fixed or time-dependent cell")
-    parser.add_argument("--cutoff", type=float, help="which reported atomic boundary to probe")
+    parser.add_argument("--cutoff", type=float, help="atomic boundary to probe, or external swap radius with --max-neighbors")
     parser.add_argument("--graph-radius", type=float, help="build uncapped sparse inputs, declare an external list radius")
-    parser.add_argument("--max-probes", type=int, help="probe at most this many crossings, zero counts only")
-    parser.add_argument("--max-neighbors", type=int, help="include a cap in the static topology check")
+    parser.add_argument("--max-probes", type=int, help="limit examined crossings or replacement candidates, zero counts only")
+    parser.add_argument("--max-neighbors", type=int, help="flag a cap or probe directed swaps with --trajectory and --cutoff")
     label_arguments(parser, stress=True)
     parser.add_argument("--repeats", type=int, default=0, help="enable synchronized measurements per graph or training batch")
     parser.add_argument("--mode", choices=("frozen", "eval", "train", "md"), default="frozen",
@@ -901,13 +935,22 @@ def _summary(report):
         row = issue["witness"]
         cause = " ".join(filter(None, (row.get("role"), row["reason"])))
         lines.append(f"  {cause}  {' -> '.join(row.get('path', []))}  {issue['advice'] or ''}".rstrip())
+    if "swaps" in report:
+        obs = report["swaps"]
+        lines.append(f"Directed rank-{obs['max_neighbors']} swaps  {obs['probed']}/{obs['replacements']} tested"
+                     f"  {obs['excluded']} excluded, {obs['replacements'] - obs['examined']} unexamined")
+        if obs["exclusions"]:
+            lines.append("  " + "  ".join(f"{k}={v}" for k, v in obs["exclusions"].items()))
     if "contacts" in report:
         obs = report["contacts"]
         lines.append(f"Isolated crossings  {obs['isolated']}/{obs['events']} ({obs['coverage']})")
         if "input_resolution" in obs:
             resolution = obs["input_resolution"]
+            fmt = resolution["dtype"]
+            if "distance_dtype" in resolution:
+                fmt += " -> " + resolution["distance_dtype"]
             for row in resolution["summary"]:
-                lines.append(f"  {resolution['dtype']}  eps={row['eps']:g}  resolved {row['resolved']}/{row['tested']}"
+                lines.append(f"  {fmt}  eps={row['eps']:g}  resolved {row['resolved']}/{row['tested']}"
                              f"  (rounded inputs in FP64 {row['rounded']}/{row['tested']})")
         if obs["coincident_groups"]:
             lines.append(f"  Measured together  {obs['coincident_groups']} group(s)  individual jumps unresolved")

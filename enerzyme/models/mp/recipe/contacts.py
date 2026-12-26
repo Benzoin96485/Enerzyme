@@ -224,8 +224,16 @@ def probe_events(pairs, frames, evaluate, *, other_radii=(), events=None):
     return events
 
 
+def _cutoff_dtype(model, input_dtype):
+    """Precision seen by the strict predicate after a direct distance layer."""
+    # BaseFFCore can narrow every geometry field between the first two
+    # layers, including the lengths used to select the short-range graph.
+    boundary = getattr(model, "_precision_after_geometry", None)
+    return input_dtype if boundary is None else boundary.dtype
+
+
 def _input_resolution(model, events, states, cell, cutoff):
-    """Check both directed copies of each crossing at the graph input precision."""
+    """Replay both directions through the first strict cutoff, including graph casts."""
     import torch
     from ..fusion import direct_range
     from .precision_report import _format
@@ -239,6 +247,7 @@ def _input_resolution(model, events, states, cell, cutoff):
         return None
     if dtype not in (torch.float32, torch.float64):
         return None
+    distance_dtype = _cutoff_dtype(model, dtype)
     summary = []
     for index, eps in enumerate(_PROBES):
         cases = [(r, m) for r in events if r["probes"][index]["isolated"] for m in r.get("group", [r])]
@@ -266,14 +275,17 @@ def _input_resolution(model, events, states, cell, cutoff):
         expected = torch.tensor([m["leaving"] for _, m in cases], device=device)
         inside = torch.stack((expected, ~expected), 1)[:, :, None]
 
-        def check(coords, images):
-            distance = prefix[0].get_output(coords, i, i ^ 1, images)["Dij"].reshape(-1, 2, 2)
+        def check(coords, images, comparison_dtype):
+            raw = prefix[0].get_output(coords, i, i ^ 1, images)["Dij"]
+            distance = raw.to(dtype=comparison_dtype).reshape(-1, 2, 2)
             good = (torch.isfinite(distance) & ((distance < cutoff) == inside)).all(dim=(1, 2))
             return good.cpu().numpy(), distance
 
-        resolved, distances = check(pos, offsets)
-        rounded = resolved if dtype == torch.float64 else check(
-            pos.double(), None if offsets is None else offsets.double()
+        resolved, distances = check(pos, offsets, distance_dtype)
+        # Isolate input rounding by evaluating the stored coordinates and
+        # image offsets in FP64 without narrowing the resulting distances.
+        rounded = resolved if dtype == distance_dtype == torch.float64 else check(
+            pos.double(), None if offsets is None else offsets.double(), torch.float64
         )[0]
         row = dict(eps=eps, tested=len(cases), rounded=int(rounded.sum()), resolved=int(resolved.sum()))
         if not resolved.all():
@@ -286,7 +298,11 @@ def _input_resolution(model, events, states, cell, cutoff):
                 distances=d.tolist() if torch.isfinite(d).all() else None,
             )
         summary.append(row)
-    return dict(dtype=str(dtype), summary=summary) if summary else None
+    if summary:
+        result = dict(dtype=str(dtype), summary=summary)
+        if distance_dtype != dtype:
+            result["distance_dtype"] = str(distance_dtype)
+        return result
 
 
 def balance(data, events):
@@ -309,7 +325,7 @@ def balance(data, events):
     )
 
 
-def _pipeline_evaluator(model, numbers, pairs, radius, scale, hoh_o_mask=None):
+def _pipeline_evaluator(model, numbers, pairs, radius, scale, inputs):
     """Isolate training state, precision, mode and gradients from probing."""
     import torch
     from ..calibration import _copy_model
@@ -319,14 +335,17 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale, hoh_o_mask=None):
     probe = _copy_model(model).double().eval().requires_grad_(False)
     device = next(probe.parameters(), torch.empty(0)).device
     z = torch.tensor(numbers, device=device, dtype=torch.long)
-    mask = None if hoh_o_mask is None else torch.tensor(hoh_o_mask, device=device, dtype=torch.bool)
+    inputs = {k: value.to(device=device) for k, value in inputs.items()}
 
-    def evaluate(frames, cells=None):
+    def evaluate(frames, cells=None, *, directed=None):
         energies, forces, stresses = [], [], []
         for index, frame in enumerate(frames):
             cell = None if cells is None else cells[index]
-            state = frame if cell is None else np.vstack((frame, cell))
-            edges, offsets = pairs.directed(pairs.active(state, radius), cell)
+            if directed is None:
+                state = frame if cell is None else np.vstack((frame, cell))
+                edges, offsets = pairs.directed(pairs.active(state, radius), cell)
+            else:
+                edges, offsets = directed[index]
             source, target = edges
             order = np.lexsort((source, target))
             x = torch.tensor(frame, device=device, dtype=torch.float64, requires_grad=True)
@@ -338,8 +357,7 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale, hoh_o_mask=None):
                 idx_i=torch.as_tensor(target[order], device=device),
                 idx_j=torch.as_tensor(source[order], device=device),
             )
-            if mask is not None:
-                data["hoh_o_mask"] = mask
+            data.update(inputs)
             if pairs.periodic:
                 data["offsets"] = torch.as_tensor(offsets[order], device=device)
             with torch.enable_grad():
@@ -401,7 +419,9 @@ def _intervals(x, *, outer=None):
 
 
 def _calibrate_file(model, path, *, energy_balance=False, **options):
-    """Read only the geometry and explicitly requested energy history."""
+    """Read geometry, fixed network inputs and explicitly requested energy history."""
+    from ....certification.inputs import _npz_inputs
+
     with np.load(path, allow_pickle=False) as data:
         required = {"R", "z"}
         if energy_balance:
@@ -415,9 +435,13 @@ def _calibrate_file(model, path, *, energy_balance=False, **options):
             if (pbc.shape not in ((), (3,)) or pbc.dtype.kind not in "biu"
                     or not np.all(pbc == int("cell" in data.files))):
                 raise ValueError("Contact probes require an isolated molecule or fully periodic cells.")
+        x, z = data["R"], data["z"]
+        if x.ndim != 3 or z.ndim != 1:
+            raise ValueError("Expected R[frames, atoms, 3] and z[atoms].")
+        inputs, _ = _npz_inputs(data, len(x), len(z), fixed=True)
         return calibrate_continuity(
-            model, data["R"], atomic_numbers=data["z"], cell=data.get("cell"),
-            hoh_o_mask=data.get("hoh_o_mask"), total_energy=data["U"] + data["K"] if energy_balance else None,
+            model, x, atomic_numbers=z, cell=data.get("cell"), graph_inputs=inputs,
+            total_energy=data["U"] + data["K"] if energy_balance else None,
             **options,
         )
 
@@ -429,6 +453,7 @@ def calibrate_continuity(
     atomic_numbers=None,
     cell=None,
     hoh_o_mask=None,
+    graph_inputs=None,
     cutoff=None,
     evaluate=None,
     energy_scale=1.0,
@@ -451,6 +476,11 @@ def calibrate_continuity(
     separately checks both directed contact distances at the graph input
     precision. It does not evaluate the network or rebuild an external list.
     For water-dependent role graphs supply the fixed oxygen mask hoh_o_mask.
+    graph_inputs can supply fixed Q, S, Q_init_a, S_init_a, cluster_ids
+    and hoh_o_mask for the built-in evaluator.
+    With both max_neighbors and an explicit cutoff, the built-in
+    evaluator tests directed nearest-neighbor replacements at equal
+    distance. Results are under swaps instead of radius calibration.
     A custom evaluate(batch) must return energies [B] and forces [B,N,3]
     in mutually consistent units, rebuilding its own graph for each frame.
     With one cell per frame or stress=True, evaluate(positions, cells)
@@ -459,8 +489,10 @@ def calibrate_continuity(
     of the optional absolute tolerances must match the returned predictions.
 
     Scores are for the entire model at a radius, not for individual paths.
-    With max_probes, count all events but probe only the first K in time
-    order. Set it to zero for a geometric census with no network calls.
+    With max_probes, count all events but examine only the first K radius
+    crossings in time order or K swap candidates in frame and receiver
+    order. Excluded candidates consume the same budget. Set it to zero
+    for a geometric census with no network calls.
     A zero event count carries no evidence. Hessian continuity is static only.
     """
     from itertools import islice
@@ -506,14 +538,28 @@ def calibrate_continuity(
     z = np.asarray(atomic_numbers)
     if z.shape != (x.shape[1],) or not np.issubdtype(z.dtype, np.integer) or np.any(z <= 0):
         raise ValueError("expected positive integer atomic numbers for each atom")
+    from ....certification.inputs import _AUX_INPUTS, _aux_inputs
+
+    inputs = {} if graph_inputs is None else dict(graph_inputs)
     if hoh_o_mask is not None:
-        hoh_o_mask = np.asarray(hoh_o_mask)
-        if (
-            evaluate is not None
-            or hoh_o_mask.shape != z.shape
-            or not np.all((hoh_o_mask == 0) | ((hoh_o_mask == 1) & (z == 8)))
-        ):
-            raise ValueError("hoh_o_mask must mark fixed oxygen atoms for built-in evaluation")
+        if "hoh_o_mask" in inputs:
+            raise ValueError("Provide hoh_o_mask only once.")
+        inputs["hoh_o_mask"] = hoh_o_mask
+    if inputs.keys() - set(_AUX_INPUTS) or (inputs and evaluate is not None):
+        raise ValueError("Use only supported fixed graph_inputs with the built-in evaluator.")
+    if inputs:
+        import torch
+
+        inputs = _aux_inputs(inputs, torch.as_tensor(z))
+    if max_neighbors is not None and evaluate is None and cutoff is not None:
+        from .neighbor_swaps import probe_swaps
+
+        if any(v is not None for v in (total_energy, energy_tolerance, force_tolerance, external_cutoff)):
+            raise ValueError("Swap probes do not support a second radius, energy balance or contact tolerances.")
+        report["swaps"] = probe_swaps(
+            model, report, x, z, cell, inputs, max_neighbors, cutoff, energy_scale, max_probes, stress
+        )
+        return report
     # All these incidences are rebuilt by the pipeline from the full parent
     # list. Several legs can refer to a single physical crossing.
     atomic = {
@@ -572,7 +618,7 @@ def calibrate_continuity(
             if stress:
                 rows = list(_strain_events(rows))
             evaluator = evaluate if evaluate is not None else _pipeline_evaluator(
-                model, z, pairs, radius, energy_scale, hoh_o_mask
+                model, z, pairs, radius, energy_scale, inputs
             )
             probe_events(pairs, frames, evaluator, other_radii=cutoffs - {cutoff}, events=rows)
             for row in rows:

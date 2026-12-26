@@ -426,6 +426,9 @@ are finite. The original `eSCN setup <https://proceedings.mlr.press/v202/passaro
 used a cap of 20. `eSEN section 5.3 <https://arxiv.org/pdf/2502.12147#page=5>`_
 studies this switch and the cutoff envelope separately. A paper's cap is
 never inferred from a model name.
+For a directed nearest-neighbor cap, the
+:ref:`equal-distance test <neighbor-swap-probes>` keeps the pose and
+all remaining edges fixed.
 
 This audit covers local topology changes visible in the recipe. It cannot
 certify the entire potential, arbitrary preprocessing or readouts, the
@@ -527,11 +530,13 @@ coverage. The measured effect belongs to the whole model at that radius.
 verdict stays unchanged. The default evaluator uses a private copy of
 an atomic pipeline. It retains the parent list and rebuilds uncapped
 triplet, bond-angle and named views for each displacement. Several paths
-can therefore refer to one event. For capped graphs or other topologies pass
-``evaluate(batch)`` in Python to rebuild the actual model inputs for
-each frame. Return energies of shape ``[B]`` and forces of shape
-``[B, N, 3]``. This still probes atomic radius crossings. Neighbor swaps
-inside the cutoff and changes of fragment membership require separate tests.
+can therefore refer to one event. For a custom graph pass
+``evaluate(batch)`` in Python to rebuild the actual inputs at each
+radius probe. Return energies of shape ``[B]`` and forces of shape
+``[B, N, 3]``. This callback still probes atomic radius crossings.
+Use the built-in evaluator with ``max_neighbors`` and ``cutoff`` for
+directed substitutions. Changes of fragment membership require
+separate tests.
 
 When a standalone recipe lacks an input condition
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
