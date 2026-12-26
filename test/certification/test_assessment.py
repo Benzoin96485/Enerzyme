@@ -1142,15 +1142,24 @@ def test_md_kernel_comparison_is_same_device_and_budgeted(monkeypatch):
     row, = sample["timing"]["graphs"]
     assert row["frame"] == 1 and row["disabled"]["median_ms"] > 0
     assert sample["timing"]["median_speedup"] == row["disabled"]["median_ms"] / row["median_ms"]
-    assert "paired speedup" in assessment._summary(report)
+    assert sample["kernel_dispatch"] == "untraced"
+    for ratio, interpretation in ((.8, "enabled slower"), (1., "tie"), (1.2, "enabled faster")):
+        sample["timing"]["median_speedup"] = ratio
+        text = assessment._summary(report)
+        assert "Kernel dispatch was not traced" in text
+        assert "disabled/enabled" in text and interpretation in text
     with pytest.raises(ValueError, match="dataset"):
         assess(design(), mode="md")
 
 
 def test_md_kernel_stress_uses_the_same_periodic_inputs():
+    from enerzyme.diagnostics.assessment import _summary
+
     report = assess(design(), dataset=dict(WATER, cell=8 * np.eye(3)), graph_radius=5.1, mode="md", stress=True)
     assert report["metrics"]["kernel_stress"] == 0.
     assert report["sample"]["kernel_witnesses"]["kernel_stress"] == 0
+    assert report["sample"]["kernel_dispatch"] == "untraced" and "timing" not in report["sample"]
+    assert "Kernel dispatch was not traced" in _summary(report)
 
 
 @pytest.mark.parametrize("periodic", [False, True])
@@ -1166,6 +1175,7 @@ def test_training_gradients_are_checked_separately_from_force_outputs(monkeypatc
     before = torch.get_rng_state()
     baseline = assess(source, **opts)
     assert baseline["metrics"]["repeat_dL"] == baseline["metrics"]["device_dL"] == 0.
+    assert ("sum(stress^2)" in _summary(baseline)) == periodic
     original = benchmark._training_gradients
 
     def perturbed(*args, **kwargs):
@@ -1186,6 +1196,39 @@ def test_training_gradients_are_checked_separately_from_force_outputs(monkeypatc
     assert control["worst"]["name"] in _summary(report)
     assert source.training and all(p.grad is None for p in source.parameters())
     assert torch.equal(torch.get_rng_state(), before)
+
+
+def test_training_objective_is_explicit_even_with_matching_labels(tmp_path):
+    from enerzyme.diagnostics.assessment import _summary, compare_assessments
+
+    path = EXAMPLE.with_name("angle_sum.yaml")
+    model = load_model(path, init_seed=105, dtype=torch.double)
+    checkpoint = tmp_path / "model.pt"
+    torch.save(model.state_dict(), checkpoint)
+    graph = molecular_graph(WATER)
+    graph["Ra"].requires_grad_()
+    out = model(graph)
+    frame = dict(WATER, E=out["E"].item(), Fa=out["Fa"].detach())
+    opts = dict(checkpoint=checkpoint, dataset=frame, mode="train", dtype=torch.double)
+    default = assess(path, **opts)
+    assert default["metrics"]["energy_mae_per_atom"] == default["metrics"]["force_mae"] == 0.
+    assert default["sample"]["training_objective"] == "zero_target"
+    assert default["sample"]["loss_signals"]["Fa"]["active"]
+    assert "zero targets" in _summary(default) and "--loss" in _summary(default)
+
+    supervised = assess(path, **opts, loss_weights={"E": 1., "Fa": 1.})
+    assert supervised["sample"]["training_objective"] == "supervised"
+    assert "training_gradients" in supervised["missing"] and "against labels" in _summary(supervised)
+    for report in (default, supervised):
+        old = deepcopy(report)
+        del old["sample"]["training_objective"]
+        compare_assessments(old, report)
+        assert _summary(old) == _summary(report)
+    with pytest.raises(ValueError, match="training_loss"):
+        compare_assessments(default, supervised)
+    supervised["sample"]["training_objective"] = "zero_target"
+    with pytest.raises(ValueError, match="training_objective"):
+        compare_assessments(default, supervised)
 
 
 @pytest.mark.parametrize("periodic", [False, True])
@@ -1580,6 +1623,7 @@ def test_supervised_probe_rejects_ambiguous_loss_and_requires_labels(tmp_path, m
     assert main() == 0
     result = json.loads(capsys.readouterr().out)
     assert result["sample"]["training_loss"]["mean_square"] == {"E": .05}
+    assert result["sample"]["training_objective"] == "supervised"
     assert result["metrics"]["device_dL"] == 0.
 
 

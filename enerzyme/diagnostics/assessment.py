@@ -529,6 +529,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             metrics.update(batch_E=batch_check["E"]["value"], batch_Fa=batch_check["Fa"]["value"])
             if "disconnected" not in batch_check:
                 metrics["batch_cross_Fa"] = batch_check["cross_Fa"]["value"]
+    if mode == "train":
+        result["training_objective"] = "supervised" if loss_weights else "zero_target"
     if loss_weights:
         result["training_loss"] = dict(mean_square=loss_weights, scale=scale, shift=shift)
     if incomplete is not None:
@@ -556,6 +558,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 result["loss_signals"] = signals
     if mode == "md":
         result["kernel_witnesses"] = worst_kernel
+        result["kernel_dispatch"] = "untraced"
     if train_batch_size > 1:
         result["train_batch_size"] = train_batch_size
     if timings and len(timings) * train_batch_size == checked:
@@ -663,9 +666,12 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     reference_device evaluates a copy of the same tensors on the same
     graphs without changing precision or rebuilding coefficient tables.
     When sample.same_device is true this tests a local copy only.
+    MD mode compares the enabled and disabled inference settings.
+    Either setting can use the same fallback. Kernel dispatch is not traced.
     Train mode checks finite and repeatable parameter gradients on
     private training copies for each control. A reference device adds
     an independent comparison of the same energy and force loss.
+    The default uses zero targets even when the graphs include labels.
     Set loss_weights to a mapping such as {"E": .05, "Fa": 1.} to use
     weighted mean-square errors against labels in model units for both
     gradient comparison and timing. Omitted fields carry no loss.
@@ -951,6 +957,10 @@ def compare_assessments(baseline, candidate):
     if a or b:
         def objective(sample):
             loss = sample.get("training_loss")
+            # Older reports identify supervised objectives by training_loss alone.
+            kind = "supervised" if loss else "zero_target"
+            if sample.get("training_objective", kind) != kind:
+                raise ValueError("Inconsistent training_objective and training_loss.")
             # A total-energy offset never enters a force or stress target.
             if isinstance(loss, dict) and isinstance(loss.get("mean_square"), dict) and "E" not in loss["mean_square"]:
                 return dict(loss, shift=0.)
@@ -1062,7 +1072,9 @@ def add_arguments(subparsers):
     steps = parser.add_argument_group("Units, training and cost")
     label_arguments(steps, stress=True)
     steps.add_argument("--mode", choices=("frozen", "eval", "train", "md"),
-                       help="default frozen, eval with --precision-policy. md checks MD kernels, train checks gradients")
+                       help="default frozen, eval with --precision-policy. md compares the MD kernel setting "
+                            "on and off without tracing kernel dispatch. "
+                            "train checks gradients against zero targets even on labeled data unless --loss is set")
     steps.add_argument("--train-batch-size", type=int, default=1, metavar="N",
                        help="group controls in batches of N for loss gradients and training time")
     steps.add_argument("--repeats", type=int, default=0, help="time synchronized steps per graph or training batch")
@@ -1163,8 +1175,12 @@ def _summary(report):
         worst = data["control_maxima"][action]["Fa"]
         lines.append(f"Frame {worst['frame']}  {action} on {worst['atoms']} atoms  "
                      f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
-        if "median_speedup" in data.get("timing", {}):
-            lines.append(f"  MD kernels  median paired speedup {data['timing']['median_speedup']:.3f}x")
+        if data.get("mode") == "md":
+            lines.append("  MD setting  enabled vs disabled. Kernel dispatch was not traced.")
+            if "median_speedup" in data.get("timing", {}):
+                ratio = data["timing"]["median_speedup"]
+                outcome = "enabled faster" if ratio > 1 else "enabled slower" if ratio < 1 else "tie"
+                lines.append(f"  Median paired time ratio (disabled/enabled) {ratio:.5g}x  {outcome}")
         if "batch_check" in data:
             b = data["batch_check"]
             if "reason" in b:
@@ -1176,7 +1192,14 @@ def _summary(report):
             if "disconnected" in b:
                 lines.append(f"  Cross derivative unavailable on frame {b['disconnected']['frame']}")
         if "training_loss" in data:
-            lines.append(f"  Training loss  weighted MSE in model units {data['training_loss']['mean_square']}")
+            lines.append("  Training loss  weighted MSE against labels in model units "
+                         f"{data['training_loss']['mean_square']}")
+        elif data.get("mode") == "train":
+            objective = "mean(E^2) + mean(Fa^2)"
+            if "symmetry_stress" in report["metrics"]:
+                objective += " + sum(stress^2)"
+            hint = ". Use --loss for supervised gradients." if data.get("labels") else ""
+            lines.append(f"  Training loss  zero targets in model units  {objective}{hint}")
         if "training_gradients" in data:
             def location(row):
                 return f"frames {row['frames']}" if "frames" in row else f"frame {row['frame']}"

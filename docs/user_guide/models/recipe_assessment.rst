@@ -521,6 +521,17 @@ used for training.
 Test a force loss before a training run
 -----------------------------------------
 
+Choose the loss explicitly when testing gradients against labels. With
+``--mode train``, the default probe uses **zero targets even on labeled
+data**. A fitted model can show zero label error and still have large
+gradients in that probe. Use ``--loss E=0.2 --loss Fa=1`` for a weighted
+energy and force loss, or ``--loss Fa=1`` for forces alone. The same
+objective applies to the gradient checks and timing.
+
+Read ``sample.training_objective`` in the JSON. It is ``zero_target``
+by default or ``supervised`` with ``--loss``. In older training reports,
+the presence of ``sample.training_loss`` identifies a supervised objective.
+
 With a weighted sum of squared errors, a nonzero total gradient can
 come entirely from the energy bias. For each term :math:`k` in a
 mixed objective, ``sample.loss_signals`` looks for a checked training
@@ -534,7 +545,7 @@ batch and a trainable parameter :math:`\theta_j` with
              (\hat y_{ka}-y_{ka})^2 .
 
 Here :math:`n_k` counts scalar entries after converting the labels to
-model units. Without labels the probe uses the benchmark objective
+model units. Without ``--loss`` the probe uses the benchmark objective
 :math:`\operatorname{mean} E^2 + \operatorname{mean} F^2` and adds
 :math:`\sum_{ij}\sigma_{ij}^2` when checking stress. This extra check
 runs outside the timer and stops for each term at the first finite,

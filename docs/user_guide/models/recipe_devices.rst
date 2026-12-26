@@ -489,14 +489,17 @@ exceeded the limit on CPU and three on V100. The other gradient
 comparisons met that limit, apart from the unstable FP64 case above.
 Source, symmetry and contact checks each have their own conditions.
 
-Isolate the cost of acceleration
-----------------------------------
+Compare MD settings
+-------------------
 
 Use ``--mode md`` to run the frozen potential with MD kernels enabled.
 Every selected frame contributes to label errors as before. On each
 control frame the evaluator also runs the same weights, graph, device
 and precision with MD kernels disabled. A kernel may fall back when the
 device, data type or operation is unsupported.
+The report records ``sample.kernel_dispatch`` as ``untraced``. Both settings
+can execute the same fallback. A zero prediction gap can therefore occur
+even when no specialized kernel ran.
 
 .. code-block:: bash
 
@@ -512,9 +515,11 @@ repeat noise. ``--reference-device`` measures a separate hardware change.
 
 With timing enabled, the output records both times for each graph.
 The median of their ratios (disabled time divided by enabled time) is
-``sample.timing.median_speedup``. A value below one means that enabling
-the kernels slowed down the median case. The latency and memory budgets
-apply to the enabled execution. No CUDA Graph capture or neighbor-list
+``sample.timing.median_speedup``. Above one, the enabled setting was faster
+in the median comparison. Below one, it was slower. The ratio includes
+timing noise. Use a separate dispatch trace before attributing a change
+to a particular kernel. The latency and memory budgets apply to the
+enabled execution. No CUDA Graph capture or neighbor-list
 construction is included. For end-to-end MD see
 :doc:`../operations/receiver_execution`.
 
