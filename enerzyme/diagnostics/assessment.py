@@ -31,7 +31,7 @@ _LIMITS = {
     "FP64 control": _POSE_LIMITS,
     "Molecular pairs": ("batch_E", "batch_Fa", "batch_cross_Fa"),
     "--reference-device": ("device_E", "device_Fa", "device_stress"),
-    "--mode train": ("repeat_dL", "device_dL", "fp64_dL", "fp64_repeat_dL"),
+    "--mode train": ("repeat_dL", "device_dL", "fp64_dL", "fp64_repeat_dL", "reverse_edges_dL", "device_repeat_dL"),
     "--mode md": ("kernel_E", "kernel_Fa", "kernel_stress"),
     "--trajectory": ("contact_work", "contact_dF", "contact_dstress", "contact_unresolved"),
     "Directed swaps": ("swap_E", "swap_Fa", "swap_stress"),
@@ -59,6 +59,8 @@ def _boundaries(report):
     return dict(status=report["status"], scope=report["scope"], order=report["order"],
                 source=report["source"], counts=dict(Counter(r["status"] for r in rows)),
                 input_pair_consumers=report.get("input_pair_consumers", []),
+                molecular_pair_outputs=report.get("molecular_pair_outputs", []),
+                pair_energies=[r for r in rows if r.get("role") == "pair_energy"],
                 input_contract=report["design"].get("input_contract"),
                 issues=list(groups.values()), proposed_edits=candidate["edits"] if candidate else [])
 
@@ -207,7 +209,7 @@ def _explain_force(model, high, witness, scale):
 
 
 def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference_device, proof,
-             compare_fp64, observables, loss_weights, check_batch, train_batch_size, policy_graphs):
+             compare_fp64, observables, loss_weights, check_batch, train_batch_size, policy_graphs, check_explicit, limits):
     """One tensor and RNG integrity check for the entire stream of observations."""
     import torch
 
@@ -243,7 +245,7 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         with _fixed_execution(_format(high), models=(high,)) if high is not None else nullcontext():
             report, metrics = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode,
                                        reference, proof, witness, observables, loss_weights, check_batch, high,
-                                       train_batch_size, policy_graphs)
+                                       train_batch_size, policy_graphs, check_explicit, limits)
         if witness is not None:
             report["fp64_control"] = _explain_force(model, high, witness, scale)
         if any(t._version != version for t, version in versions):
@@ -259,6 +261,41 @@ def _complete_pairs(graph):
     i, j = graph["idx_i"], graph["idx_j"]
     return (len(i) == n * (n - 1) and not graph["offsets"].any() and not (i == j).any()
             and torch.unique(i * n + j).numel() == len(i))
+
+
+def _needs_short_pairs(model, boundary):
+    """Only heads normalized for both directions of the short-range list."""
+    from ..models.layers.reduce import EdgeEnergyReduceLayer
+    from ..models.mp.fusion import _active
+
+    if any(check["graph"] == "short" for check in boundary["pair_energies"]):
+        return True
+    return any(type(m) is EdgeEnergyReduceLayer and m.pair_symmetry and _active(model, m)
+               for m in getattr(model, "post_sequence", ()))
+
+
+def _short_pair_issue(graph, cutoff):
+    """Compare directed multisets on the supplied coordinates before input rounding."""
+    import numpy as np
+    from ..data.neighbor_list import cutoff_neighbor_list
+
+    x, i, j, offsets = (graph[k].numpy() for k in ("Ra", "idx_i", "idx_j", "offsets"))
+    cell = graph.get("cell")
+    if cell is None and offsets.any():
+        return "image offsets without a cell"
+    if cell is not None:
+        cell = cell.numpy().reshape(3, 3)
+
+    def active(i, j, shifts):
+        # A skin and edges exactly on the strict boundary are harmless.
+        keep = np.linalg.norm(x[j] - x[i] + shifts, axis=1) < cutoff
+        rows = np.column_stack((i[keep], j[keep], shifts[keep]))
+        return rows[np.lexsort(rows.T)]
+
+    expected = active(*cutoff_neighbor_list(x, cutoff, cell, cell is not None))
+    supplied = active(i, j, offsets)
+    if not np.array_equal(supplied, expected):
+        return "missing, repeated or mismatched directed neighbors"
 
 
 def _control_stream(stream, selected):
@@ -312,8 +349,27 @@ def _periodic_graph(raw):
     return graph
 
 
+def _mode_dependent_fields(model):
+    """Find optional layers that can freeze a different lazy input schema on the first eval."""
+    from ..models.layers.reduce import EnergyReduceLayer
+    from ..models.layers.gather_embedding import GatherAtomEmbedding
+
+    optional = set()
+    for layer in (*getattr(model, "pre_sequence", ()), *getattr(model, "post_sequence", ())):
+        if ((getattr(layer, "test_only", False) and not getattr(model, "test_mode", False))
+                or (getattr(layer, "test_exclude", False) and getattr(model, "test_mode", False))):
+            continue
+        if isinstance(layer, (EnergyReduceLayer, GatherAtomEmbedding)):
+            changed = layer.get_relevant_input_fields(optional)
+            if changed:
+                return sorted(changed)
+        if bool(getattr(layer, "train_only", False)) != bool(getattr(layer, "eval_only", False)):
+            optional.update(layer._name_mapping[k] for k in layer._output_fields)
+    return []
+
+
 def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness,
-             observables, loss_weights, check_batch, high, train_batch_size, policy_graphs):
+             observables, loss_weights, check_batch, high, train_batch_size, policy_graphs, check_explicit, limits):
     import torch
 
     from ..models.mp.precision_identity import numerical_target
@@ -339,12 +395,19 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     precision = {}
     pending = []
     gradients = {} if mode == "train" else None
+    changed = _mode_dependent_fields(model) if mode == "train" else []
+    if changed:
+        # The first forward binds lazy inputs. Copies of this eval model
+        # would time a different training program and can drop a loss term.
+        gradients = dict(reason="Training and eval expose different inputs to a lazy reduction.",
+                         fields=changed)
     signals = {}
     ref = _format(reference) if reference is not None else None
     prefix = direct_range(model)
     monitor = _CutoffMonitor(model, prefix) if prefix else None
     needs_cell, incomplete = requires_cell(model), None
     check_pairs = bool(input_pair_consumers(model))
+    short_issue = None
     probe = None
     previous = None
     batch_check = dict(pairs=0)
@@ -372,6 +435,11 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             raise ValueError("This model reads the cell or PBC flags. Image offsets alone cannot describe the input.")
         if check_pairs and "idx_i" in sample and incomplete is None and not _complete_pairs(graph):
             incomplete = index
+        if check_explicit and "idx_i" in sample and short_issue is None:
+            radius = float(prefix[1].cutoff_sr) if prefix else None
+            reason = _short_pair_issue(graph, radius) if prefix else "unknown short-range graph"
+            if reason:
+                short_issue = dict(frame=index, cutoff=radius, reason=reason)
         size = len(graph["Za"])
         if fields is None:
             fields = sorted(labels)
@@ -429,9 +497,11 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             if step:
                 ids, inputs_step, terms = training_batch(pending)
                 pending.clear()
-        if step and gradients is not None and "failure" not in gradients:
+        if step and not changed and gradients is not None and "failure" not in gradients:
             try:
-                comparisons = _compare_training_gradients(model, reference, inputs_step, repeats, terms, high=high)
+                comparisons = _compare_training_gradients(
+                    model, reference, inputs_step, repeats, terms, high=high, limits=limits
+                )
                 _loss_signals(model, inputs_step, terms, signals, ids)
             except NonfiniteTraining as exc:
                 gradients = dict(**ids, failure=exc.witness)
@@ -468,7 +538,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                     elif key == "stress":
                         worst_labels[key].update(component="xyz"[k // 3] + "xyz"[k % 3])
         targets.update(tensor_digest(labels.items()).encode())
-        if step and repeats and "failure" not in (gradients or {}):
+        if step and repeats and not changed and "failure" not in (gradients or {}):
             if mode == "md":
                 # Measure both configurations on this exact graph. Alternate
                 # the first arm to distribute warm-cache effects across frames.
@@ -543,6 +613,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         result["training_loss"] = dict(mean_square=loss_weights, scale=scale, shift=shift)
     if incomplete is not None:
         result["first_noncomplete_graph"] = incomplete
+    if short_issue is not None:
+        result["short_pair_issue"] = short_issue
     if probe is not None:
         result["gradient_probe"] = probe
     if monitor and checked_pairs:
@@ -686,6 +758,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     Train mode checks finite and repeatable parameter gradients on
     private training copies for each control. A reference device adds
     an independent comparison of the same energy and force loss.
+    Limits on device_repeat_dL and reverse_edges_dL also request
+    repeated reference steps and a separate target probe with reversed
+    edge rows respectively. Edge endpoints and offsets stay paired.
     The default uses zero targets even when the graphs include labels.
     Set loss_weights to a mapping such as {"E": .05, "Fa": 1.} to use
     weighted mean-square errors against labels in model units for both
@@ -857,10 +932,12 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     if dataset is not None:
         initialized = weights_source.startswith("untrained")
         source_ids = {} if splits else None
+        periodic = [] if boundary.get("molecular_pair_outputs") else None
         if splits and indices is not None:
             indices = list(indices)
         stream = frames(dataset, indices, all_frames, with_labels=True, graph_radius=graph_radius,
-                        allow_images=stress or not requires_cell(model), stress=stress, source_ids=source_ids)
+                        allow_images=stress or not requires_cell(model), stress=stress, source_ids=source_ids,
+                        periodic_frames=periodic)
         from ..models.mp.nn.md_kernels import md_inference_kernels
 
         with md_inference_kernels() if mode == "md" else nullcontext():
@@ -868,8 +945,11 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                 model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
                 initialized, repeats, mode, reference_device, proof, compare_fp64, observables, loss_weights, check_batch,
                 train_batch_size, _policy_graphs(precision_policy),
+                graph_radius is None and _needs_short_pairs(model, report["continuity"]), limits,
             )
         report["sample"]["control_indices"] = control_indices
+        if periodic:
+            report["sample"]["first_periodic_molecular_graph"] = periodic[0]
         if splits:
             report["sample"]["fit_id_matches"] = _split_matches(splits, source_ids, indices, all_frames)
         batch = report["sample"].get("batch_check", {})
@@ -882,7 +962,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         for key, row in report["sample"].get("loss_signals", {}).items():
             if not row["active"]:
                 missing.append(f"{key}_loss_signal")
-        if external is None and boundary.get("input_pair_consumers") and "first_noncomplete_graph" in report["sample"]:
+        if ("short_pair_issue" in report["sample"] or
+                external is None and boundary.get("input_pair_consumers") and "first_noncomplete_graph" in report["sample"]):
             missing.append("input_pair_coverage")
         metrics.update(values)
         for key in limits:
@@ -894,11 +975,18 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                     metrics[key] = row["value"]
     if not all(map(math.isfinite, metrics.values())):
         raise ValueError("Nonfinite assessment metric.")
-    unstable = metrics.get("fp64_repeat_dL", 0.) > min(1e-8, limits.get("fp64_dL", 1.e-8))
+    unstable = metrics.get("fp64_repeat_dL", 0.) > min(
+        1.e-8, limits.get("fp64_dL", math.inf), limits.get("fp64_repeat_dL", math.inf)
+    )
     if unstable:
         # The observed gap is still in the sample. Do not judge the target
         # against a control that fails its own repeatability check.
         metrics.pop("fp64_dL", None)
+    unstable_device = metrics.get("device_repeat_dL", 0.) > min(
+        limits.get("device_dL", math.inf), limits.get("device_repeat_dL", math.inf)
+    )
+    if unstable_device:
+        metrics.pop("device_dL", None)
     unstable_poses = []
     checks = report.get("sample", {}).get("fp64_predictions", {})
     # Keep the observations even when the reference itself drifts beyond
@@ -917,6 +1005,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     review = [k for k, v in proof.checks.items() if v["status"] != "certified"]
     review.extend(unstable_poses)
     sample = report.get("sample", {})
+    if "first_periodic_molecular_graph" in sample:
+        review.append("molecular_pairs_in_cell")
     if proof.metadata.get("weights_changed") and (sample.get("labels") or trajectory is not None):
         review.append("weights_changed")
     if sample.get("label_errors") == "measured" and any(sample.get("fit_id_matches", {}).values()):
@@ -931,6 +1021,15 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         review.append("zero_force_controls")
     if unstable:
         review.append("unstable_fp64_gradient")
+    if unstable_device:
+        review.append("unstable_reference_gradient")
+    if (dataset is not None or trajectory is not None) and any(
+        term.get("requires") == "one_direction_per_pair"
+        for group in ("pair_energies", "input_pair_consumers") for term in report["continuity"][group]
+    ):
+        # Built-in graphs and contact probes include both directions.
+        # An explicit half list still needs an independent Core contract.
+        review.append("pair_counting")
     if proof.status == "unsupported":
         review.append("unsupported")
         report["unsupported"] = proof.evidence.get("reason")
@@ -1119,6 +1218,9 @@ def _summary(report):
         f"{report['trainable_parameters']:,} trainable parameters",
         "  ".join(f"{k}={v['status']}" for k, v in report["contracts"].items()),
     ]
+    if "molecular_pairs_in_cell" in report.get("review", ()):
+        outputs = ", ".join(boundary["molecular_pair_outputs"])
+        lines.append(f"  Molecular interactions in {outputs} ignore periodic images.")
     if tiles := report.get("local_energy_tiles"):
         if tiles["eligible"]:
             lines.append("  E/F training can use local_energy_forces with whole receiver neighborhoods.")
@@ -1246,7 +1348,8 @@ def _summary(report):
                 lines.append(f"  Non-finite training {w['kind']} on {location(rows)}  "
                              f"{w['name']}[{w['index']}] = {w['value']}")
             elif "reason" in rows:
-                lines.append(f"  Training comparison unavailable on {location(rows)}  {rows['reason']}")
+                where = ", ".join(rows["fields"]) if "fields" in rows else location(rows)
+                lines.append(f"  Training comparison unavailable on {where}  {rows['reason']}")
             else:
                 for key, g in rows.items():
                     if key == "repetitions":
@@ -1254,6 +1357,10 @@ def _summary(report):
                     worst = g["worst"]
                     lines.append(f"  Training gradient {key}  {location(g)}  {worst['name']}[{worst['index']}]  "
                                  f"relative L2 {g['relative_l2']:.5g}")
+                    samples = g.get("samples", ())
+                    if key in report["limits"] and samples:
+                        counts = ", ".join(str(s["outside"]) for s in samples)
+                        lines.append(f"    Components over limit per comparison  [{counts}] of {g['elements']}")
             for key, row in data.get("loss_signals", {}).items():
                 signal = f"{row['parameter']} (peak {row['peak']:.5g})" if row["active"] else row["reason"]
                 lines.append(f"  {key} loss gradient on {location(row)}  {signal}")

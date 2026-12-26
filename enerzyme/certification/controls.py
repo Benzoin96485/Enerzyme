@@ -3,6 +3,11 @@
 import math
 
 
+def _reverse_edges(data):
+    """Change row order only. Keep every endpoint aligned with its image."""
+    return dict(data, **{k: data[k].flip(0) for k in ("idx_i", "idx_j", "offsets")})
+
+
 def _reindex(data, order):
     """Reindex atom attributes and edge endpoints, leaving edge rows in place."""
     inverse = order.argsort()
@@ -176,8 +181,7 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
         for name, order in (("reverse_atoms", reverse), ("shuffle_atoms", shuffle)):
             graph, inverse = _reindex(data, order)
             observe(name, graph, inverse=inverse)
-        edges = {k: data[k].flip(0) for k in ("idx_i", "idx_j", "offsets")}
-        observe("reverse_edges", dict(data, **edges))
+        observe("reverse_edges", _reverse_edges(data))
     if rotate:
         controls["poses"] = [eye.tolist(), rotation.tolist()]
     if "translation" in actions:

@@ -15,6 +15,15 @@ _ADVICE = {
     "truncated_pair_term": (
         "restore_pairs", "Keep the pairs needed by this term. Probe the list radius separately from the Core.",
     ),
+    "hard_pair_cutoff": (
+        "check_pair_term", "Check the energy and force on both sides of the physical cutoff before changing it.",
+    ),
+    "ewald_real_cutoff": (
+        "check_ewald", "Measure the erfc tail at the real-space cutoff. Check reciprocal mode changes separately.",
+    ),
+    "pair_species_support": (
+        "check_pair_species", "Compare the list radius to the largest pair radius among the species in use.",
+    ),
     "pair_term_boundary": (
         "check_pair_term", "Check the physical term and its image convention at the input list boundary.",
     ),

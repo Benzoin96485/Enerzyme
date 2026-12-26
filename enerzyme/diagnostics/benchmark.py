@@ -228,19 +228,26 @@ def _loss_signals(model, graph, terms, signals, ids):
                 row.update(active=True, peak=float(peak), parameter=list(peaks)[int(index)])
 
 
-def _compare_training_gradients(model, reference, graph, repeats, terms=None, *, high=None):
-    """Separate within-target drift, device changes and promotion on the same inputs."""
+def _compare_training_gradients(model, reference, graph, repeats, terms=None, *, high=None, limits=None):
+    """Separate repeated calls, reordered inputs, device changes and promotion."""
+    from ..certification.controls import _reverse_edges
     from ..models.mp.calibration import _details
     from ..models.mp.recipe.precision_report import MutableExecution, _format, _prepare
 
-    result, controls = {}, {}
+    limits = limits or {}
+    result, controls, samples = {}, {}, {}
 
     def compare(name, before, after, index):
         if before.keys() != after.keys() or any(t.shape != after[k].shape for k, t in before.items()):
             raise MutableExecution("Different active parameters in the gradient comparison.")
-        details = _details(before, after, float("inf"))
+        details = _details(before, after, limits.get(name, float("inf")))
         if details["relative_l2"] is None or details["worst"] is None:
             raise MutableExecution("A zero training gradient gives no control for this graph.")
+        # The worst component can move even on a single device.
+        row = dict(repetition=index, error=details["worst"]["error"])
+        if name in limits:
+            row.update(outside=details["outside"], sign_changes_outside=details["sign_changes_outside"])
+        samples.setdefault(name, []).append(row)
         if name not in result or details["worst"]["error"] > result[name]["worst"]["error"]:
             result[name] = dict(repetition=index, elements=details["elements"], relative_l2=details["relative_l2"],
                                 worst=details["worst"])
@@ -248,7 +255,12 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None, *,
     unavailable = None
     try:
         if reference is not None:
-            controls["device_dL"], = _training_gradients(reference, graph, repeats=1, terms=terms)
+            count = max(2, repeats) if "device_repeat_dL" in limits else 1
+            for index, grads in enumerate(_training_gradients(reference, graph, repeats=count, terms=terms)):
+                if index == 0:
+                    controls["device_dL"] = grads
+                else:
+                    compare("device_repeat_dL", controls["device_dL"], grads, index)
         if high is not None:
             rounded = _prepare(graph, *_format(model), None)
             wide = _training_gradients(high, rounded, repeats=3, terms=terms, require_double=True)
@@ -269,6 +281,18 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None, *,
             controls["repeat_dL"] = after
     if unavailable is not None:
         raise MutableExecution(unavailable)
+    if "reverse_edges_dL" in limits:
+        reverse = _reverse_edges(graph)
+        if any(not graph[k].equal(reverse[k]) for k in ("idx_i", "idx_j", "offsets")):
+            try:
+                trials = _training_gradients(model, reverse, repeats=max(2, repeats), terms=terms)
+                for index, after in enumerate(trials):
+                    compare("reverse_edges_dL", controls["repeat_dL"], after, index)
+            except NonfiniteTraining as exc:
+                exc.witness["phase"] = "reverse_edges"
+                raise
+    for name, observations in samples.items():
+        result[name]["samples"] = observations
     return result
 
 

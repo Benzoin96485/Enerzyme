@@ -586,7 +586,7 @@ def calibrate_continuity(
         for i, c in enumerate(report["checks"])
         if c["graph"] in {"short", "triplet", "bond_angle"}
         or c["graph"].startswith(("edges:", "angles:", "torsions:"))
-        or c.get("operation") == "multipole_field"
+        or c.get("operation") == "multipole_field" or c.get("role") == "pair_energy"
         or (c["graph"] == "long" and external_cutoff is not None)
     }
     cutoffs = {c["cutoff"] for c in atomic.values() if c["cutoff"] is not None}
@@ -617,6 +617,8 @@ def calibrate_continuity(
     )
     if evaluate is None and cell is not None and not stress and requires_cell(model):
         raise ValueError("This model reads the cell or PBC flags. Supply a periodic evaluate callback or request stress.")
+    if evaluate is None and cell is not None and report.get("molecular_pair_outputs"):
+        raise ValueError("All-to-all molecular interactions do not use periodic images. Provide an evaluate callback.")
     if full:
         if cell is not None:
             raise ValueError("Periodic pair terms require an explicit external_cutoff or an evaluate callback.")

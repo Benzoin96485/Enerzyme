@@ -198,6 +198,8 @@ def _packed(name, columns):
 
 
 def _window(name, kind, radius, boundary, *, positive=False):
+    if radius is None or not 0 < radius < math.inf:
+        return _Fact(None, "unknown_window", (name,))
     if kind == "unclamped_cosine":
         # A bare cosine reopens beyond its first zero. The caller owns the
         # list, so even a wider radius needs a separate check.
@@ -356,6 +358,7 @@ def _edge_readout(model, features):
 
 
 def _layers(core):
+    from ..fusion import _active
     from ...layers.camp_radial import CAMPRadialLayer
     from ...layers.dpa3_radial import DPA3RadialLayer
     from ...layers.gaussian_filters import FACTORadialLayer
@@ -384,6 +387,8 @@ def _layers(core):
 
     windows, radii, caps = {}, [], []
     for layer in getattr(core, "pre_sequence", ()):
+        if not _active(core, layer):
+            continue
         # Auxiliary expansions are published as recipe_<port>. Never
         # substitute their envelope for that of the primary expansion.
         radial = getattr(layer, "_name_mapping", {}).get("rbf", "rbf")
@@ -932,29 +937,10 @@ def input_pair_consumers(model):
     field = _field_kernel(model)
     if isinstance(field, dict):
         result.append(dict(layer="multipole_field", fields=list(_FIELD_INPUTS), radius=field.get("cutoff")))
-    if not getattr(model, "post_sequence", ()):
-        return result
-    from ...layers.electrostatics import ElectrostaticEnergyLayer, WeightedCoulombEnergyLayer
-    from ...layers.dispersion.grimme_d3 import GrimmeD3EnergyLayer
-    from ...layers.dispersion.grimme_d4 import GrimmeD4EnergyLayer
-    from ...layers.dispersion.ts_qdo import TSQDODispersionEnergyLayer
+    if getattr(model, "post_sequence", ()):
+        from .continuity_pairs import post_pair_consumers
 
-    pairs = {"idx_i", "idx_j", "idx_i_lr", "idx_j_lr", "Dij_lr", "vij_lr", "offsets"}
-    for layer in model.post_sequence:
-        mapping = getattr(layer, "_name_mapping", {})
-        fields = {mapping.get(k, k) for k in getattr(layer, "_input_fields", ())}
-        if not fields.intersection(pairs):
-            continue
-        if type(layer) is WeightedCoulombEnergyLayer and layer.pairs == "all_to_all":
-            continue
-        entry = dict(layer=type(layer).__name__, fields=sorted(fields & pairs))
-        if type(layer) in (ElectrostaticEnergyLayer, GrimmeD3EnergyLayer, TSQDODispersionEnergyLayer):
-            entry["radius"] = layer.cutoff_lr
-        elif type(layer) is GrimmeD4EnergyLayer:
-            entry["radius"] = None if layer.cutoff is None else layer.cutoff * layer.Bohr_in_R
-        elif type(layer) is WeightedCoulombEnergyLayer:
-            entry["radius"] = layer.cutoff
-        result.append(entry)
+        result.extend(post_pair_consumers(model))
     return result
 
 
@@ -967,7 +953,7 @@ def explain_continuity(model, *, order=1, max_neighbors=None, external_cutoff=No
     external_cutoff declares the actual input list radius.
     A guarded report is conditional on smooth fixed-graph operations and on the
     specified graph construction. It covers exposed recipe reductions and
-    recognized edge readouts. Set suggest=True to include path-specific advice
+    recognized edge readouts and physical pair terms. Set suggest=True for advice
     and a checked candidate for supported local edits. Nothing is applied.
     """
     if type(order) is not int or order not in (0, 1, 2):
@@ -1002,7 +988,7 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
         report["external_cutoff"] = external_cutoff
 
     def record(graph, cutoff, fact, **location):
-        if external and graph == "short":
+        if external and graph == "short" and location.get("role") != "pair_energy":
             graph = "long"
         power = fact.power
         status = "unknown" if power is None else "guarded" if power > order else "risk"
@@ -1021,16 +1007,9 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
 
     if external_cutoff is not None:
         for reader in readers:
-            if reader["layer"] == "multipole_field":
-                continue  # Checked with the kernel at each consuming operation.
-            # A smooth local message says nothing about a separate Coulomb
-            # or dispersion path. Only check truncation by the *input* list.
-            radius = reader.get("radius")
-            if radius is not None and external_cutoff > radius:
-                continue
-            early = "radius" in reader and (radius is None or external_cutoff < radius)
-            fact = _Fact(0 if early else None, "truncated_pair_term" if early else "pair_term_boundary",
-                         ("input_pairs", reader["layer"]))
+            if "radius" in reader:
+                continue  # Checked at the live operation or energy reduction.
+            fact = _Fact(None, "pair_term_boundary", ("input_pairs", reader["layer"]))
             record("long", external_cutoff, fact, operation=reader["layer"])
     if max_neighbors is not None:
         caps.append(("external", max_neighbors))
@@ -1147,6 +1126,12 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
             record("short", cutoff, _edge_readout(model, features), operation="edge_readout", output="Ea")
     if not checks:
         record("short", None, _Fact(None, "no_reductions", ()))
+    if getattr(model, "post_sequence", ()):
+        from .continuity_pairs import pair_energy_checks
+
+        molecular = pair_energy_checks(model, external_cutoff, record)
+        if molecular:
+            report["molecular_pair_outputs"] = molecular
     statuses = {row["status"] for row in checks}
     report["status"] = "risk" if "risk" in statuses else "guarded" if statuses == {"guarded"} else "unknown"
     return report

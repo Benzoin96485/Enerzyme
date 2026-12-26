@@ -506,8 +506,84 @@ contract leaves ``input_pair_coverage`` open for these layers. For a
 finite input list use ``--graph-radius`` and select each boundary
 separately with ``--cutoff``. A short list produces a
 ``truncated_pair_term`` warning. A term with unknown behavior at the
-list boundary stays open. The check covers truncation by the given list.
-An internal field cutoff may need its own probe.
+list boundary stays open. Check ``continuity.pair_energies`` as well.
+It lists the physical contributions reaching ``EnergyReduce``, including
+the ones that passed. It follows renamed fields and ignores overwritten
+or inactive contributions. For example, a repulsion layer with support
+6 Å can be truncated by a 5 Å short-range list even when the Core and
+the radial projection are smooth at 5 Å.
+
+Inspect the physical term at its own radius
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Write :math:`s=R-r`. If the one-sided Taylor series begins at
+:math:`s^p`, extending that branch by zero has continuous derivatives
+through order :math:`p-1`. This condition assumes bounded, smooth
+coefficients on a fixed graph. In particular, a hard change of
+normalization branch needs separate evidence.
+
+* The polynomial ZBL window has a triple zero. The LAMMPS metal
+  variant uses its configured radius. For Orb and the learnable
+  screen the radius is :math:`R_i+R_j` in model units. If the range
+  covers only some element pairs, ``pair_species_support`` stays open.
+  Verify the largest radius sum among species in the deployment.
+  For a SpookyNet screen the supplied ``cutoff_values_sr`` take
+  precedence over a fallback window.
+* The weighted Coulomb kernel with no reaction field is :math:`1/r`.
+  A hard cutoff removes a nonzero term. With finite positive solvent
+  dielectric :math:`\varepsilon` the kernel is
+
+  .. math::
+
+     k(r)=\frac1r + \frac{\varepsilon-1}{2\varepsilon+1}
+                   \frac{r^2}{R^3}
+                 -\frac{3\varepsilon}{(2\varepsilon+1)R} .
+
+  It satisfies :math:`k(R)=0` but
+  :math:`k'(R)=-3/[(2\varepsilon+1)R^2]`. The energy condition can
+  pass while the force condition fails. A molecular all-to-all term
+  constructs its own pairs and ignores periodic images. Use an explicit
+  evaluator to probe that convention on a periodic trajectory.
+* For a force-shifted pair potential the remainder
+  :math:`v(r)-v(R)-(r-R)v'(R)` has a double zero. This applies to
+  the ordinary shifted electrostatic term and the damped D3 and D4
+  pair potentials. For PhysNet the shielded argument
+  :math:`\sqrt{r^2+1}` can still leave a nonzero contribution if
+  the cutoff falls inside the shielding blend. A nonpositive
+  ``ElectrostaticEnergy.cutoff_lr`` selects the untruncated interaction.
+  TSQDO requires a valid smooth switch with a positive width.
+* The Ewald real-space kernel :math:`\operatorname{erfc}(\alpha r)/r`
+  has a nonzero tail at any finite radius. Measure the energy, force and
+  stress changes against your tolerance. This test does not cover
+  reciprocal modes entering or leaving a spherical wave-vector cutoff
+  as the cell changes.
+
+The assessment also checks pair counting. For a directly recognizable
+short-range list and a head that requires both directions, a supplied
+graph must include each active directed pair exactly once. Extra skin
+pairs at or beyond the strict cutoff are ignored. For periodic images
+the Cartesian offset is part of the key. Without a cell, image coverage
+is unknown. An ``ordered_sparse`` long-range term expects one direction
+per pair. Giving it the built-in bidirectional list counts its contribution
+twice, so ``pair_counting`` requests review. Check that the Core can
+use the same list before changing the input.
+
+Follow the fields through any per-species scale and shift. A fixed
+:math:`a_Z E_i+b_Z` transformation cannot introduce a discontinuity
+in position, but it can transmit one in the original term. When a
+training-only energy or embedding would change the inputs discovered
+by a lazy reduction, an eval warmup can hide it from the benchmark.
+The report records the affected fields under ``training_gradients``
+and withholds training comparisons and timings for that case.
+
+An all-to-all **molecular** interaction uses raw atomic positions.
+The pair distance can change if a single atom moves by a lattice
+vector, even when the periodic neighbor displacements stay identical.
+The report names the live outputs in ``molecular_pair_outputs``.
+Periodic input triggers ``molecular_pairs_in_cell`` review even with
+no finite cutoff on the molecular term. The built-in periodic contact
+probe needs an image-aware interaction. To test a separate evaluator
+supply a callback to ``calibrate_continuity``.
 
 For a reproducible example, move O along :math:`(r,0.1,0.12)` with
 C at the origin and H at :math:`(1.09,0,0)`. Use successive values

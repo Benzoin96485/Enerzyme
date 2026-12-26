@@ -152,6 +152,9 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
 
     def set_cutoff(self, cutoff: Optional[float] = None) -> None:
         """ Can be used to change the cutoff. """
+        # Preserve the declared geometry radius. A round trip through Bohr
+        # can move it by one representable value when selecting a crossing.
+        self._cutoff_in_R = cutoff
         if cutoff is None:
             self.cutoff = None
             self.cuton = None

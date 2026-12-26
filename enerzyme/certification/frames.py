@@ -118,7 +118,7 @@ def _radius_graph(frame, radius, allow_images, stress=False):
 
 
 def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, allow_images=True, stress=False,
-           source_ids=None):
+           source_ids=None, periodic_frames=None):
     """Read in dataset order without materializing the trajectory."""
     if path is None:
         raise ValueError("Select --dataset for numerical analysis.")
@@ -136,6 +136,14 @@ def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, 
     for index, frame in enumerate(source):
         seen = True
         if all_frames or index in pending:
+            if periodic_frames is not None and not periodic_frames and isinstance(frame, dict):
+                # A cell can contribute no images at this pose. Capture the
+                # periodic intent before reducing the graph to edge offsets.
+                import numpy as np
+
+                if (np.any(np.asarray(frame.get("pbc", frame.get("cell") is not None)))
+                        or np.any(np.asarray(frame.get("offsets", ())))):
+                    periodic_frames.append(index)
             yield index, frame if graph_radius is None else _radius_graph(frame, graph_radius, allow_images, stress)
             pending.discard(index)
         if not all_frames and not pending:

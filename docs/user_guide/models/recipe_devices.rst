@@ -53,6 +53,35 @@ original frame or batch, tensor name, flat index, both entries and
 :math:`\|g-h\|_2/\|h\|_2` on that step. Budget checks cover the
 requested probe.
 
+To separate arithmetic order from a device change, add two controls.
+
+.. code-block:: bash
+
+   enerzyme assess my_model.yaml --checkpoint trained.pt --dataset heldout.npz \
+       --frames 0 5 9 --mode train --device cuda --reference-device cpu \
+       --repeats 3 --limit repeat_dL=1e-4 --limit reverse_edges_dL=1e-4 \
+       --limit device_dL=1e-4 --limit device_repeat_dL=1e-4 --json
+
+* ``reverse_edges_dL`` reverses the edge **rows** on the target. Both
+  endpoints and the periodic displacement travel together. It compares
+  the same loss and trainable subset with the first original-order
+  step. Unchanged input lists provide no evidence. A large difference
+  also seen in ``repeat_dL`` needs more repeats before attributing it
+  to order.
+* ``device_repeat_dL`` repeats the reference backward. If it drifts
+  beyond its own limit or a tighter ``device_dL`` budget, the report
+  flags ``unstable_reference_gradient`` and leaves ``device_dL``
+  missing. Inspect the raw comparison in the sample even then.
+
+These extra backwards run only for explicitly requested limits. Under
+each metric, ``samples`` describes the step with the largest discrepancy
+across batches. With three repetitions, the two repeat controls have
+two comparisons each and the order control has three. For a specified
+limit, ``outside`` counts violating components and
+``sign_changes_outside`` counts sign changes among them. The worst
+index can move between repetitions. Neither a small fraction of
+violations nor a small relative norm implies a componentwise pass.
+
 For labelled data, use the weights of the intended training objective.
 Here the energy loss has weight 0.05 and the force loss has weight 1.
 
@@ -133,8 +162,8 @@ same stored coefficients and coordinates **after** FP32 conversion.
 Normalization starts from the original labels in both cases. The
 high-precision path can still make different decisions at an internal
 cutoff. ``fp64_repeat_dL`` compares the next two FP64 steps to the first.
-If that difference exceeds :math:`10^{-8}` or the requested gradient
-limit, whichever is smaller, the report preserves the observed gaps in
+If that difference exceeds :math:`10^{-8}` or a tighter limit on
+either gradient metric, the report preserves the observed gaps in
 ``sample.training_gradients`` but withholds ``metrics.fp64_dL`` and
 flags ``unstable_fp64_gradient``. A missing measurement cannot satisfy
 a requested limit. An explicit limit on either metric enables the

@@ -1197,9 +1197,67 @@ def test_training_gradients_are_checked_separately_from_force_outputs(monkeypatc
     control = report["sample"]["training_gradients"]["device_dL"]
     assert control["frame"] == 1 and control["worst"]["index"] == 2 and control["relative_l2"] > 0
     assert control["repetition"] == 2
+    assert [s["outside"] for s in control["samples"]] == [0, 0, 1]
     assert control["worst"]["name"] in _summary(report)
     assert source.training and all(p.grad is None for p in source.parameters())
     assert torch.equal(torch.get_rng_state(), before)
+
+
+def test_training_order_control_preserves_periodic_images_and_loss():
+    from enerzyme.diagnostics.assessment import _summary
+
+    graph = dict(WATER, Ra=[[0., 0., 0.], [7.3, .6, 0.], [-.8, .3, .1]],
+                 cell=8 * np.eye(3), Fa=np.full((3, 3), .2))
+    model = load_model(EXAMPLE, init_seed=23, dtype=torch.float64)
+    options = dict(mode="train", dataset=graph, stress=True, graph_radius=5.1,
+                   loss_weights={"Fa": 3.}, reference_device="cpu")
+    ordinary = assess(model, **options)
+    assert "reverse_edges_dL" not in ordinary["metrics"]
+    assert "device_repeat_dL" not in ordinary["metrics"]
+    limits = dict(reverse_edges_dL=1.e-10, device_repeat_dL=0., device_dL=0.)
+    report = assess(model, **options, limits=limits)
+    assert report["status"] == "pass"
+    result = report["sample"]["training_gradients"]
+    for key, count in (("reverse_edges_dL", 2), ("device_repeat_dL", 1), ("device_dL", 2)):
+        samples = result[key]["samples"]
+        assert len(samples) == count
+        assert max(s["error"] for s in samples) == report["metrics"][key] <= limits[key]
+        assert all(s["outside"] == s["sign_changes_outside"] == 0 for s in samples)
+    assert "Components over limit per comparison" in _summary(report)
+
+
+def test_reference_drift_is_separate_from_a_target_failure(monkeypatch):
+    from importlib import import_module
+
+    benchmark = import_module("enerzyme.diagnostics.benchmark")
+    run = benchmark._training_gradients
+    seen = []
+
+    def drift(model, graph, **options):
+        seen.append(model)
+        for index, values in enumerate(run(model, graph, **options)):
+            if len(seen) == 1 and index == 1:
+                next(iter(values.values())).flatten()[0] += 1.
+            yield values
+
+    monkeypatch.setattr(benchmark, "_training_gradients", drift)
+    source = load_model(EXAMPLE, init_seed=23, dtype=torch.float64)
+    result = assess(source, dataset=WATER, mode="train", reference_device="cpu",
+                    limits=dict(device_repeat_dL=0., device_dL=0.))
+    assert result["exceeded"] == ["device_repeat_dL"]
+    assert "unstable_reference_gradient" in result["review"] and "device_dL" in result["missing"]
+    assert "device_dL" not in result["metrics"] and result["metrics"]["repeat_dL"] == 0.
+    gradients = result["sample"]["training_gradients"]
+    assert gradients["device_repeat_dL"]["samples"][0]["outside"] == 1
+    assert gradients["device_dL"]["worst"]["error"] == 0.
+
+
+def test_no_training_reordering_evidence_when_rows_are_identical():
+    source = load_model(EXAMPLE, init_seed=23, dtype=torch.float64)
+    sample = dict(WATER, idx_i=[0], idx_j=[2])
+    report = assess(source, dataset=sample, mode="train", limits=dict(reverse_edges_dL=1e-4))
+    assert "reverse_edges_dL" in report["missing"]
+    assert report["status"] == "review" and "reverse_edges_dL" not in report["metrics"]
 
 
 def test_training_objective_is_explicit_even_with_matching_labels(tmp_path):
@@ -1568,7 +1626,11 @@ def test_drifting_promoted_force_leaves_only_its_own_field_open(monkeypatch):
     assert result["sample"]["fp64_predictions"]["fp64_repeat_Fa"]["value"] == pytest.approx(3.)
 
 
-def test_fp64_control_drift_does_not_convict_the_target(monkeypatch):
+@pytest.mark.parametrize("drift_size, limits", [
+    (.001, {"fp64_dL": 1.e-10}),
+    (1.e-9, {"fp64_dL": .1, "fp64_repeat_dL": 1.e-10}),
+])
+def test_fp64_control_drift_does_not_convict_the_target(monkeypatch, drift_size, limits):
     from importlib import import_module
 
     benchmark = import_module("enerzyme.diagnostics.benchmark")
@@ -1578,15 +1640,18 @@ def test_fp64_control_drift_does_not_convict_the_target(monkeypatch):
         for i, grads in enumerate(original(*args, **kwargs)):
             if kwargs.get("require_double") and i == 2:
                 first = next(iter(grads.values()))
-                first.add_(.001 * (1 + first.abs()))
+                first.add_(drift_size * (1 + first.abs()))
             yield grads
 
     monkeypatch.setattr(benchmark, "_training_gradients", drift)
     result = assess(EXAMPLE, dtype=torch.float, init_seed=1, dataset=WATER, mode="train",
-                    compare_fp64=True, limits={"fp64_dL": 1e-10})
-    assert result["status"] == "review" and not result["exceeded"]
+                    compare_fp64=True, limits=limits)
+    if "fp64_repeat_dL" in limits:
+        assert result["exceeded"] == ["fp64_repeat_dL"]
+    else:
+        assert result["status"] == "review" and not result["exceeded"]
     assert "unstable_fp64_gradient" in result["review"] and "fp64_dL" in result["missing"]
-    assert result["metrics"]["fp64_repeat_dL"] == pytest.approx(.001)
+    assert result["metrics"]["fp64_repeat_dL"] == pytest.approx(drift_size)
     evidence = result["sample"]["training_gradients"]
     assert evidence["fp64_repeat_dL"]["repetition"] == 2 and "fp64_dL" in evidence
 
