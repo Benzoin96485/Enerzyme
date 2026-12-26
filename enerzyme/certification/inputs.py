@@ -313,6 +313,20 @@ def _npz_inputs(data, frames, atoms, *, fixed=False, source_ids=None):
     """Separate shared from per-frame network inputs without expanding arrays."""
     import numpy as np
 
+    # NPZ is a ZIP archive. Repeated array names can silently select the
+    # last copy. Ignore unrelated metadata without loading its contents.
+    keys = set(data.files)
+    if len(keys) != len(data.files):
+        known = {"R", "z", "N", "batch_seg", "cell", "pbc", "index", "E", "F", "stress", *_AUX_INPUTS}
+        repeated = sorted(k for k in known if data.files.count(k) > 1)
+        if repeated:
+            raise ValueError(f"Duplicate NPZ fields {repeated}. Store one array per field.")
+    if "charge" in keys:
+        raise ValueError("Remove 'charge' from the NPZ. Use Q for total molecular charge.")
+    ambiguous = sorted(keys & {"spin", "multiplicity"})
+    if ambiguous:
+        raise ValueError(f"Remove {ambiguous} from the NPZ. Use S = multiplicity - 1, for example S = 2 for a triplet.")
+
     if source_ids is not None and "index" in data.files:
         ids = data["index"]
         if ids.shape != (frames,) or ids.dtype.kind not in "iu":

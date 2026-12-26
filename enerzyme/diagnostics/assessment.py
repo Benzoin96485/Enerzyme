@@ -1331,8 +1331,9 @@ def _summary(report):
             fmt += f"  inputs {data['input_dtype']}"
             if "graph_after_geometry" in data:
                 fmt += f"  after geometry {data['graph_after_geometry']}"
+        fields = f" ({', '.join(data['labels'])})" if data.get("labels") else ""
         lines.append(f"{data['frames']} graph(s)  {data['target']['device']}  {fmt}  "
-                     f"control frames {data['checked_frames']}  label errors {data['label_errors']}")
+                     f"control frames {data['checked_frames']}  label errors {data['label_errors']}{fields}")
         if "reference_target" in data:
             scope = {True: "same-device copy only", False: "different device", None: "device identity unknown"}
             lines.append(f"  Reference {data['reference_target']['device']}  {scope[_same_device(data)]}")

@@ -17,6 +17,8 @@ def _npz_graphs(path, sparse, stress=False, source_ids=None):
     with np.load(path, allow_pickle=False) as d:
         if not {"R", "z"} <= set(d.files) or {"cells", "lattice", "offsets", "idx_i", "idx_j"} & set(d.files):
             raise ValueError("Use R, z and optional cell arrays, or graph JSON with image offsets.")
+        if "Fa" in d.files:
+            raise ValueError("Remove 'Fa' from the NPZ. Store force labels as F[frames, atoms, 3].")
         if not sparse and {"cell", "pbc"} & set(d.files):
             raise ValueError("Specify graph_radius for periodic arrays or supply explicit graphs with offsets.")
         box = {k: d[k] for k in ("cell", "pbc") if k in d.files}

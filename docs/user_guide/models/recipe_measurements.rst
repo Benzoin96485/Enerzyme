@@ -79,6 +79,11 @@ to compare the potential execution time.
   these inputs. Set them explicitly when comparing electronic states.
   Optional labels are total energy ``E`` and forces ``Fa`` in graph JSON,
   ``energy`` and ``forces`` in extended XYZ, or ``E`` and ``F`` in NPZ.
+  When converting extended XYZ to NPZ, store the total charge in ``Q``
+  and use ``S = multiplicity - 1``. For example, a triplet has ``S = 2``.
+  Remove the extended XYZ fields ``charge``, ``spin`` and ``multiplicity``
+  from the NPZ. Keep only one copy of each array. A labeled NPZ uses
+  ``F`` even if your graph JSON used ``Fa``. Unrelated metadata can stay.
   The first frame is selected by default. Use ``--all-frames`` explicitly.
   Explicit edges use ``idx_i`` and ``idx_j`` and optional Cartesian
   sender image offsets. See :doc:`recipe_certification`. The default
