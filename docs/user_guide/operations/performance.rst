@@ -940,9 +940,40 @@ hooks and workspace at run time. It can share packed harmonic rows
 within a call. It may decline on an uneven graph. A refusal at a later
 site discards earlier substitutions in that trial.
 
-Measure these two edits separately **and together**. A faster product
+A per-edge alternative also works when another consumer needs the
+weighted features before reduction. For :math:`L` degrees, the
+``weighted_lift`` schedule writes the components of
+``weighted_channels`` or ``degree_modulate`` directly into their packed
+degree blocks. For the latter, first form :math:`B_{eu\ell}=R_{eu\ell}x_{eu}`
+from the radial tensor and scalar features. With :math:`G` the incoming
+cotangent,
+
+.. math::
+
+   Z_{e\ell um} &= B_{eu\ell}Y_{e\ell m},\\
+   \bar Y_{e\ell m} &= \sum_u B_{eu\ell} G_{e\ell um},\\
+   \bar B_{eu\ell} &= \sum_m Y_{e\ell m} G_{e\ell um}.
+
+The pullback reads the packed cotangent once. For a force loss with
+cotangents :math:`P,Q` of :math:`\bar Y,\bar B`, the derivative with
+respect to :math:`G` is the sum of the two lifts :math:`BP+QY`.
+The other derivatives reuse the same two reductions. An absent
+cotangent leaves its disconnected path absent.
+
+This candidate uses CUDA FP32, degrees :math:`0,\ldots,L-1` with
+:math:`L\le4`, and 16, 32, 64, 128 or 256 channels. Each degree needs
+its own scalar gate. The channel reduction can change rounding.
+Deterministic mode, autocast, unsupported layouts and insufficient
+workspace retain the ordinary operations. A declined site rejects
+the entire candidate. A single weighted lift can have multiple
+consumers. Only the matrix alternative requires a private reduction.
+
+Measure each lift separately **and together with the product**.
+A faster product
 can leave too little work to justify packing a small neighborhood.
-Pass ``--algebra --max-variants 8`` for the example below.
+Use ``--algebra`` and inspect ``operations`` and the truncation flag.
+To include the per-edge trial, omit ``--deterministic`` from the
+example below and allow extra slots with ``--max-variants 16``.
 Calibration records the combined program only after measuring that
 program. For the receiver matrix, transferring between two edge counts
 also requires the same live maximum receiver degree and a common,
@@ -1158,10 +1189,15 @@ calculator once with a trace to check what was selected.
 
    from enerzyme.models.mp.fusion_cost import trace_fusions
 
-   with trace_fusions() as events:
+   with trace_fusions(include_unmeasured=False) as events:
        calc.calculate(atoms, properties=["forces"])
    for event in events:
        print(event["workload"]["rule"], event["selected"], event["reason"])
+
+This trace keeps the deployment shortlist. The default trace also
+enumerates candidates during calibration. A policy decision identifies
+a chosen graph. Confirm actual kernel launches with a profiler,
+especially when ordinary MD kernels can run independently.
 
 A skin, an edge limit, a new thread count or a different derivative
 request can change the work. Check a succession of poses with fresh
@@ -1169,6 +1205,33 @@ lists and include the cost of constructing them. A time measured by
 ``calibrate`` excludes ASE, integration and neighbor construction.
 A simulation can reuse a computed energy when logging after a force
 request. Count model evaluations as well as integration steps.
+
+For example, in a deployment check we timed seven standalone and
+seven named recipe configurations on aspirin and a periodic Si cell.
+Each was calibrated separately on CPU and V100 with PyTorch 2.5.1 and
+2.13.0. We matched the initialized tensors, rebuilt the calculator
+and ran it on the two test poses used by calibration. Across
+112 configurations, the policy selected a measured graph on 46 of
+224 poses. All 46 matched the reported graph. This checks deployment
+on known inputs. It does not establish transfer to later poses.
+
+We required both poses to pass the numerical checks, reach a time
+ratio of at least 1.05, win at least ten of twelve paired rounds, beat the median
+absolute deviation of the savings and save time in both run orders.
+19 configurations met these descriptive criteria. Only 11, all on
+Si, were projected to repay the measured cost of calling the
+calibration CLI within 3,000 evaluations. That cost includes fitting,
+vetoes and independent testing. The models had random weights. This
+screen estimates computational cost and says nothing about accuracy.
+
+A separate short NVE check used public Allegro-OAM weights on a
+four-thread Xeon. It covered Si, LiF and MgO with 8 atoms for S and L
+and 64 atoms for S, on both stacks. All 18 profiles saved integration
+time over two starts of 101 evaluations, including fallback. None
+recovered its setup cost in 202 evaluations. Compare force and energy
+at the **same** poses before interpreting the trajectories. At 3,636
+such checks the policy selected a graph 2,286 times, including 842
+between measured edge counts. All 1,350 fallbacks were retained.
 
 Periodic field selection and stress
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

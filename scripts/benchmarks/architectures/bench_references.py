@@ -231,8 +231,12 @@ def _require_dispatch(route, counts, name=None):
         raise ValueError(f"Incomplete {route} dispatch: {counts}")
     if name == "allegro" and route == "grouped" and counts.get("packed_cg") != counts["executed"]:
         raise ValueError(f"Incomplete packed coupling dispatch: {counts}")
-    if route == "polynomial" and counts.get("polynomial") != counts["executed"]:
+    if route in ("polynomial", "polynomial_lift") and counts.get("polynomial") != counts["executed"]:
         raise ValueError(f"Incomplete polynomial dispatch: {counts}")
+    if route == "polynomial_lift" and (
+        not counts.get("lift") or counts["lift"] != counts.get("lift_attempts") or counts.get("lift_fallback")
+    ):
+        raise ValueError(f"Incomplete weighted lift dispatch: {counts}")
     check = {"direct": "launches", "channels_last": "reordered", "segmented": "segmented"}.get(route)
     if check and not counts[check]:
         raise ValueError(f"The requested {route} schedule did not execute: {counts}")
@@ -461,7 +465,8 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
         if "error" in rows[route]:
             continue
         rows[route]["median_ms"] = median(rows[route]["samples_ms"])
-        for ref in ("upstream", "native", "recipe", *OPTIMIZED):
+        controls = (route.replace("polynomial_lift", "polynomial"),) if route.startswith("polynomial_lift") else ()
+        for ref in ("upstream", "native", "recipe", *OPTIMIZED, *controls):
             if ref in results and ref != route:
                 rows[route]["pointwise_tolerance"] = tolerance
                 rows[route][f"vs_{ref}"] = _deltas(outputs, results[ref], tolerance)
@@ -546,12 +551,14 @@ def main():
             parser.error("--replay requires a CUDA comparison with upstream and no tiles.")
         if set(args.models) - set(COUPLINGS) and set(args.routes) != {"upstream", "recipe"}:
             parser.error("For molecular controls use --replay with the two default routes.")
+    if args.tile_schedule == "polynomial_lift":
+        parser.error("Use polynomial_lift with the full edge graph.")
     if args.tile_schedule and not (args.tile or local):
         parser.error("--tile-schedule requires --tile or --local-edges")
     if args.allegro_lmax != 1 and args.models != ["allegro"]:
         parser.error("Use --allegro-lmax only for Allegro.")
     if "allegro" in args.models:
-        choices = {"upstream", "recipe", "cueq", "polynomial", "moments", *local}
+        choices = {"upstream", "recipe", "cueq", "polynomial", "polynomial_lift", "moments", *local}
         if args.allegro_lmax > 1 and args.device == "cuda" and args.dtype == "float32":
             choices.add("polynomial_moments")
         if args.allegro_lmax == 1:
@@ -560,12 +567,12 @@ def main():
             choices.update(("grouped", *STATIC_CG))
         if args.models != ["allegro"] or set(args.routes) - choices:
             parser.error("Run Allegro separately with " + ", ".join(sorted(choices)))
-        if ({"cueq", "direct", "polynomial"}.intersection(args.routes) or args.tile_schedule == "polynomial") and (
+        if ({"cueq", "direct", "polynomial", "polynomial_lift"}.intersection(args.routes) or args.tile_schedule == "polynomial") and (
             args.device != "cuda" or args.dtype != "float32"
         ):
-            parser.error("Use CUDA FP32 for direct, polynomial and cueq.")
-    elif {"cueq", "direct", "polynomial"}.intersection(args.routes) or args.tile_schedule in ("direct", "polynomial"):
-        parser.error("Use direct, polynomial and cueq in the Allegro comparison.")
+            parser.error("Use CUDA FP32 for direct, polynomial, polynomial_lift and cueq.")
+    elif {"cueq", "direct", "polynomial", "polynomial_lift"}.intersection(args.routes) or args.tile_schedule in ("direct", "polynomial"):
+        parser.error("Use direct, polynomial, polynomial_lift and cueq in the Allegro comparison.")
     elif set(args.models).intersection(COUPLINGS) and set(args.routes).intersection({"api", "native"}):
         parser.error("Use upstream, recipe, a product schedule, tiles or oeq for NequIP and MACE.")
     elif "bmm" in args.routes or args.tile_schedule == "bmm":

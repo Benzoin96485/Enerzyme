@@ -34,8 +34,17 @@ class PairEmbed(Embed):
         dtype = self.scalar_mlp.net[0].weight.dtype
         scalar = self.scalar_mlp(embedded.to(dtype))
         basis = self.sph(ctx.vec.to(dtype))
-        tensor = self.weighter(basis, self.tensor_weight(scalar))
-        projected = self.pair_projection(scalar)
+        channels = None
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_allegro import embed_channels
+
+            channels = embed_channels(self, ctx, basis, scalar)
+        if channels is None:
+            tensor = self.weighter(basis, self.tensor_weight(scalar))
+            projected = self.pair_projection(scalar)
+            history, weight = projected[:, :self.scalar_width], projected[:, self.scalar_width:]
+        else:
+            tensor, history, weight = channels
         ctx.cache["pair_basis"] = basis
         species = inputs.get("Za")
         if species is not None:
@@ -45,8 +54,7 @@ class PairEmbed(Embed):
         else:
             ctx.cache["pair_centers"] = int(ctx.receiver.max()) + 1 if ctx.num_edges else 0
         ctx.cache["neighbor_scale"] = self.neighbor_scale.to(dtype)
-        return BlockState(equi=tensor, edge=(projected[:, :self.scalar_width],),
-                          aux={"env_weight": projected[:, self.scalar_width:]})
+        return BlockState(equi=tensor, edge=(history,), aux={"env_weight": weight})
 
 
 class PairProduct(Block):

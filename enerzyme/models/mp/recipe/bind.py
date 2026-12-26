@@ -321,6 +321,14 @@ BINDINGS = (_HOMOGENEOUS.keys() | SPHERICAL_PRESETS | MATERIAL_PRESETS | LINE_PR
             | INTERACTION_PRESETS | PATH_PRESETS | IRREPS_PRESETS | {"cace", "tucip"})
 
 
+def embedding_paths(binding, program):
+    """Select live operands when a single template spans native and lowered stages."""
+    paths = binding["embedding_bindings"]
+    if binding["embedding_program"] != binding.get("interaction_program"):
+        return paths
+    return {key: paths[key] for op in program.ops for key in op.outputs if key in paths}
+
+
 def interactions(binding, *, include_embedding=False):
     """Extract the scheduled blocks and any separately lowerable embedding."""
     spec = binding["template"]
@@ -499,7 +507,7 @@ def bind_interactions(core, name, spec, ports, bindings, *, seed, head=None, pre
     programs = interactions(info, include_embedding=True)
     if embedding_program is not None:
         embedding, edits = plan(programs.pop(embedding_program), True)
-        core.embed.fn = lower_block(embedding, embedding_ports[0], seed)
+        core.embed.fn = lower_block(embedding, embedding_ports[0], embedding_paths(info, embedding))
         info["rewrites"].extend(f"{embedding_program}: {edit}" for edit in edits)
     for index, (key, program) in enumerate(programs.items()):
         block, paths = core.blocks[index], bindings[key]

@@ -650,6 +650,15 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                 continue
         if kind == "weighted_channels" and out.op == "call_method" and out.target == "__call__":
             out.meta["weighted_channels"] = True
+        if kind in ("weighted_channels", "degree_modulate"):
+            from ..ops._weighted_lift import supported
+            from .irreps import _layout
+
+            basis = args[0] if kind == "weighted_channels" else args[2]
+            width = literal if kind == "weighted_channels" else args[1].width
+            widths = tuple(ir.dim for _, ir in _layout(basis))
+            if supported(widths, width) and (kind == "degree_modulate" or args[1].width != width):
+                out.meta["lift_domain"] = basis.domain
         values[op.name] = out
     if return_degrees:
         from .ladder import _dimensions, _unpack

@@ -17,6 +17,8 @@ import torch
 from e3nn import o3
 from torch import Tensor, nn
 
+from ...nn.md_kernels import lift_trial
+from ...ops._weighted_lift import channel_lift
 from ...ops.moments import outer_sum
 
 
@@ -68,6 +70,11 @@ class WeightedSphericalChannels(nn.Module):
         if basis.shape[0] == 0:
             # The literal zero-edge lift and scatter have no gradient edges.
             return basis.new_zeros((0 if num_nodes is None else num_nodes, self.output_width))
+        if not torch.jit.is_scripting() and not torch.compiler.is_compiling():
+            if receiver is None and lift_trial() is not None:
+                lifted = channel_lift(self, basis, weights)
+                if lifted is not None:
+                    return lifted
         # One split and one unbind have a single packed pullback each.
         # Independent slices would zero-fill a full gradient per irrep.
         components = basis.split([s.stop - s.start for s in self.component_slices], -1)

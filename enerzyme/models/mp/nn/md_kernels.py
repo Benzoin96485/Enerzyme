@@ -9,7 +9,7 @@ from .guards import can_inline
 
 GATHER_SCHEDULES = ("channels_last", "segmented")
 CUDA_CHANNEL_SCHEDULES = ("joint", "grouped", *GATHER_SCHEDULES, "direct", "polynomial")
-CHANNEL_SCHEDULES = (*CUDA_CHANNEL_SCHEDULES, "bmm")
+CHANNEL_SCHEDULES = (*CUDA_CHANNEL_SCHEDULES, "bmm", "polynomial_lift")
 
 _nvrtc_unavailable = set()
 _edge_limit = ContextVar("enerzyme_md_edge_limit", default=0)
@@ -128,7 +128,15 @@ def md_cuda_enabled(x):
 
 def channel_schedule():
     active = _products.get()
+    if active and active[0] == "polynomial_lift":
+        return "polynomial"
     return active[0] if active else "joint"
+
+
+def lift_trial():
+    """Counters for the explicit joint lift and polynomial replay control."""
+    active = _products.get()
+    return active[1] if active and active[0] == "polynomial_lift" else None
 
 
 def _product_event(launches=None, *, reordered=False, segmented=False, shared_right=False, packed_cg=False,

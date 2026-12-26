@@ -529,7 +529,7 @@ class RecipeSearch:
             # may be the canonical live graph and must not be displaced.
             if eligible is not None and key["graph_id"] not in eligible:
                 continue
-            if "receiver_moments_bmm" in key["operations"] and not ctx.num_edges:
+            if not ctx.num_edges and ("receiver_moments_bmm" in key["operations"] or "weighted_lift" in key["operations"]):
                 continue
             if c.atomic_products and any(b.angle_table is not None for b in c.blocks) and (
                 not any(paths for _, paths in layout) or torch.are_deterministic_algorithms_enabled()
@@ -747,10 +747,12 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
     angular = matrix and (recorded is None or "angular_bmm" in recorded) and any(
         op.kind == "angular_bilinear" for p in programs.values() for op in p.ops
     )
-    moments = matrix and (recorded is None or "receiver_moments_bmm" in recorded)
-    moments = moments and any(op.kind in ("weighted_channels", "degree_modulate")
-                              for p in programs.values() for op in p.ops)
-    if not candidates and not channels and not angular and not moments:
+    lifts = matrix and any(op.kind in ("weighted_channels", "degree_modulate")
+                           for p in programs.values() for op in p.ops)
+    moments = lifts and (recorded is None or "receiver_moments_bmm" in recorded)
+    cuda = (channels or lifts) and any(p.is_cuda and p.dtype == torch.float32 for p in model.parameters())
+    rows = cuda and lifts and (recorded is None or "weighted_lift" in recorded)
+    if not candidates and not channels and not angular and not moments and not rows:
         return None
     packed = columns = 0
     for group in groups:
@@ -765,7 +767,7 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
     if "stages" in bound:
         from .bind import lower_stage
     elif "interaction_ports" in bound:
-        from .bind import interaction_adapter
+        from .bind import embedding_paths, interaction_adapter
 
         ports = bound["interaction_ports"]
         lower_bound = interaction_adapter(bound["preset"]).lower_block
@@ -784,7 +786,7 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
                 elif bound:
                     if name == bound.get("embedding_program"):
                         inputs, _ = bound["embedding_ports"]
-                        paths = bound["embedding_bindings"]
+                        paths = embedding_paths(bound, program)
                     else:
                         inputs, _ = ports[name]
                         paths = bound["bindings"][name]
@@ -808,7 +810,6 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
     if channels:
         from ..nn.md_kernels import CUDA_CHANNEL_SCHEDULES
 
-        cuda = any(p.is_cuda and p.dtype == torch.float32 for p in model.parameters())
         layouts = CUDA_CHANNEL_SCHEDULES if cuda else ("joint",)
         if not cuda and all(p.device.type == "cpu" for p in model.parameters()):
             # A complete bank can also cover a simple scalar readout.
@@ -829,18 +830,27 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
                     truncated = True
                     break
                 choices.append(trial)
-    if moments:
+    if moments or rows:
         from .moment_bmm import moment_choice
 
-        # Keep the individual trials as controls for their composition.
-        for base in [baseline, *(c for c in choices if "polynomial_channel_products" in c.key["operations"])]:
-            if len(choices) >= max_variants:
-                truncated = True
-                break
-            trial = moment_choice(base, workspace_bytes)
-            if trial is not None:
-                choices.append(trial)
+        # Measure the constituents independently and as a single graph.
+        bases = [baseline, *(c for c in choices if c.key["operations"] == ["polynomial_channel_products"])]
+
+        def add_lifts(per_row):
+            nonlocal truncated
+            for base in bases:
+                trial = moment_choice(base, workspace_bytes, per_row=per_row)
+                if trial is not None:
+                    if len(choices) >= max_variants:
+                        truncated = True
+                        break
+                    choices.append(trial)
+
+        if moments:
+            add_lifts(False)
     remaining = max_variants - len(choices)
     truncated = truncated or len(candidates) > remaining
     choices.extend(map(compile_one, candidates[:remaining]))
+    if rows:
+        add_lifts(True)
     return RecipeSearch(baseline, tuple(choices), truncated, strategy) if choices else None

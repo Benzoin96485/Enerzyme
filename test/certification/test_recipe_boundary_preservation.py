@@ -40,6 +40,18 @@ def _edit(fn, kind, **changes):
     fn.meta["enerzyme_bound_ir"] = (replace(target, ops=ops), paths, code)
 
 
+def test_initial_weighted_lift_retains_its_own_ports_and_live_parameter_binding():
+    core = _bound("allegro", dict(avg_num_neighbors=4.0, e3nn_codegen="fx"))
+    require_rewrites(analyze_rewrites(core))
+    meta = core.embed.fn.meta
+    inputs = meta["enerzyme_extra_inputs"]
+    meta["enerzyme_extra_inputs"] = tuple(reversed(inputs))
+    _reject(core, "embedding inputs")
+    meta["enerzyme_extra_inputs"] = inputs
+    meta["enerzyme_bound_ir"][1]["initial"] = "sph"
+    _reject(core, "parameter paths")
+
+
 @pytest.mark.parametrize("name", ["allegro", "grace"])
 def test_live_embedding_scales_and_reciprocals(name):
     if name == "allegro":

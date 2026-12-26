@@ -734,7 +734,7 @@ def analyze_rewrites(core, *, layers=None):
 
 def _regions(binding):
     """Use the same typed cuts as the adapters, before static optimization."""
-    from .bind import interactions, stage_programs
+    from .bind import embedding_paths, interactions, stage_programs
 
     if "stages" in binding:
         for key, source in stage_programs(binding).items():
@@ -754,7 +754,8 @@ def _regions(binding):
         programs = interactions(binding, include_embedding=True)
         if "embedding_program" in binding:
             name = binding["embedding_program"]
-            yield name, programs.pop(name), "embed", "fn", binding["embedding_bindings"]
+            seed = programs.pop(name)
+            yield name, seed, "embed", "fn", embedding_paths(binding, seed)
     for i, (name, source) in zip(binding["bound_blocks"], programs.items(), strict=True):
         yield name, source, f"blocks.{i}", "fn", binding["bindings"][name]
 

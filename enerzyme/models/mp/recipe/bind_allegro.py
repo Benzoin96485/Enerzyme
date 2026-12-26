@@ -13,6 +13,10 @@ from .lower import lower
 from .rules import Edit, _concat_columns
 
 
+_EMBED_INPUTS = ("sh", "scalar")
+_EMBED_OUTPUTS = ("initial", "x0", "w0")
+
+
 _ACTIVATIONS = {
     nn.SiLU: "silu",
     nn.GELU: "gelu",
@@ -95,10 +99,15 @@ def bind(core, cutoff, name):
         else:
             ops.append(["result", "concat", history, updated])
     bind_interactions(core, name, spec, ports, bindings, seed=seed, interaction_program="local",
+                      embedding_program="local", embedding_ports=(_EMBED_INPUTS, _EMBED_OUTPUTS),
                       boundary=dict(neighbor_scale="scale"))
 
 
 def lower_block(program, inputs, paths):
+    if tuple(inputs) == _EMBED_INPUTS:
+        # Keep the native geometry and scalar stem. The first lift and both
+        # projections are an ordinary subprogram of the same checked graph.
+        return lower(program, inputs, True, bindings=paths)
     # PairEmbed owns the scale, including dtype conversions and in-place
     # changes. Feed its live scalar to every reduction in place of the literal.
     program = with_neighbor_scale(program, "scale")
@@ -111,6 +120,14 @@ def lower_block(program, inputs, paths):
             program = Edit(replace(cat, kind="concat_many", inputs=columns)).apply(program)
     # Only the 0e slice of an unpacked product is used by the latent map.
     return lower(program, (*inputs, "_neighbor_scale"), True, bindings=paths, prune_views=True)
+
+
+def embed_channels(embed, ctx, basis, scalar):
+    if torch.is_autocast_enabled(scalar.device.type) or _instrumented(
+        embed.weighter, *embed.tensor_weight.modules(), *embed.pair_projection.modules()
+    ):
+        return None
+    return _fn(embed, ctx)(embed, extra=(basis, scalar))
 
 
 def execute(block, state, ctx):
