@@ -761,6 +761,7 @@ def plan_layers(model, *, policy=None):
         search = compile_search(
             model, interaction_groups, policy.max_variants, algebra=policy.algebra,
             fields=projection_fields, recorded=policy.recorded_operations(signature),
+            indexed_padding=policy.indexed_padding,
             workspace_bytes=policy.workspace_bytes,
             search_strategy=getattr(policy, "search_strategy", "breadth_first"),
         )

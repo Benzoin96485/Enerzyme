@@ -385,6 +385,7 @@ class FusionPolicy:
         self.algebra = profile.get("algebra", False) if algebra is None else algebra
         self.md_inference = profile.get("mode") == "md"
         self.interpolate_edges = self.algebra and profile.get("interpolate_edges") is True
+        self.indexed_padding = self.interpolate_edges and profile.get("indexed_padding") is True
         self.search_strategy = resolve_search_strategy(search_strategy, self.algebra)
         if "independent_test" in profile:
             test = profile["independent_test"]
@@ -461,7 +462,7 @@ class FusionPolicy:
         """Dispatch settings that can change which rewrites run on the same test inputs."""
         return dict(expected_calls=self.expected_calls, workspace_bytes=self.workspace_bytes,
                     max_variants=self.max_variants, algebra=self.algebra, search_strategy=self.search_strategy,
-                    interpolate_edges=self.interpolate_edges)
+                    interpolate_edges=self.interpolate_edges, indexed_padding=self.indexed_padding)
 
     def recorded_operations(self, signature):
         """Keep every old measured graph reachable at its original search cap."""

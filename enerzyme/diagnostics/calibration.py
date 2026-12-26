@@ -626,6 +626,8 @@ def _run(parser, args):
         print(name, f"fusion search {search_seconds:.4g} s")
         if "edge_controls" in result:
             report.update(interpolate_edges=True, edge_frame=args.edge_frame)
+            if result.get("indexed_padding"):
+                report["indexed_padding"] = True
             details["edge_controls"] = result["edge_controls"]
         if not result["reference_repeat_verified"]:
             print(name, "reference repeat exceeded tolerance", result["reference_repeat_errors"])

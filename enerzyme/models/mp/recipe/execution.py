@@ -423,7 +423,7 @@ def _active_variants(stages, layout, reference, candidates):
     return unique.values()
 
 
-def _indexed_layout(model, ctx, binding, layout, nodes, endpoints, budget):
+def _indexed_layout(model, ctx, binding, layout, nodes, endpoints, budget, *, pad):
     """Record the exact degree histogram and the contraction it induces."""
     from ..equivariant._packed_cg import _indexed_rows
 
@@ -433,7 +433,7 @@ def _indexed_layout(model, ctx, binding, layout, nodes, endpoints, budget):
         edges = local.num_edges
         if edges != layout[block][0]:
             return
-        plan = _indexed_rows(getattr(local, end, None), False, nodes, edges, a, c, budget)
+        plan = _indexed_rows(getattr(local, end, None), False, nodes, edges, a, c, budget, pad=pad)
         if plan is None:
             return
         counts = plan.counts if plan.counts is not None else torch.bincount(plan.index, minlength=nodes)
@@ -543,6 +543,7 @@ class RecipeSearch:
                     continue
                 signature = _indexed_layout(
                     model, ctx, binding, layout, nodes, key["indexed_endpoints"], policy.workspace_bytes,
+                    pad=key.get("indexed_padding", False),
                 )
                 if signature is None:
                     continue
@@ -604,7 +605,7 @@ class RecipeSearch:
         return winner or self.reference
 
 
-def _channel_choice(reference, budget, schedule, *, cuda):
+def _channel_choice(reference, budget, schedule, *, cuda, indexed_padding=False):
     """Try a backend on the unmodified program. Reuse live modules and weights."""
     from copy import deepcopy
 
@@ -678,7 +679,7 @@ def _channel_choice(reference, budget, schedule, *, cuda):
                 domains.add(n.meta["packed_cg"])
                 if indexed:
                     endpoints.add((index, n.meta["indexed_cg"], *n.meta["cg_widths"]))
-                    n.kwargs = dict(n.kwargs, indexed=True)
+                    n.kwargs = dict(n.kwargs, indexed=True, pad=indexed_padding)
                 n.op, n.target = "call_function", packed_cg
                 n.meta["is_wrapped"] = True
                 continue
@@ -693,10 +694,14 @@ def _channel_choice(reference, budget, schedule, *, cuda):
     if not sites:
         return
     version = "v3" if grouped_cpu else "v2" if gated else "v1"
+    if indexed and indexed_padding:
+        version = "padded-v1"
     key = sha256((reference.key["graph_id"] + f"/{rule}/{version}").encode()).hexdigest()
     trial = dict(graph_id=key, operations=[rule], sites=sites)
     if indexed:
         trial["indexed_endpoints"] = [list(pair) for pair in sorted(endpoints)]
+        if indexed_padding:
+            trial["indexed_padding"] = True
     return replace(reference, blocks=tuple(code), node_local=domains == {"node"},
                    edge_kernel=not (packed or polynomial) or domains == {"edge"},
                    atomic_products=atomic, key=trial)
@@ -717,7 +722,7 @@ def _mixed_shapes(model):
 
 
 def compile_search(model, groups, max_variants, *, algebra=False, search_strategy=None,
-                   workspace_bytes=None, fields=(), recorded=None):
+                   workspace_bytes=None, fields=(), recorded=None, indexed_padding=False):
     """Share stateless code between alternatives and scheduled uses of each block."""
     bound = getattr(model, "block_recipe", {})
     spec, programs, fuse_edges = search_inputs(model)
@@ -818,7 +823,7 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         for layout in layouts:
             if layout == "grouped" and cuda and not _mixed_shapes(model):
                 continue
-            trial = _channel_choice(baseline, workspace_bytes, layout, cuda=cuda)
+            trial = _channel_choice(baseline, workspace_bytes, layout, cuda=cuda, indexed_padding=indexed_padding)
             if trial is not None:
                 if len(choices) >= max_variants:
                     truncated = True

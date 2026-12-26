@@ -109,7 +109,7 @@ def indexed_plan_bytes(nodes, edges):
     return 8 * (12 * edges + 8 * nodes + 2 * min(nodes * (1 + edges.bit_length()), 2**18))
 
 
-def _indexed_rows(index, python_index, nodes, edges, a, c, budget):
+def _indexed_rows(index, python_index, nodes, edges, a, c, budget, *, pad=False):
     """Share the same split and padding planner as receiver reductions."""
     if (type(index) is not torch.Tensor or index.device.type != "cpu" or index.layout != torch.strided
             or index.dtype not in (torch.int32, torch.int64) or index.shape != (edges,)
@@ -131,8 +131,23 @@ def _indexed_rows(index, python_index, nodes, edges, a, c, budget):
     counts = torch.bincount(index, minlength=nodes)
     width, blocks = _bmm_rows(counts, a + c, a * c)
     rows = nodes if blocks is None else int(blocks.sum())
-    if rows * width <= 2 * edges:
-        return _Rows(index, counts, blocks, rows, width, planning)
+    if rows * width > 2 * edges:
+        return
+    if pad and rows * width > edges:
+        # Keep four leading binary digits of an already padded dimension.
+        # Extra slots are <1/8, still bounded by two slots per edge. The
+        # split width is a power of two, so extend its row count instead.
+        n = width if blocks is None else rows
+        step = 1 << max(0, n.bit_length() - 4)
+        extra = -n % step
+        if blocks is None:
+            if rows * (width + extra) <= 2 * edges:
+                width += extra
+        elif extra and (rows + extra) * width <= 2 * edges:
+            blocks = blocks.clone()
+            blocks[-1] += extra
+            rows += extra
+    return _Rows(index, counts, blocks, rows, width, planning)
 
 
 def _indexed_product(lhs, rhs, bank, plan, c):
@@ -155,7 +170,7 @@ def _indexed_product(lhs, rhs, bank, plan, c):
     return z if consecutive else z.index_select(1, positions)
 
 
-def _project(layer, left, right, budget, *, right_index=None, python_index=False):
+def _project(layer, left, right, budget, *, right_index=None, python_index=False, pad=False):
     tower = type(layer) is SparseCGProduct
     if tower and (not isinstance(left, (list, tuple)) or not left or not isinstance(right, (list, tuple))):
         return
@@ -185,7 +200,7 @@ def _project(layer, left, right, budget, *, right_index=None, python_index=False
                 or right.layout != torch.strided or right.device != x.device or right.dtype != x.dtype):
             return
         right_rows = len(right)
-        plan = _indexed_rows(right_index, python_index, right_rows, n, a, c, budget)
+        plan = _indexed_rows(right_index, python_index, right_rows, n, a, c, budget, pad=pad)
         if plan is None:
             return
         if (torch.is_grad_enabled() and any(t.requires_grad for t in (left, right, weight))
@@ -277,14 +292,14 @@ def _project(layer, left, right, budget, *, right_index=None, python_index=False
     return torch.cat([v.flatten(1) for v in blocks], 1)
 
 
-def packed_cg(layer, left, right, *, budget, right_index=None, python_index=False, indexed=False):
+def packed_cg(layer, left, right, *, budget, right_index=None, python_index=False, indexed=False, pad=False):
     """Evaluate a measured static coupling or request a full reference replay."""
     if indexed and right_index is None:
         decline_product()
     if not indexed and right_index is not None:
         right = right[right_index] if python_index else gather_sender(right, right_index)
         right_index = None
-    result = _project(layer, left, right, budget, right_index=right_index, python_index=python_index)
+    result = _project(layer, left, right, budget, right_index=right_index, python_index=python_index, pad=pad)
     if result is None:
         decline_product()
     return result

@@ -292,7 +292,8 @@ def calibrate_layers(
         with torch.random.fork_rng(devices=[device] if cuda else []):
             return _measure(_copy_model(model), fields, repeats, device, workspace_bytes, tolerance,
                             reference, max_variants, stress, algebra, search_strategy, loss_weights,
-                            edge_only=edge_only, max_search_calls=max_search_calls, started=started)
+                            edge_only=edge_only, max_search_calls=max_search_calls, started=started,
+                            paired=edge_batch is not None)
 
     if edge_batch is None:
         return measure(batch)
@@ -363,11 +364,13 @@ def _unselected(model, policy):
 
 
 def _measure(model, batch, repeats, device, budget, tolerance, reference, max_variants, stress, algebra,
-             search_strategy, loss_weights, *, edge_only, max_search_calls, started):
+             search_strategy, loss_weights, *, edge_only, max_search_calls, started, paired):
     cuda = device.type == "cuda"
     policy = FusionPolicy(
         workspace_bytes=budget, max_variants=max_variants, algebra=algebra, search_strategy=search_strategy,
     )
+    policy.indexed_padding = (paired and not cuda and not model.training
+                              and not any(p.requires_grad for p in model.parameters()))
     compile_layers(model, policy=policy)
     setup_losses = []
     measure = _step_timer(batch, stress, loss_weights=loss_weights, setup_losses=setup_losses)
@@ -384,6 +387,8 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         report["training_loss"] = dict(mean_square=loss_weights)
     if model.layer_plan.recipe_search is not None:
         report["search"] = model.layer_plan.recipe_search.describe()
+        if any(c.get("indexed_padding") for c in report["search"]["candidates"]):
+            report["indexed_padding"] = True
     # Keep the initial comparison and check the warmed graphs independently.
     # All three snapshots are outside the timing pairs, with the same RNG.
     def check(a, b, pointwise):

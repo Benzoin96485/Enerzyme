@@ -970,6 +970,27 @@ the same endpoint count cannot borrow that endpoint's time.
 Inspect ``source_edges`` and the selected operation together. Other
 candidates such as ``packed_cg`` can transfer on the very same input.
 
+On CPU, two-point calibration with **frozen weights in evaluation mode**
+tries to share a matrix shape across nearby degrees. Only an already
+padded layout changes. Write :math:`n` for its width, or its row count
+if a long row was split into fixed-width blocks. Round it to
+
+.. math::
+
+   q = 2^{\max(0,\lfloor\log_2 n\rfloor-3)},\qquad
+   n' = q\,\lceil n/q\rceil .
+
+This retains four significant binary digits. The extra slots are less
+than one eighth of the original padded capacity. Keep the original
+shape if rounding would exceed :math:`2E` slots for :math:`E` edges.
+The workspace check prices the actual buffers. Zero-filled slots
+never enter the neighbor list or appear in the returned edge features.
+For example, two partially occupied matrices of widths 74 and 80 both
+use 80 columns. A full matrix of width 74 retains its direct path.
+An eligible measurement carries ``indexed_padding`` and a distinct
+graph ID. Training, single-frame measurements and earlier profiles
+retain the original planner.
+
 For a prospective test, reserve a prefix of the trajectory, pick the
 lowest and highest edge counts in that prefix, use a separate short
 segment for vetoes, then test the entire remaining segment. Fit one

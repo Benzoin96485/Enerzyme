@@ -140,7 +140,7 @@ def test_matched_programs_use_the_same_candidate_for_force_loss(name):
 
 
 @pytest.mark.parametrize("channels", [True, False])
-@pytest.mark.parametrize("kind", ["regular", "scalar", "split", "permuted"])
+@pytest.mark.parametrize("kind", ["regular", "scalar", "split", "permuted", "padded", "padded_split"])
 def test_shared_endpoint_preserves_rows_and_second_derivatives(kind, channels):
     torch.manual_seed(41)
     layer = ChannelTensorProduct("1o+2e", "0e+1o+2e", "0e" if kind == "scalar" else "0e+1o+2e", 3, channels).double()
@@ -149,6 +149,10 @@ def test_shared_endpoint_preserves_rows_and_second_derivatives(kind, channels):
     if kind == "split":
         # One long row, short rows and empty rows.
         index = torch.tensor([2] * 44 + [3, 10] * 4)
+    if kind == "padded":
+        index = torch.arange(nodes).repeat_interleave(17)[:-3]
+    if kind == "padded_split":
+        index = torch.tensor([0] * 57 + list(range(1, 9)) * 4)
     if kind != "regular":
         index = index[torch.randperm(len(index))].to(torch.int32)
         index[::2] -= nodes
@@ -161,7 +165,13 @@ def test_shared_endpoint_preserves_rows_and_second_derivatives(kind, channels):
         loss = (gx * dx).sum() + (gy * dy).sum()
         return z, gx, gy, torch.autograd.grad(loss, (x, y, *layer.parameters()))
 
-    opts = dict(right_index=index, indexed=True, python_index=kind != "regular")
+    pad = kind.startswith("padded")
+    if pad:
+        args = (index, True, nodes, len(index), 8, 9, None)
+        exact, wide = packed._indexed_rows(*args), packed._indexed_rows(*args, pad=True)
+        assert exact.rows * exact.width < wide.rows * wide.width <= 2 * len(index)
+        assert (wide.blocks is None) == (kind == "padded")
+    opts = dict(right_index=index, indexed=True, python_index=kind != "regular", pad=pad)
     with patch.object(packed, "backend_workspace") as workspace:
         actual = check(packed.packed_cg(layer, x, y, budget=1 << 27, **opts))
     torch.testing.assert_close(actual, check(layer(x, y[index])), atol=1.e-10, rtol=1.e-10)
@@ -383,3 +393,60 @@ def test_indexed_span_keeps_each_site_shape_and_requires_two_qualified_ends():
     _, different = run(other, records=[lo, hi])
     assert different["workload"]["indexed_layout"] != event["workload"]["indexed_layout"]
     assert not different["selected"]
+
+
+def test_indexed_padding_keeps_packed_rows_and_respects_both_slot_limits():
+    def plan(degrees):
+        index = torch.arange(len(degrees)).repeat_interleave(torch.tensor(degrees))
+        return packed._indexed_rows(index, False, len(degrees), len(index), 9, 9, None, pad=True)
+
+    assert plan([17, 17]).width == 17  # Never change a fully occupied layout.
+    assert plan([17, 16]).width == 18
+    # No more than 2 E slots even if the next bucket is close.
+    assert plan([17, 0]).width == 17
+
+
+def test_paired_frozen_indexed_plan_round_trip():
+    from enerzyme.certification import load_model
+    from enerzyme.models.mp.calibration import calibrate_layers
+    from .test_fusion_cost import step
+    from .test_recipe_node_replay import measured
+    from .test_recipe_search import batch
+
+    path = Path(__file__).resolve().parents[2] / "example/compiler/indexed_channels.yaml"
+    model = load_model(path, dtype=torch.double, init_seed=43).eval().requires_grad_(False)
+    base = batch(20)
+
+    def graph(edges):
+        ids = torch.arange(edges)
+        i = ids % 20
+        j = (i + 1 + ids // 20) % 20
+        order = i.argsort(stable=True)
+        return dict(base, idx_i=i[order], idx_j=j[order])
+
+    lo, mid, hi = graph(321), graph(341), graph(359)
+    options = dict(repeats=3, algebra=True, max_variants=2)
+    report = calibrate_layers(model, lo, edge_batch=hi, **options)
+    assert report["indexed_padding"]
+    model = compile_layers(model, policy=FusionPolicy(report))
+    # Force favorable timings only after real direct checks on both ends.
+    ends = []
+    for data in lo, hi:
+        _, calls = step(model, data)
+        event, = [e for e in calls if e["workload"].get("indexed_padding")]
+        assert any(r["workload"] == event["workload"] and r["verified"] for r in report["records"])
+        ends.append(measured(event))
+    assert ends[0]["workload"]["indexed_layout"] == ends[1]["workload"]["indexed_layout"]
+    assert ends[0]["workload"]["indexed_layout"][1][1] == 18
+    report["records"] = ends
+    ref, _ = step(compile_layers(model, enabled=False), mid)
+    candidate, calls = step(compile_layers(model, policy=FusionPolicy(report)), mid)
+    event, = [e for e in calls if e["selected"]]
+    assert event["source_edges"] == [321, 359]
+    torch.testing.assert_close(candidate, ref, atol=1.e-10, rtol=1.e-10)
+    # A profile for the previous layout cannot borrow a padded timing.
+    report.pop("indexed_padding")
+    _, calls = step(compile_layers(model, policy=FusionPolicy(report)), mid)
+    assert not any(e["selected"] for e in calls)
+    assert not calibrate_layers(model, lo, **options).get("indexed_padding")
+    assert not calibrate_layers(model.train(), lo, edge_batch=hi, **options).get("indexed_padding")
