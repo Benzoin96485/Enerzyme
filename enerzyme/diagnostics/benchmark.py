@@ -163,7 +163,7 @@ def _training_gradients(model, graph, *, repeats, terms=None, require_double=Fal
     """Differentiate the benchmark objective with the original trainable subset."""
     import torch
 
-    from ..models.mp.calibration import _force_step, _snapshot, _step_fields, _targets
+    from ..models.mp.calibration import DisconnectedLoss, _force_step, _snapshot, _step_fields, _targets
     from ..models.mp.recipe.precision_report import _fixed_execution, _format, _prepare
 
     fmt = _format(model)
@@ -176,7 +176,11 @@ def _training_gradients(model, graph, *, repeats, terms=None, require_double=Fal
     with _fixed_execution(fmt, models=(net,)):
         for index in range(repeats):
             net.zero_grad(set_to_none=True)
-            out = _force_step(net, _step_fields(data, stress), stress, targets=targets)
+            try:
+                out = _force_step(net, _step_fields(data, stress), stress, targets=targets)
+            except DisconnectedLoss as exc:
+                _check_loss(exc.loss, index)
+                raise
             outputs, grads = _snapshot(net, out)
             _check_training_values(outputs, grads, index)
             if require_double and any(x.is_floating_point() and x.dtype != torch.float64
@@ -231,7 +235,7 @@ def _loss_signals(model, graph, terms, signals, ids):
 def _compare_training_gradients(model, reference, graph, repeats, terms=None, *, high=None, limits=None):
     """Separate repeated calls, reordered inputs, device changes and promotion."""
     from ..certification.controls import _reverse_edges
-    from ..models.mp.calibration import _details
+    from ..models.mp.calibration import DisconnectedLoss, _details
     from ..models.mp.recipe.precision_report import MutableExecution, _format, _prepare
 
     limits = limits or {}
@@ -269,7 +273,7 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None, *,
                     controls["fp64_dL"] = grads
                 else:
                     compare("fp64_repeat_dL", controls["fp64_dL"], grads, index)
-    except (NonfiniteTraining, MutableExecution) as exc:
+    except (DisconnectedLoss, NonfiniteTraining, MutableExecution) as exc:
         # Still execute the target. A reference failure alone leaves
         # a comparison open, while a target NaN disproves finiteness.
         unavailable = f"Reference control unavailable. {exc}"

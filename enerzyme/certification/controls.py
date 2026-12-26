@@ -88,7 +88,7 @@ def _check_pair(model, fmt, previous, current, scale, report):
     from ..diagnostics.harness import pack_graphs
 
     if previous[1].keys() != current[1].keys():
-        report["reason"] = f"Frames {previous[0]} and {current[0]} have different optional inputs."
+        report.setdefault("reason", f"Frames {previous[0]} and {current[0]} have different optional inputs.")
         return
 
     for pair in ((previous, current), (current, previous)):
@@ -98,7 +98,7 @@ def _check_pair(model, fmt, previous, current, scale, report):
         with torch.autocast(fmt[0].type, enabled=False):
             out = model(inputs)
         if out["E"].shape[:1] != (2,) or len(out["Fa"]) != sum(packed["N"]):
-            report["reason"] = "Expected one energy per structure and one force per atom per member."
+            report.setdefault("reason", "Expected one energy per structure and one force per atom per member.")
             return
         start = 0
         for slot, (index, graph, alone) in enumerate(pair):

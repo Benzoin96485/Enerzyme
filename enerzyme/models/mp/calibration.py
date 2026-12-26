@@ -105,6 +105,14 @@ def _loss_terms(out, stress, reduction, targets):
     return parts
 
 
+class DisconnectedLoss(ValueError):
+    """A requested training objective has no backward graph."""
+
+    def __init__(self, loss):
+        self.loss = loss.detach()
+        super().__init__("The training loss is disconnected from all trainable parameters and inputs.")
+
+
 def _force_step(net, fields, stress, reduction="mean", *, before_backward=None, targets=None):
     out = _stress_output(net, fields) if stress else net(fields)
     if net.training:
@@ -112,6 +120,8 @@ def _force_step(net, fields, stress, reduction="mean", *, before_backward=None, 
         loss = next(parts)
         for component in parts:
             loss = loss + component
+        if not loss.requires_grad:
+            raise DisconnectedLoss(loss)
         if before_backward is not None:
             before_backward()
         loss.backward()

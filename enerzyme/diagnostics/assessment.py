@@ -398,6 +398,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     from ..models.mp.recipe.symmetry import GROUPS
     from ..models.mp.recipe.continuity import input_pair_consumers
     from ..models.mp.recipe.contacts import requires_cell
+    from ..models.mp.calibration import DisconnectedLoss
     from .benchmark import NonfiniteTraining, _benchmark_copy, _compare_training_gradients, _loss_signals, _measure
 
     from ..models.mp.nn.md_kernels import md_inference_kernels
@@ -417,11 +418,12 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     precision = {}
     pending = []
     gradients = {} if mode == "train" else None
+    gradient_issue = {}
     changed = _mode_dependent_fields(model) if mode == "train" else []
     if changed:
         # The first forward binds lazy inputs. Copies of this eval model
         # would time a different training program and can drop a loss term.
-        gradients = dict(reason="Training and eval expose different inputs to a lazy reduction.",
+        gradient_issue = dict(reason="Training and eval expose different inputs to a lazy reduction.",
                          fields=changed)
     signals = {}
     ref = _format(reference) if reference is not None else None
@@ -503,7 +505,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             nonzero += int(force.any())
             checked += 1
             checked_pairs += len(graph["idx_i"])
-            if check_batch and "reason" not in batch_check:
+            if check_batch:
                 current = index, graph, predictions
                 if previous is not None:
                     _check_pair(model, (device, dtype), previous, current, scale, batch_check)
@@ -522,24 +524,28 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             if step:
                 ids, inputs_step, terms = training_batch(pending)
                 pending.clear()
-        if step and not changed and gradients is not None and "failure" not in gradients:
+        time_step = step and repeats and not changed and "failure" not in gradient_issue
+        if step and not changed and gradients is not None and "failure" not in gradient_issue:
             try:
                 comparisons = _compare_training_gradients(
                     model, reference, inputs_step, repeats, terms, high=high, limits=limits
                 )
                 _loss_signals(model, inputs_step, terms, signals, ids)
             except NonfiniteTraining as exc:
-                gradients = dict(**ids, failure=exc.witness)
+                gradient_issue = dict(**ids, failure=exc.witness)
                 timings.clear()
-            except MutableExecution as exc:
-                # An inconclusive pair must not hide an invalid later step.
-                if "reason" not in gradients:
-                    gradients = dict(**ids, reason=str(exc))
+                time_step = False
+            except (DisconnectedLoss, MutableExecution) as exc:
+                # Missing evidence on one frame must not erase or preclude
+                # a counterexample on another. Report the first gap.
+                if not gradient_issue:
+                    gradient_issue = dict(**ids, reason=str(exc))
+                if isinstance(exc, DisconnectedLoss):
+                    time_step = False
             else:
-                if "reason" not in gradients:
-                    for k, row in comparisons.items():
-                        if k not in gradients or row["worst"]["error"] > gradients[k]["worst"]["error"]:
-                            gradients[k] = dict(**ids, **row)
+                for k, row in comparisons.items():
+                    if k not in gradients or row["worst"]["error"] > gradients[k]["worst"]["error"]:
+                        gradients[k] = dict(**ids, **row)
         if check and mode == "md":
             with md_inference_kernels(False):
                 compare_pose(model, (device, dtype), "kernel", worst_kernel)
@@ -563,7 +569,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                     elif key == "stress":
                         worst_labels[key].update(component="xyz"[k // 3] + "xyz"[k % 3])
         targets.update(tensor_digest(labels.items()).encode())
-        if step and repeats and not changed and "failure" not in (gradients or {}):
+        if time_step:
             if mode == "md":
                 # Measure both configurations on this exact graph. Alternate
                 # the first arm to distribute warm-cache effects across frames.
@@ -577,12 +583,13 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 try:
                     timings.append(dict(**ids, **_measure(net, inputs_step, mode, repeats, compact=True, terms=terms)))
                 except NonfiniteTraining as exc:
-                    gradients = dict(**ids, failure=dict(exc.witness, phase="timing"))
+                    gradient_issue = dict(**ids, failure=dict(exc.witness, phase="timing"))
                     timings.clear()
-                except MutableExecution as exc:
+                except (DisconnectedLoss, MutableExecution) as exc:
                     if mode != "train":
                         raise
-                    gradients = dict(**ids, reason=str(exc))
+                    if not gradient_issue:
+                        gradient_issue = dict(**ids, reason=str(exc))
                 finally:
                     del net
         count += len(graph["idx_i"])
@@ -659,12 +666,12 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         result["same_device"] = device == ref[0]
         result["device_witnesses"] = worst_device
     if gradients is not None:
-        result["training_gradients"] = gradients
-        if "reason" not in gradients and "failure" not in gradients:
+        result["training_gradients"] = {**gradient_issue, **gradients}
+        if gradients:
             metrics.update({k: row["worst"]["error"] for k, row in gradients.items()})
             result["training_gradients"]["repetitions"] = max(2, repeats)
-            if signals:
-                result["loss_signals"] = signals
+        if signals:
+            result["loss_signals"] = signals
     if mode == "md":
         result["kernel_witnesses"] = worst_kernel
         result["kernel_dispatch"] = "untraced"
@@ -1147,6 +1154,12 @@ def compare_assessments(baseline, candidate):
             raise ValueError("Use the same neighbor swap probes, input cap and target.")
     if baseline["metrics"].keys() != candidate["metrics"].keys():
         raise ValueError("Missing comparison evidence. Check weights, labels and timing options.")
+    for report in (baseline, candidate):
+        sample = report.get("sample", {})
+        if (("reason" in sample.get("batch_check", {}) and any(k.startswith("batch_") for k in report["metrics"]))
+                or ({"failure", "reason"}.intersection(sample.get("training_gradients", {}))
+                    and any(k.endswith("_dL") for k in report["metrics"]))):
+            raise ValueError("Incomplete gradient or batch coverage. Compare on common valid controls.")
     # Distinct fits can need distinct conversions. Changing the units of
     # one fixed predictor cannot establish a smaller error.
     a, b = baseline.get("model", {}), candidate.get("model", {})
@@ -1358,7 +1371,7 @@ def _summary(report):
             b = data["batch_check"]
             if "reason" in b:
                 lines.append(f"  Batch check incomplete  {b['reason']}")
-            else:
+            if b["pairs"]:
                 w = b["Fa"]
                 lines.append(f"  Batch check  {b['pairs']} pairs in both orders  "
                              f"worst force on frame {w['frame']} (slot {w['slot']}) with {w['partner']}")
@@ -1385,17 +1398,16 @@ def _summary(report):
             elif "reason" in rows:
                 where = ", ".join(rows["fields"]) if "fields" in rows else location(rows)
                 lines.append(f"  Training comparison unavailable on {where}  {rows['reason']}")
-            else:
-                for key, g in rows.items():
-                    if key == "repetitions":
-                        continue
-                    worst = g["worst"]
-                    lines.append(f"  Training gradient {key}  {location(g)}  {worst['name']}[{worst['index']}]  "
-                                 f"relative L2 {g['relative_l2']:.5g}")
-                    samples = g.get("samples", ())
-                    if key in report["limits"] and samples:
-                        counts = ", ".join(str(s["outside"]) for s in samples)
-                        lines.append(f"    Components over limit per comparison  [{counts}] of {g['elements']}")
+            for key, g in rows.items():
+                if not key.endswith("_dL"):
+                    continue
+                worst = g["worst"]
+                lines.append(f"  Training gradient {key}  {location(g)}  {worst['name']}[{worst['index']}]  "
+                             f"relative L2 {g['relative_l2']:.5g}")
+                samples = g.get("samples", ())
+                if key in report["limits"] and samples:
+                    counts = ", ".join(str(s["outside"]) for s in samples)
+                    lines.append(f"    Components over limit per comparison  [{counts}] of {g['elements']}")
             for key, row in data.get("loss_signals", {}).items():
                 signal = f"{row['parameter']} (peak {row['peak']:.5g})" if row["active"] else row["reason"]
                 lines.append(f"  {key} loss gradient on {location(row)}  {signal}")

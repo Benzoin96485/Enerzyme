@@ -822,6 +822,15 @@ The window changes the continuity result without adding parameters.
    print(changes["changed_checks"]["continuity"])       # ["risk", "guarded"]
    print(changes["parameter_change"])                   # 0
 
+An inconclusive training step cannot erase a verified gradient
+violation on another step. Similarly, incompatible optional fields
+on one batch pair leave later pairs eligible for testing. In both
+cases, inspect the worst measured difference and the reason for
+incomplete coverage. The report can contain both a failure and
+missing evidence. A disconnected loss leaves training time
+unavailable. For a paired comparison, use controls that both
+models can evaluate fully.
+
 The helper rejects changes of limits, input radius, neighbor cap, graphs,
 labels, control frames, weight freezing, timing mode, target, reference
 target, precision or supervised objective and normalization. Compare

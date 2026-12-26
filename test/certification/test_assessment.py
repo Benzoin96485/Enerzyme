@@ -1363,6 +1363,37 @@ def test_edge_reordering_uses_image_offsets_at_the_actual_input_precision():
     assert _reverse_edges(graph, torch.double)["offsets"].equal(graph["offsets"].flip(0))
 
 
+def test_unavailable_training_step_cannot_erase_a_different_gradient_violation():
+    from enerzyme.diagnostics.assessment import _summary, compare_assessments
+
+    net = load_model(EXAMPLE, init_seed=23, dtype=torch.float32)
+    graph = molecular_graph(WATER)
+    graph["Ra"] = graph["Ra"].float().requires_grad_()
+    graph["offsets"] = graph["offsets"].float()
+    perfect = dict(WATER, Fa=net.train()(graph)["Fa"].detach().double().tolist())
+    net.eval()
+    ordinary = dict(WATER, Fa=np.zeros((3, 3)))
+    apart = dict(ordinary, Ra=[[0., 0., 0.], [8., 0., 0.], [0., 9., 0.]])
+    options = dict(mode="train", all_frames=True, loss_weights={"Fa": 1}, limits={"fp64_dL": 0})
+    isolated = assess(net, dataset=[apart], repeats=1, **options)
+    assert isolated["status"] == "review" and "fp64_dL" in isolated["missing"]
+    assert "disconnected" in _summary(isolated) and "timing" not in isolated["sample"]
+
+    expected = assess(net, dataset=[ordinary], **options)
+    assert expected["exceeded"] == ["fp64_dL"]
+    for gap in (perfect, apart):
+        for i, frames in enumerate(([ordinary, gap], [gap, ordinary])):
+            r = assess(net, dataset=frames, **options)
+            assert r["status"] == "fail" and r["exceeded"] == expected["exceeded"]
+            assert r["metrics"]["fp64_dL"] == expected["metrics"]["fp64_dL"]
+            assert "training_gradients" in r["missing"]
+            rows = r["sample"]["training_gradients"]
+            assert rows["frame"] == 1-i and rows["fp64_dL"]["frame"] == i
+            assert "Training gradient fp64_dL" in _summary(r) and "unavailable" in _summary(r)
+            with pytest.raises(ValueError, match="Incomplete gradient"):
+                compare_assessments(r, r)
+
+
 def test_no_training_reordering_evidence_when_rows_are_identical():
     source = load_model(EXAMPLE, init_seed=23, dtype=torch.float64)
     sample = dict(WATER, idx_i=[0], idx_j=[2])
@@ -1871,6 +1902,15 @@ def test_batch_limit_finds_a_defect_in_the_second_slot(monkeypatch):
             assert worst["reference_norm"] > 0.
         assert r["metrics"]["batch_" + name] == pytest.approx(value)
         assert r["metrics"]["symmetry_" + name] < 1e-10
+
+
+    # A mismatched optional input on an earlier pair does not excuse
+    # the batch coupling on a later, comparable pair.
+    partial = assess(model, dataset=[dict(WATER, Q=1.), WATER, pair], all_frames=True,
+                     energy_scale=2., energy_shift=1e9, limits={"batch_E": .1, "batch_Fa": .2})
+    assert partial["exceeded"] == r["exceeded"] and "batch_check" in partial["missing"]
+    assert partial["sample"]["batch_check"]["pairs"] == 1
+    assert partial["sample"]["batch_check"]["Fa"]["frame"] == 1
 
 
 def test_batch_check_requires_a_valid_partner():
