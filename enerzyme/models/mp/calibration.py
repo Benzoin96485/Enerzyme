@@ -92,6 +92,9 @@ def _atom_counts(batch, energy):
     n = counts.long().reshape(-1)
     if (n <= 0).any() or (n > total).any() or n.sum().item() != total:
         raise ValueError("E_per_atom requires positive counts with sum(N) matching Ra.")
+    if seg is None and structures > 1:
+        # A length vector supplies divisors but does not route the readout.
+        raise ValueError("A packed E_per_atom loss requires batch_seg membership.")
     if seg is not None:
         ids = torch.as_tensor(seg, device="cpu")
         if (ids.dtype not in (torch.int32, torch.int64) or ids.shape != (total,)

@@ -452,6 +452,16 @@ def test_energy_per_atom_divides_the_residual_before_squaring_and_preserves_both
         with pytest.raises(ValueError, match="E_per_atom"):
             _targets(terms, "cpu", torch.float32, dict(fields, N=counts))
 
+    with pytest.raises(ValueError, match="batch_seg"):
+        _targets(terms, "cpu", torch.float32, dict(fields, batch_seg=None))
+    # Interleaved molecules are valid. N alone cannot describe membership.
+    packed = dict(Ra=torch.zeros(5, 3), N=[3, 2], E=torch.ones(2))
+    graph, both = _split_labels(packed, {"E_per_atom": 1.})
+    with pytest.raises(ValueError, match="batch_seg"):
+        _targets(both, "cpu", torch.float32, graph)
+    graph["batch_seg"] = torch.tensor([0, 1, 0, 1, 0])
+    assert _targets(both, "cpu", torch.float32, graph)[0][2][1].tolist() == [3, 2]
+
     mixed = dict(Ra=torch.zeros(5, 3), N=[True, 4], E=torch.ones(2))
     fields, terms = _split_labels(mixed, {"E_per_atom": 1.})
     with pytest.raises(ValueError, match="E_per_atom"):
