@@ -287,9 +287,15 @@ _GRAPH_INPUTS = ("Q", "S")
 _AUX_INPUTS = (*_ATOM_INPUTS, *_GRAPH_INPUTS)
 
 
-def _npz_inputs(data, frames, atoms, *, fixed=False):
+def _npz_inputs(data, frames, atoms, *, fixed=False, source_ids=None):
     """Separate shared from per-frame network inputs without expanding arrays."""
     import numpy as np
+
+    if source_ids is not None and "index" in data.files:
+        ids = data["index"]
+        if ids.shape != (frames,) or ids.dtype.kind not in "iu":
+            raise ValueError("Expected one integer source index per NPZ frame.")
+        source_ids["index"] = ids
 
     # Both NPZ readers rebuild a single graph per frame. Never turn
     # independent molecules in a packed batch into interacting neighbors.

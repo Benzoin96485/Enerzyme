@@ -436,7 +436,7 @@ def _intervals(x, *, outer=None):
     yield start, len(x), skin
 
 
-def _calibrate_file(model, path, *, energy_balance=False, **options):
+def _calibrate_file(model, path, *, energy_balance=False, source_ids=None, **options):
     """Read geometry, fixed network inputs and explicitly requested energy history."""
     from ....certification.inputs import _npz_inputs
 
@@ -456,7 +456,7 @@ def _calibrate_file(model, path, *, energy_balance=False, **options):
         x, z = data["R"], data["z"]
         if x.ndim != 3 or z.ndim != 1:
             raise ValueError("Expected R[frames, atoms, 3] and z[atoms].")
-        inputs, _ = _npz_inputs(data, len(x), len(z), fixed=True)
+        inputs, _ = _npz_inputs(data, len(x), len(z), fixed=True, source_ids=source_ids)
         return calibrate_continuity(
             model, x, atomic_numbers=z, cell=data.get("cell"), graph_inputs=inputs,
             total_energy=data["U"] + data["K"] if energy_balance else None,

@@ -518,6 +518,79 @@ def test_fit_seeds_and_explicit_frame_ids_guard_held_out_pairs(tmp_path):
         measured(0, False)
 
 
+def test_trajectory_overlap_is_independent_of_label_selection(tmp_path):
+    from example.compiler.paired import summarize
+    from enerzyme.diagnostics.assessment import _summary
+
+    source = tmp_path / "source.npz"
+    xyz = [[[0., 0., 0.], [d, 0., 0.], [0., 1.8, 0.]] for d in (4.92, 4.93, 4.99, 5.01)]
+    np.savez(source, R=xyz, z=[6, 1, 8], E=np.arange(4.), index=[100, 101, 102, 103])
+    checkpoint = tmp_path / "model.pt"
+    torch.save(dict(model=load_model(EXAMPLE, init_seed=5).state_dict(), seed=5,
+                    train=torch.tensor([102, 103]), valid=torch.tensor([104])), checkpoint)
+
+    def measure(indices, trajectory):
+        return assess(EXAMPLE, checkpoint=checkpoint, dataset=source, indices=indices,
+                      trajectory=trajectory, limits={"contact_work": 1.e-7})
+
+    # Only training rows 2 and 3 straddle the cutoff. Restricting label
+    # selection must neither hide these rows nor splice a new trajectory.
+    r = measure([0, 1], source)
+    assert r["sample"]["fit_id_matches"] == {"train": 0, "valid": 0}
+    assert r["contacts"]["fit_id_matches"] == {"train": 2, "valid": 0}
+    assert r["contacts"]["frames"] == 4 and r["contacts"]["worst_work"]["step"] == 3
+    assert measure([0, 3], source)["contacts"] == r["contacts"]
+    assert r["status"] == "review" and r["review"] == ["checkpoint_trajectory_overlap"]
+    assert "Trajectory frame ID matches  train 2  valid 0" in _summary(r)
+    assert summarize([("a", r, r)], ["energy_mae_per_atom"])["summary"]
+    blocked = summarize([("a", r, r)], ["energy_mae_per_atom", "contact_work"])
+    assert not blocked["summary"] and "Trajectory" in blocked["incomplete"]["a.candidate"]
+
+    separate = tmp_path / "trajectory.npz"
+    np.savez(separate, R=xyz[2:], z=[6, 1, 8], index=[900, 7])
+    clean = measure([2, 3], separate)
+    assert clean["contacts"]["fit_id_matches"] == {"train": 0, "valid": 0}
+    assert clean["review"] == ["checkpoint_frame_overlap"]
+    assert summarize([("a", clean, clean)], ["contact_work"])["summary"]
+    assert not summarize([("a", clean, clean)], ["energy_mae_per_atom"])["summary"]
+    np.savez(separate, R=xyz[2:], z=[6, 1, 8])
+    unknown = measure([0, 1], separate)
+    assert unknown["status"] == "pass" and unknown["contacts"]["fit_id_matches"] == {}
+    result = summarize([("a", unknown, unknown)], ["contact_work"])
+    assert result["summary"] and result["pairs"]["a"]["unverified"] == ["trajectory_ids"]
+    np.savez(separate, R=xyz[2:], z=[6, 1, 8], index=[104])
+    with pytest.raises(ValueError, match="source index"):
+        measure([0, 1], separate)
+
+
+@pytest.mark.parametrize("swaps", [False, True])
+def test_trajectory_only_pairs_preserve_order_and_fit_ids(tmp_path, swaps):
+    from example.compiler.paired import summarize
+    from enerzyme.diagnostics import compare_assessments
+
+    opts = dict(cutoff=5., max_neighbors=1) if swaps else {}
+    field, metric = ("swaps", "swap_Fa") if swaps else ("contacts", "contact_work")
+    xyz = [[[0., 0., 0.], [-d, 0., 0.], [2., 0., 0.]] for d in ((1.95, 2.05) if swaps else (4.99, 5.01))]
+    checkpoint = tmp_path / "model.pt"
+    torch.save(dict(model=load_model(EXAMPLE, init_seed=5).state_dict(), seed=5,
+                    train=torch.tensor([10]), valid=torch.tensor([11])), checkpoint)
+
+    def measure(frames, ids):
+        trajectory = tmp_path / "probe.npz"
+        np.savez(trajectory, R=frames, z=[6, 1, 8], index=ids)
+        return assess(EXAMPLE, checkpoint=checkpoint, trajectory=trajectory, **opts)
+
+    overlap = measure(xyz, [6, 11])
+    assert overlap[field]["fit_id_matches"] == {"train": 0, "valid": 1}
+    assert "checkpoint_trajectory_overlap" in overlap["review"]
+    assert not summarize([("a", overlap, overlap)], [metric])["summary"]
+    clean = measure(xyz, [2, 8])
+    result = summarize([("a", clean, clean)], [metric])
+    assert result["summary"] and not result["pairs"]["a"]["unverified"]
+    with pytest.raises(ValueError, match="same"):
+        compare_assessments(clean, measure(xyz[::-1], [8, 2]))
+
+
 def test_python_fits_differ_even_with_identical_parameter_counts_and_names():
     from example.compiler.paired import summarize
 

@@ -184,6 +184,13 @@ to compare the potential execution time.
   matters. Inspect symmetry errors and probe physical crossings separately.
 * **Topology.** Use a separate trajectory NPZ with unwrapped ``R``,
   ``z`` and optionally a fixed lattice or one ``cell`` per frame.
+  Contact and swap probes use neighboring rows in file order.
+  ``--frames`` and ``--control-frames`` select dataset rows only.
+  For a held-out trajectory, export a contiguous interval with its
+  original ``index`` IDs. Check the order and time spacing at the
+  source. The IDs help detect overlap with fitting, but cannot
+  establish timing. Baselines must use the same ordered trajectory
+  file. The comparison checks its full checksum and frame count.
   The tool finds crossings along straight segments between frames,
   including a brief entry and exit between two outside frames.
   At a strict cutoff a pair exactly on the boundary is outside.

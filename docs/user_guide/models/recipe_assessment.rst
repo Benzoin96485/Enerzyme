@@ -356,9 +356,18 @@ Code 0 means the available records agree. Inspect the verdicts and
 * Preserve the source ``index`` array when exporting an NPZ subset.
   Its integer IDs must refer to the same corpus as the checkpoint.
   ``sample.fit_id_matches`` counts selected frames sharing training or
-  validation IDs. An overlap on labeled data triggers review and
-  prevents a held-out summary. Without original indices the check
-  remains unverified. Local row numbers can be reused in another file.
+  validation IDs. ``contacts.fit_id_matches`` and ``swaps.fit_id_matches``
+  count matches across the entire trajectory, even when the dataset
+  and trajectory use the same file. A match on labeled data or on the
+  trajectory triggers review. The measurements remain available.
+* The paired summary checks overlap for the sources of the requested
+  metrics. For example, training frames in the trajectory block a
+  ``contact_work`` summary even if the force labels are held out.
+  A ``force_mae`` summary alone uses the label selection. To compare
+  only ``contact_*`` or ``swap_*`` metrics, supply fitted checkpoints
+  and the same trajectory file. No label dataset is needed.
+  Missing ID evidence appears in ``unverified`` as ``held_out_ids``
+  for dataset metrics or ``trajectory_ids`` for trajectory metrics.
 * For a :doc:`precision policy <recipe_devices>`, the validation inputs
   helped select the policy. They are no longer an independent test.
   The script withholds a summary for an exact graph match in either

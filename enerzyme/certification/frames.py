@@ -27,12 +27,7 @@ def _npz_graphs(path, sparse, stress=False, source_ids=None):
         cells = box.get("cell")
         if cells is not None and cells.shape not in ((3, 3), (len(xyz), 3, 3)):
             raise ValueError("Use cell[3, 3] or cell[frames, 3, 3] with row lattice vectors.")
-        shared, columns = _npz_inputs(d, len(xyz), len(z))
-        if source_ids is not None and "index" in d:
-            ids = d["index"]
-            if ids.shape != (len(xyz),) or ids.dtype.kind not in "iu":
-                raise ValueError("Expected one integer source index per NPZ frame.")
-            source_ids["index"] = ids
+        shared, columns = _npz_inputs(d, len(xyz), len(z), source_ids=source_ids)
         shapes = [("E", "E", (len(xyz),)), ("F", "Fa", xyz.shape)]
         if stress:
             shapes.append(("stress", "stress", (len(xyz), 3, 3)))

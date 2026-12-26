@@ -560,9 +560,15 @@ def _contacts(model, trajectory, cutoff, scale, max_probes, external, stress, ma
     from ..models.mp.precision_identity import numerical_target
     from ..models.mp.recipe.precision_report import _format
 
-    result = _calibrate_file(model, trajectory, cutoff=cutoff, energy_scale=scale, suggest=True,
+    # Trajectory probes use neighboring rows in file order, independently
+    # of any sparse frame selection for labels or device controls.
+    splits = getattr(model, "_certification_splits", None)
+    source_ids = {} if splits else None
+    result = _calibrate_file(model, trajectory, cutoff=cutoff, energy_scale=scale, suggest=True, source_ids=source_ids,
                              max_probes=max_probes, external_cutoff=external, stress=stress, max_neighbors=max_neighbors)
     observations = result.pop("swaps" if max_neighbors is not None else "calibration")
+    if splits:
+        observations["fit_id_matches"] = _split_matches(splits, source_ids, None, True)
     observations.update(target=numerical_target(_format(model)[0]), dtype="torch.float64")
     with Path(trajectory).open("rb") as stream:
         checksum = sha256()
@@ -632,6 +638,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     The first frame is used unless indices or all_frames are specified.
     Use control_indices to restrict symmetry, device and timing probes
     to selected dataset indices while still evaluating every requested label.
+    Trajectory probes always use the entire file in row order. ID matches
+    against checkpoint splits are reported separately for each data source.
     check_batch compares consecutive molecular controls run separately
     and packed together in both orders through the training collator.
     It also differentiates each energy against the other molecule.
@@ -860,6 +868,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     sample = report.get("sample", {})
     if sample.get("label_errors") == "measured" and any(sample.get("fit_id_matches", {}).values()):
         review.append("checkpoint_frame_overlap")
+    if trajectory is not None and any(obs.get("fit_id_matches", {}).values()):
+        review.append("checkpoint_trajectory_overlap")
     if any(sample.get("policy_graph_matches", {}).values()):
         review.append("precision_policy_overlap")
     if (dataset is not None and not report["sample"]["nonzero_force_controls"]
@@ -932,7 +942,7 @@ def compare_assessments(baseline, candidate):
     if x or y:
         if (x.get("coverage") != "complete" or y.get("coverage") != "complete" or
                 any(k not in x or x[k] != y.get(k)
-                    for k in ("trajectory_sha256", "cutoff", "input_pairs", "graph", "events", "target", "dtype"))):
+                    for k in ("trajectory_sha256", "frames", "cutoff", "input_pairs", "graph", "events", "target", "dtype"))):
             raise ValueError("Use the same fully probed contact trajectory, cutoff and target.")
         def precision(contact):
             steps = contact.get("input_resolution", {})
@@ -944,7 +954,7 @@ def compare_assessments(baseline, candidate):
     x, y = baseline.get("swaps", {}), candidate.get("swaps", {})
     if x or y:
         if not x.get("probed") or any(k not in x or x[k] != y.get(k) for k in (
-                "trajectory_sha256", "cutoff", "max_neighbors", "probed", "probes_sha256", "target", "dtype")):
+                "trajectory_sha256", "frames", "cutoff", "max_neighbors", "probed", "probes_sha256", "target", "dtype")):
             raise ValueError("Use the same neighbor swap probes, input cap and target.")
     if baseline["metrics"].keys() != candidate["metrics"].keys():
         raise ValueError("Missing comparison evidence. Check weights, labels and timing options.")
@@ -1014,7 +1024,7 @@ def add_arguments(subparsers):
     controls.add_argument("--compare-fp64", action="store_true",
                           help="compare FP32 or mixed predictions and training gradients to FP64")
     events = parser.add_argument_group("Topology along a trajectory")
-    events.add_argument("--trajectory", type=Path, help="NPZ with unwrapped R, z and optional fixed or changing cell")
+    events.add_argument("--trajectory", type=Path, help="NPZ with unwrapped R, z and optional cell. Uses all rows in file order.")
     events.add_argument("--cutoff", type=float, help="atomic boundary to probe or external swap radius")
     events.add_argument("--max-neighbors", type=int, metavar="K",
                         help="flag a cap, or test directed replacements with --trajectory and --cutoff alone")
@@ -1094,6 +1104,10 @@ def _summary(report):
                              f"  (rounded inputs in FP64 {row['rounded']}/{row['tested']})")
         if obs["coincident_groups"]:
             lines.append(f"  Measured together  {obs['coincident_groups']} group(s)  individual jumps unresolved")
+    trajectory = report.get("contacts", report.get("swaps", {}))
+    if "fit_id_matches" in trajectory:
+        matches = "  ".join(f"{k} {v}" for k, v in trajectory["fit_id_matches"].items())
+        lines.append("  Trajectory frame ID matches  " + (matches or "unverified (no source indices)"))
     if "sample" in report:
         data = report["sample"]
         fmt = data["dtype"]

@@ -22,6 +22,8 @@ def summarize(pairs, metrics):
     runs, problems = {}, {}
     first, seen = {}, {"baseline": set(), "candidate": set()}
     seeds = {"baseline": set(), "candidate": set()}
+    trajectory_metrics = {k for k in metrics if k.startswith(("contact_", "swap_"))}
+    needs_sample = bool(set(metrics) - trajectory_metrics)
     for key, before, after in pairs:
         key = str(key)
         if key in runs:
@@ -32,11 +34,14 @@ def summarize(pairs, metrics):
             fit = model.get("fit", {})
             seed = fit.get("seed")
             matches = report.get("sample", {}).get("fit_id_matches", {})
+            trajectory = report.get("contacts", report.get("swaps", {})).get("fit_id_matches", {})
             policy = report.get("sample", {}).get("policy_graph_matches", {})
             if any(policy.values()):
                 problems[f"{key}.{side}"] = "Evaluation graphs overlap precision selection or validation."
-            if any(matches.values()):
+            if needs_sample and any(matches.values()):
                 problems[f"{key}.{side}"] = "Evaluation IDs overlap the recorded training or validation set."
+            if trajectory_metrics and any(trajectory.values()):
+                problems[f"{key}.{side}"] = "Trajectory IDs overlap the recorded training or validation set."
             if seed is not None:
                 if type(seed) is not int or seed in seeds[side]:
                     problems[f"{key}.{side}"] = "Invalid or repeated fit seed on this side."
@@ -44,11 +49,14 @@ def summarize(pairs, metrics):
             digest = model.get("tensors_sha256")
             row[side] = dict(
                 status=report["status"], tensors_sha256=digest,
-                fit=fit, fit_id_matches=matches, policy_graph_matches=policy, units=_units(report),
+                fit=fit, fit_id_matches=matches, trajectory_fit_id_matches=trajectory,
+                policy_graph_matches=policy, units=_units(report),
                 **{k: report.get(k, []) for k in ("exceeded", "invalid", "review", "missing")},
             )
-            if report.get("sample", {}).get("label_errors") != "measured" or not digest:
-                problems[f"{key}.{side}"] = "Need checkpoint tensors and measured label errors."
+            if not digest or model.get("weights", "").startswith("untrained"):
+                problems[f"{key}.{side}"] = "Need checkpoint tensors."
+            elif needs_sample and report.get("sample", {}).get("label_errors") != "measured":
+                problems[f"{key}.{side}"] = "Need measured label errors."
             elif digest in seen[side]:
                 problems[f"{key}.{side}"] = "Repeated weights on this side."
             seen[side].add(digest)
@@ -70,8 +78,11 @@ def summarize(pairs, metrics):
                 row["unverified"].append(field)
             elif left[field] != right[field]:
                 problems[key] = f"Checkpoint {field} differs within this pair."
-        if not all({"train", "valid"} <= row[side]["fit_id_matches"].keys() for side in seeds):
+        if needs_sample and not all({"train", "valid"} <= row[side]["fit_id_matches"].keys() for side in seeds):
             row["unverified"].append("held_out_ids")
+        if trajectory_metrics and not all({"train", "valid"} <= row[s]["trajectory_fit_id_matches"].keys()
+                                          for s in seeds):
+            row["unverified"].append("trajectory_ids")
         for side, report in (("baseline", before), ("candidate", after)):
             if report.get("precision_policy") and not row[side]["policy_graph_matches"]:
                 row["unverified"].append(f"{side}.policy_graphs")
