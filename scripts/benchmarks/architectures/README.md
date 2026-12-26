@@ -202,6 +202,12 @@ are fixed, initialized weights. CPU thread counts can affect the upstream
 initialization. Compare routes within a run and retain the reported input
 and parameter digests.
 
+On Xeon with three threads we repeated the matched FP64 comparison on
+the same four systems in both modes on both stacks. All 16 angular
+comparisons passed, with lower elapsed time in all 80 paired calls and
+a median upstream / angular ratio of 1.50. The five samples per control
+give short-run timings on these processors.
+
 **FP32 has a different outcome.** Across the two software stacks only
 8 of 20 jointly timed angular and upstream cases passed the full first-call
 and repeat checks at $10^{-4}(1+|x|)$. Four further backward cases on DHFR
@@ -503,6 +509,21 @@ adjoints. Keep this an opt-in trial and verify the loss on the actual
 target. The 24 MD and 24 CUDA graph comparisons (two receiver layouts)
 all passed the energy, force and stress checks, including repeats. Their
 median speed ratios were 1.051 and 1.056 respectively.
+
+We then changed the product calculation as well. For the baseline,
+use ``--md-kernels --schedule channels_last`` with the split projections.
+For the candidate, use ``--md-kernels --schedule polynomial --grouped-linears``.
+Follow the [OAM protocol](#equflashv2-oam-and-ggnn) with the same frames
+and cell repeats. The second run must execute 18 sparse polynomial
+sites per call. Check the dispatch counts before comparing the times.
+
+All twelve V100 pairs on the two PyTorch versions were faster in each
+mode. Median baseline / candidate ratios were 1.080 for frozen E/F and
+stress, 1.064 for backward, 1.083 for MD and 1.151 for bilateral CUDA
+graph replay. Frozen, MD and replay calls passed the component checks.
+Six training pairs had outliers between paths (171 entries total).
+Six had differences above the limit between repeats (162 entries).
+Keep the force and stress loss as a separate validation target.
 
 ### Adjacent receivers
 

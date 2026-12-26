@@ -168,3 +168,135 @@ the four systems and three evaluation passes with the same FP64 check.
 The direct route had maximum scaled errors of $2.46\times10^{-7}$ in
 energy, $5.45\times10^{-6}$ in force and $1.28\times10^{-6}$ in the
 loss gradient. The same V100 family ran both stacks.
+
+## Sparse polynomial and receiver reductions on GPU
+
+The higher-degree comparison keeps the same two-layer model and 32
+tensor channels, with equal trainable tensors at a given seed and
+degree. It tests two independent compiler choices.
+
+* `polynomial` groups nonzero coefficients by the written component of
+  $z_k=\sum_{ijp} C_{ijkp} x_i y_j w_p$. The same relation supplies
+  three choices of output for the adjoint and the products needed for a
+  force loss. The weights may also vary by row.
+* `moments` replaces a private weighted lift and receiver sum by
+  $M_i=Y_{\mathcal N(i)}^\top W_{\mathcal N(i)}$ within each degree.
+  `polynomial_moments` requests both. An intermediate used elsewhere
+  cannot be removed. A large maximum degree can make padding expensive.
+  See the [selection criteria](../../../docs/user_guide/operations/performance.rst).
+
+```bash
+python -m scripts.benchmarks.architectures.bench_references \
+    aspirin.npz ala.npz catcher.npz hcg.npz dhfr0.npz dhfr512.npz \
+    --models allegro --allegro-lmax 3 --device cuda --seed 123 \
+    --routes upstream recipe polynomial moments polynomial_moments cueq \
+    --warmup 3 --repeats 8 --check-repeats --train --per-atom
+```
+
+Repeat with degree 2 and without `--train --per-atom`. The training
+objective is $(E/N)^2+\operatorname{mean}(F^2)$. Graph construction,
+parameter mapping and the optimizer are outside the timer. These V100
+runs use FP32. Compare the median time within each matched cell including
+backward for training, then take the median of the ratios. The PyTorch
+2.5.1 / e3nn 0.5.5 environment includes the cuEq 0.6.0 JIT.
+The PyTorch 2.13.0 / e3nn 0.6.0 environment omits `cueq`.
+
+| Control divided by candidate | Degree and size controls | Candidate faster | Median |
+| --- | --- | ---: | ---: |
+| Recipe / both | 2, 3 × six inputs × two modes × two stacks | 48/48 | 2.506 |
+| Publisher / both | same, 12 publisher OOMs | 16/36 | 0.925 |
+| cuEq / both | 2.5.1 only | 8/24 | 0.948 |
+| Polynomial / both | both stacks | 19/48 | 0.941 |
+| cuEq / both | larger series below | 16/24 | 1.130 |
+| cuEq graph / polynomial graph | bilateral capture below | 1/16 | 0.883 |
+
+The larger series (seed 6091, 2.5.1) runs
+`cueq polynomial polynomial_moments` on aspirin, HcgC, DHFR with 512, 1,536 and 3,584
+waters, and the complete 7,023-water system with and without periodic
+images. For the graph series use seed 456 on aspirin, Catcher, HcgC
+and DHFR with 512 waters, with `--routes upstream recipe polynomial cueq
+--replay`. The captured polynomial path beat the captured recipe in 16/16
+and the unoptimized publisher graph in 12/12 jointly timed cases. Four
+publisher captures were skipped after an eager OOM. Over all three
+series, 446 timed rows passed the first and repeated component checks
+($10^{-4}(1+|x|)$) against the available controls. There were 26 OOMs.
+All timing ratios exclude OOMs. The best schedule changes with size
+and execution mode.
+
+| 2.5.1, seed 6091 | Degree | cuEq | Polynomial | Both |
+| --- | ---: | ---: | ---: | ---: |
+| Periodic DHFR, E/F | 2 | 226.0 / 13,790 | 222.5 / 12,319 | 188.8 / 13,358 |
+| Periodic DHFR, E/F | 3 | 340.6 / 22,112 | 355.0 / 17,752 | 283.0 / 19,500 |
+| DHFR + 3,584 waters, backward | 2 | 398.4 / 17,040 | 406.4 / 16,236 | 342.8 / 16,452 |
+| DHFR + 3,584 waters, backward | 3 | 572.2 / 25,111 | 655.6 / 22,834 | 515.9 / 22,890 |
+
+Cells give milliseconds and peak additional allocated MiB.
+All three full paths ran out of memory in training on the periodic
+23,558-atom, 1,194,232-edge graph.
+
+## Train one complete neighborhood at a time
+
+```bash
+python -m scripts.benchmarks.architectures.bench_references \
+    hcg.npz dhfr512.npz dhfr3584.npz dhfr7023.npz dhfr.npz \
+    --models allegro --allegro-lmax 3 --device cuda --seed 6091 \
+    --routes cueq polynomial --local-edges 265000 --local-edges 500000 \
+    --tile-schedule polynomial --train --per-atom --offload-reference \
+    --warmup 2 --repeats 5 --check-repeats
+```
+
+`dhfr7023` is finite. `dhfr` includes the periodic cell and shifts.
+[Local energy recomputation](../../../docs/user_guide/operations/receiver_execution.rst)
+is available only after checking every receiver's dependencies.
+It sums **all** force contributions before differentiating the loss.
+Keeping all tile activations for backward would defeat the memory
+saving. Any CPU-backed publisher run serves as a numerical control
+only. Edge payloads, model weights, coordinates and outer adjoints stay
+on GPU in the tiled run.
+
+| Training graph | Degree | cuEq | Polynomial | Tile 265k | Tile 500k |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DHFR + 3,584 waters | 2 | 398 / 17,040 | 407 / 16,236 | 554 / 6,955 | 547 / 13,053 |
+| DHFR + 3,584 waters | 3 | 553 / 25,112 | 657 / 22,836 | 878 / 9,862 | 867 / 18,495 |
+| DHFR + 7,023 waters, finite | 2 | OOM | 688 / 27,591 | 924 / 7,012 | 918 / 13,097 |
+| DHFR + 7,023 waters, finite | 3 | OOM | OOM | 1,473 / 9,950 | 1,470 / 18,579 |
+| Same, periodic | 2 | OOM | OOM | 1,073 / 7,028 | 1,058 / 13,117 |
+| Same, periodic | 3 | OOM | OOM | 1,714 / 9,963 | 1,698 / 18,589 |
+
+Each cell again reports milliseconds / MiB. Use full execution when it
+fits and measure a tile budget if it does not. A receiver with more
+neighbors than the requested budget must still fit on its own.
+
+### Investigate a disagreement with the control
+
+On degree 3, seed 6091, one gradient component exceeded the limit on
+both 23,558-atom graphs, at both tile sizes. Keep that failure in the
+pair comparison. No such exception appeared in the degree-2 runs or
+in the ten further cases at seed 17017 using 265,000 edges. The
+latter use HcgC, DHFR with zero, 512 and 3,584 waters, and the periodic
+water box. A repeat check alone would miss the systematic difference.
+
+For a separate diagnostic, take the same directed edges, widen the FP32
+positions, parameters and buffers, and evaluate the unoptimized publisher
+in FP64 on complete receiver groups of up to 5,500 edges. The first pass
+sums atomic energies and coordinate derivatives. Replay each group with
+the resulting common loss derivatives. Check this independent procedure
+against whole-graph FP64 on Catcher using groups of up to 2,400 edges
+($10^{-8}$ scaled limit). Regenerating basis constants in FP64 instead
+led to the same conclusion. For the periodic system the derivative at
+flattened index 447 of `model.allegro.tps.0.weights` was
+
+| Evaluation | Gradient |
+| --- | ---: |
+| Publisher FP64, widened buffers | 0.630323054 |
+| Publisher FP64, regenerated constants | 0.630322985 |
+| Publisher FP32, small groups | 0.630323172 |
+| cuEq FP32, whole graph with saved tensors on CPU | 0.629934609 |
+| cuEq FP32, 128,000-edge groups with saved tensors on CPU | 0.630304575 |
+| cuEq FP32, same groups on GPU | 0.630304694 |
+| Enerzyme FP32, 265,000-edge groups | 0.630323172 |
+
+Only the full cuEq call missed the component limit against FP64.
+The matched offload check narrows this discrepancy to the large
+calculation. It does not identify a particular instruction or imply
+that the error persists for other weights.
