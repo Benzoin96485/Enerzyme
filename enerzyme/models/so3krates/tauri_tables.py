@@ -95,4 +95,4 @@ def build_attention_tables(model, z, charge, spin, representatives, types):
         radial_tables.append(hermite_coefficients(
             torch.cat((inv, ev), -1), torch.cat((di, de), -1), spacing, x.dtype
         ))
-    return TauriAttentionTables(pair_table, types, values, spacing, tuple(radial_tables), tuple(model.sh.degrees))
+    return TauriAttentionTables(pair_table, types, values, spacing, tuple(radial_tables), tuple(block.degrees))
