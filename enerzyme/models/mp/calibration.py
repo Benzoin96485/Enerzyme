@@ -182,6 +182,10 @@ def compare_snapshots(reference, candidate, tolerance, *, elementwise=True, deta
         # The error budget applies to physical outputs and gradients only.
         if not all(math.isfinite(float(row[0]["_training_loss"])) for row in (reference, candidate)):
             return dict(verified=False, errors={"reason": "training loss is nonfinite"})
+        # Backward can reach the coordinates while bypassing every trainable
+        # weight, for example with force labels and only an energy bias.
+        if not any(g.numel() for _, grads in (reference, candidate) for g in grads.values()):
+            return dict(verified=False, errors={"reason": "training produced no parameter gradients"})
         reference, candidate = (
             ({k: v for k, v in out.items() if k != "_training_loss"}, grads)
             for out, grads in (reference, candidate)

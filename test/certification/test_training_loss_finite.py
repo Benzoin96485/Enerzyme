@@ -53,6 +53,33 @@ def test_fusion_and_precision_calibration_refuse_overflowed_training_loss():
     assert precision["candidates"][0]["accuracy"]["errors"]["reason"] == "training loss is nonfinite"
 
 
+def test_coordinate_gradients_alone_cannot_verify_a_training_step():
+    from enerzyme.diagnostics.calibration import _replay
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+    from enerzyme.models.mp.precision import compile_precision
+
+    net = load_model(EXAMPLE, init_seed=7, dtype=torch.float32).train().requires_grad_(False)
+    bias = net.get_parameter("post_sequence.0.head.1.bias").requires_grad_()
+    graph = fp32_graph()
+    net(graph)["Fa"].square().mean().backward()
+    assert graph["Ra"].grad.abs().max() > 0 and bias.grad is None
+    data = dict(fp32_graph(), Fa=torch.zeros_like(graph["Ra"]))
+    options = dict(loss_weights={"Fa": 1.})
+    report = calibration.calibrate_layers(net, data, repeats=3, **options)
+    assert not report["records"] and not report["reference_repeat_verified"]
+    assert "no parameter gradients" in report["reference_repeat_errors"]["reason"]
+    _, precision = compile_precision(net, data, max_variants=1, **options)
+    assert not precision["verified"] and not precision["reference"]["verified"]
+    replay = _replay(net, data, FusionPolicy(), 3, **options)
+    assert not replay["verified"] and "no parameter gradients" in replay["errors"]["reason"]
+
+    # Inference needs no parameter gradients. A computed zero gradient also
+    # has a well-defined value to compare on a training step.
+    assert _replay(net.eval(), fp32_graph(), FusionPolicy(), 3)["verified"]
+    zero = ({"_training_loss": torch.tensor(0.)}, {"bias": torch.zeros_like(bias)})
+    assert calibration.compare_snapshots(zero, zero, 1.e-5)["verified"]
+
+
 def _overflow_once(monkeypatch, step):
     original = calibration._force_step
     calls = 0

@@ -264,8 +264,9 @@ def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_re
     model = load_model("schnet", init_seed=43, dtype=torch.float32)
     torch.save(dict(model_state_dict=model.state_dict(), mean=shift, std=3.), ckpt)
     offsets = np.arange(1., 5 * size + 1)
+    ids = {"index": np.arange(5 * size) + 900} if size > 1 else {}
     np.savez(data, z=_data()["Za"], R=np.tile(_data()["Ra"], (5 * size, 1, 1)), E=shift + offsets,
-             F=np.broadcast_to(-offsets[:, None, None], (5 * size, 3, 3)))
+             F=np.broadcast_to(-offsets[:, None, None], (5 * size, 3, 3)), **ids)
     call = calibration._force_step
     seen = set()
 
@@ -306,6 +307,15 @@ def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_re
     assert result["precision"]["schnet"]["validation_inputs"] == [f"holdout.{3*size}"]
     test = result["independent_test"]
     assert test["status"] == "pass" and test["failed"] == [] and test["batches"] == 1
+    # Identical input graphs with different targets are useful numerical
+    # controls. Report the overlap separately from the error budget.
+    checks = result["frame_checks"]
+    assert checks["source_ids"] == ("disjoint" if ids else "unavailable")
+    assert checks["graphs"] == 5 * size
+    assert checks["exact_graph_matches"] == {
+        split: dict(frame=i * size, other_split="calibration", other_frame=2 * size)
+        for i, split in ((3, "holdout"), (4, "test"))
+    }
     final = test["trials"][str(4*size)]
     assert test["median_speedup"] == final["plain_ms"] / final["auto_ms"]
     for check in (result["holdout"]["schnet"][str(3*size)], result["replay"]["schnet"], final):
@@ -315,6 +325,23 @@ def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_re
         for key in ("plain_vs_float64", "candidate_vs_float64"):
             assert controls[key]["gradients_elementwise"] <= controls[key]["tolerance"] == .005
     assert seen == {(True, k, t) for k in range(1, 5*size+1, size) for t in [torch.float, torch.double]}
+
+
+def test_calibration_rejects_shared_source_ids_inside_disjoint_batches(monkeypatch, tmp_path, capsys):
+    import numpy as np
+
+    src, out = tmp_path / "data.npz", tmp_path / "profile.json"
+    args = ("calibrate", "--only", "schnet", "--dataset", src, "--out", out, "--mode", "train",
+            "--train-batch-size", 2, "--auto-precision", "--calibration-frames", 2,
+            "--holdout", 4, "--test-frames", 6, "--algebra", "--edge-frame", 8, "--repeats", 3)
+    for a, b in ((1, 4), (3, 7), (5, 6), (9, 7)):
+        ids = np.arange(10) + 900
+        ids[b] = ids[a]
+        np.savez(src, z=_data()["Za"], R=[_data()["Ra"]] * 10, index=ids)
+        with pytest.raises(SystemExit, match="2"):
+            _run(monkeypatch, *args)
+        assert f"Source index {ids[a]} appears in both" in capsys.readouterr().err
+        assert not out.exists()
 
 
 def test_independent_batches_see_final_policy_and_cannot_rescue_it(monkeypatch, tmp_path):
@@ -367,6 +394,7 @@ def test_independent_batches_remain_unused_after_a_precision_veto(monkeypatch, t
     assert not report["records"]
     test = report["independent_test"]
     assert test["status"] == "not_run" and test["requested"] == [2] and "trials" not in test
+    assert report["frame_checks"]["graphs"] == 2
     with pytest.raises(ValueError, match="independent test"):
         FusionPolicy(report)
 

@@ -574,6 +574,24 @@ is also requested. The profile records the full frame lists under
 ``frame_batches``. Overlapping or incomplete batches are rejected.
 This applies to ``--edge-frame`` as well.
 
+A file can contain two copies of one structure at different row
+numbers. Preserve its source frame number in the optional NPZ
+``index`` array. For a calibration, holdout and test split with
+indices ``[909, 1701, 909]``, the shared source ID invalidates the
+test even though all three row numbers differ. The CLI rejects
+overlap between splits, including inside a batch. Inspect
+``frame_checks.source_ids`` for availability and
+``frame_checks.exact_graph_matches`` for examples of repeated input
+graphs. These fingerprints exclude labels and include edge order.
+Identical graphs can pass a numerical replay but supply no new
+geometry. A different digest alone cannot establish independence.
+
+For training, the requested loss must reach at least one trainable
+parameter. For instance, if only an additive energy bias is trainable,
+a force-only loss can propagate to the coordinates while supplying
+no gradient for the bias. Calibration rejects that trial. A computed
+gradient tensor of zeros remains a valid observation.
+
 .. code-block:: bash
 
    enerzyme calibrate --recipe example/compiler/two_hop_channels.yaml \

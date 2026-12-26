@@ -48,14 +48,36 @@ def _config_pipeline(path, ff_id):
     return entry["architecture"], entry.get("layers"), params
 
 
-def _dataset_batches(args, indices, dtype, targets):
+def _batch_rows(indices, size):
+    return [i for start in indices for i in range(start, start + size)]
+
+
+def _split_matches(args, keys):
+    """Keep one cross-split witness per affected group, including interior batch rows."""
+    calibration = [args.frame, *(args.calibration_frames or ())]
+    if args.edge_frame is not None:
+        calibration.append(args.edge_frame)
+    seen, matches = {}, {}
+    for split, starts in (("calibration", calibration), ("holdout", args.holdout), ("test", args.test_frames)):
+        for i in _batch_rows(starts or (), args.train_batch_size):
+            if i not in keys:  # A veto can stop the run before test inputs are read.
+                continue
+            prior, row = seen.setdefault(keys[i], (split, i))
+            if prior != split:
+                matches.setdefault(split, dict(frame=i, other_split=prior, other_frame=row))
+    return matches
+
+
+def _dataset_batches(args, indices, dtype, targets, graph_hashes, *, source_ids=None):
     # Each CLI index is a batch start. Read in dataset order, collate
     # local indices on CPU, then transfer the complete graph once.
     size = args.train_batch_size
-    selected = [i for start in indices for i in range(start, start + size)]
+    selected = _batch_rows(indices, size)
     pending = []
-    for index, data in frames(args.dataset, selected, False, with_labels=True):
+    for index, data in frames(args.dataset, selected, False, with_labels=True, source_ids=source_ids):
         graph, labels = graph_and_labels(data, ("E", "Fa"), index)
+        if graph_hashes is not None and index not in graph_hashes:
+            graph_hashes[index] = tensor_digest((k, v) for k, v in graph.items() if torch.is_tensor(v))
         terms = None
         if targets:
             terms = model_targets(labels, targets["mean_square"], targets["scale"], targets["shift"], index)
@@ -72,10 +94,10 @@ def _dataset_batches(args, indices, dtype, targets):
         yield index, batch
 
 
-def _validation_inputs(args, model, dtype, targets):
+def _validation_inputs(args, model, dtype, targets, graph_hashes):
     """Stream ordinary replays. Only a precision search needs them before timing."""
     if args.dataset and args.holdout:
-        for frame, data in _dataset_batches(args, args.holdout, dtype, targets):
+        for frame, data in _dataset_batches(args, args.holdout, dtype, targets, graph_hashes):
             yield "holdout", frame, data
     else:
         for frame in dict.fromkeys(args.holdout or ()):
@@ -201,11 +223,11 @@ def _guard_replay(records, trials):
     return failed
 
 
-def _test_profile(model, report, args, dtype, targets, options, budget):
+def _test_profile(model, report, args, dtype, targets, options, budget, graph_hashes):
     """Reload after vetoes. Never select a runner-up or refit on the test set."""
     policy = FusionPolicy(report, expected_calls=args.expected_calls, workspace_bytes=budget)
     trials = {k: _replay(model, batch, policy, **options)
-              for k, batch in _dataset_batches(args, args.test_frames, dtype, targets)}
+              for k, batch in _dataset_batches(args, args.test_frames, dtype, targets, graph_hashes)}
     failed = [k for k, trial in trials.items() if not trial["verified"]]
     active = sum(any(item["selected"] for item in t["choices"]) for t in trials.values())
     ratios = [t["plain_ms"] / t["auto_ms"] for t in trials.values()]
@@ -391,6 +413,8 @@ def _run(parser, args):
             config=args.config.name, ff=ff_id, architecture=name,
             weights="Initialized from model configuration, seed 241",
         )
+    graph_hashes = {} if args.dataset and (args.holdout or args.test_frames) else None
+    source_ids = {} if graph_hashes is not None else None
     for name in names:
         if args.block_backend or args.core_params is not None:
             from enerzyme.models.presets import default_params
@@ -418,7 +442,18 @@ def _run(parser, args):
             targets = report["training_loss"] = dict(mean_square=weights, scale=scale, shift=shift)
         if args.dataset:
             selected = [index] if args.edge_frame is None else [index, args.edge_frame]
-            batches = dict(_dataset_batches(args, selected, dtype, targets))
+            batches = dict(_dataset_batches(args, selected, dtype, targets, graph_hashes, source_ids=source_ids))
+            if source_ids is not None:
+                ids = source_ids.get("index")
+                if ids is not None:
+                    if max(requested) + args.train_batch_size > len(ids):
+                        raise ValueError("Missing requested frame indices.")
+                    keys = {i: int(ids[i]) for i in _batch_rows(requested, args.train_batch_size)}
+                    for split, hit in _split_matches(args, keys).items():
+                        raise ValueError(f"Source index {keys[hit['frame']]} appears in both "
+                                         f"{hit['other_split']} and {split} batches.")
+                report["frame_checks"] = dict(source_ids="disjoint" if ids is not None else "unavailable")
+                source_ids = None
             batch, edge_batch = batches[index], batches.get(args.edge_frame)
         else:
             batch = role_probe_inputs(model, base_batch) if index is None else base_batch
@@ -430,7 +465,7 @@ def _run(parser, args):
         model.to(device=args.device, dtype=dtype).train(args.mode == "train")
         if args.mode == "frozen":
             model.requires_grad_(False)
-        validation = _validation_inputs(args, model, dtype, targets)
+        validation = _validation_inputs(args, model, dtype, targets, graph_hashes)
         if args.auto_precision:
             from enerzyme.models.mp.precision import compile_precision
 
@@ -438,7 +473,7 @@ def _run(parser, args):
             extra = [role_probe_inputs(model, _transfer(make_batch(random_molecules(seed, [args.atoms]), dtype),
                                                         args.device, dtype)) for seed in seeds]
             if args.calibration_frames:
-                extra.extend(b for _, b in _dataset_batches(args, args.calibration_frames, dtype, targets))
+                extra.extend(b for _, b in _dataset_batches(args, args.calibration_frames, dtype, targets, graph_hashes))
             if edge_batch is not None:
                 extra.append(edge_batch)
             model, precision = compile_precision(
@@ -540,11 +575,17 @@ def _run(parser, args):
         if failed:
             print(name, "disabled selected rules after failed verification on", ", ".join(failed))
         if args.test_frames:
-            test = _test_profile(model, report, args, dtype, targets, replay_options, budget)
+            test = _test_profile(model, report, args, dtype, targets, replay_options, budget, graph_hashes)
             report["independent_test"] = test
-            print(name, "independent test", test["status"], "failed", test["failed"], "active", test["active"],
+            print(name, "test replay", test["status"], "failed", test["failed"], "active", test["active"],
                   "of", test["batches"], "median speedup", test["median_speedup"])
         del model
+    if graph_hashes is not None:
+        matches = _split_matches(args, graph_hashes)
+        scope = "Exact graph matches include edge order and exclude labels. A mismatch cannot establish independence."
+        report["frame_checks"].update(graphs=len(graph_hashes), exact_graph_matches=matches, scope=scope)
+        if matches:
+            print("Repeated input graphs across splits", matches, scope)
     args.out.write_text(json.dumps(report, allow_nan=False, indent=2) + "\n")
     if args.test_frames:
         return int(report["independent_test"]["status"] != "pass")
