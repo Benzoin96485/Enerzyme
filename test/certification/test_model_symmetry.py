@@ -34,6 +34,23 @@ def _model(name="painn", backend="inline", **options):
     return build_model(preset, layers, params, verbose=0).double()
 
 
+def test_local_precision_preserves_scalar_projection_contract():
+    from enerzyme.models.mp.precision_core import _WideProjection, core_regions
+
+    net = _model("schnet", "native").float().eval()
+    span = next(r for r in core_regions(net) if r.projection and r.projection.endswith("message.pre"))
+    span.install(net)
+    require_symmetry(analyze_symmetry(net), "E(3)", "permutation")
+
+    class OtherProjection(_WideProjection):
+        def forward(self, x):
+            return super().forward(x).roll(1, 0)
+
+    net.set_submodule(span.projection, OtherProjection(net.get_submodule(span.projection)))
+    with pytest.raises(ValueError, match="Unverified scalar filter"):
+        require_symmetry(analyze_symmetry(net), "permutation")
+
+
 def _batch():
     pos = torch.tensor([[.14, .67, .25], [1.41, .25, .17], [.25, 1.52, .5], [.15, .2, 1.44],
                         [1.44, 1.0, .3], [2.3, .45, .62]], dtype=torch.float64)

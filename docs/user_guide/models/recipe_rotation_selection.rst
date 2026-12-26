@@ -431,6 +431,17 @@ for every selected quantity to replace it. In ``certify --method risk``
 only the requested events enter the test. Give drift limits and either
 ``--reference-dtype`` or ``--precision-policy`` to test drift there.
 
+For a drift or FP64 comparison alone, the second rotation is still
+drawn to preserve the same sequence of first poses, but the model
+runs only on the first pose. Pair counts describe trials. Requesting
+a rotation tolerance adds the second model evaluation.
+
+Replaying a policy reconstructs the selected computation and checks its
+identity. It skips installations of other local precision plans.
+A closed FP64 projection between SchNet scalar features preserves their
+symmetry contract. The numerical check still measures the effects of
+rounding the result back to the feature dtype.
+
 When you supply ``--fp64-tolerance``, let :math:`g_{k,t}(R)` denote
 the gap for a requested metric :math:`t` on graph :math:`k` in
 :doc:`recipe_trace`. Its budget is :math:`\xi_t`. The combined test

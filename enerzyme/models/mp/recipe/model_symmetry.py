@@ -32,6 +32,7 @@ from ..message import FilterMessage
 from ..nn.activation import ReluLike, ShiftedSoftplus, Swish, TanhLike
 from ..nn.gate import GatedEquivariantBlock
 from ..nn.guards import can_inline
+from ..precision_core import _WideProjection
 from ..nn.mlp import DenseLayer, GatedMLP, ResidualLayer, ResidualMLP, ResidualStack, VariancePreservingMLP
 from ..update import ResidualUpdate
 from .bind import _scalar_source, _ScalarStep, _vector_source, _VectorStep
@@ -296,7 +297,9 @@ def _named_source(core):
                     and type(block.message) is FilterMessage and type(block.aggregate) is Aggregate
                     and block.aggregate.mode == "sum" and block.aggregate.divisor is None and block.body_order is None
                     and type(block.update) is ResidualUpdate and _scalar_maps(block.message.filter)
-                    and type(block.message.pre) is nn.Linear and _scalar_maps(block.update.net)
+                    # The closed precision wrapper casts the same feature-only
+                    # projection to FP64 and back. Both ports are scalar.
+                    and type(block.message.pre) in (nn.Linear, _WideProjection) and _scalar_maps(block.update.net)
                     and type(core.embed.envelope) is Envelope, "Unverified scalar filter or aggregation.")
         spec = _scalar_source(core)
     else:

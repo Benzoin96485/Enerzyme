@@ -323,11 +323,12 @@ def _fixed_execution(*formats, models=()):
             np.random.set_state(numpy)
 
 
-def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None, *, promoted=None):
-    e, f, control = _first_pose(model, data, fmt, q1, promoted, autocast_dtype)
-    e2, f2 = _run(model, data, fmt, q2, autocast_dtype)
-    energy, forces = _distance(e, f, e2, f2)
-    result = dict(rotation_E=energy, rotation_Fa=forces, **control)
+def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None, *, promoted=None, rotation=True):
+    e, f, result = _first_pose(model, data, fmt, q1, promoted, autocast_dtype)
+    if rotation:
+        e2, f2 = _run(model, data, fmt, q2, autocast_dtype)
+        energy, forces = _distance(e, f, e2, f2)
+        result.update(rotation_E=energy, rotation_Fa=forces)
     if ref:
         er, fr = _run(reference, data, ref, q1)
         energy, forces = _distance(e, f, er, fr)

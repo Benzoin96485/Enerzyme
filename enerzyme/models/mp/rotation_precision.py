@@ -54,7 +54,7 @@ def _local_plans(net):
         yield from (plan for plan in pair if plan is not None)
 
 
-def _input_policies(low):
+def _input_policies(low, *, selected=None):
     """Preserve graph inputs, optionally ending the wide path after geometry."""
     from ..layers._base_layer import BaseFFCore
     from .precision_regions import geometry_boundary
@@ -63,12 +63,13 @@ def _input_policies(low):
         return
     # Some pipelines cannot consume double inputs with single weights. Their
     # pilot records the incompatibility and the remaining search continues.
-    mixed = _copy_model(low)
-    mixed.precision_input_dtype = torch.float64
-    yield "fp32_fp64_inputs", mixed, dict(input_dtype="torch.float64")
-    del mixed
+    if selected in (None, "fp32_fp64_inputs"):
+        mixed = _copy_model(low)
+        mixed.precision_input_dtype = torch.float64
+        yield "fp32_fp64_inputs", mixed, dict(input_dtype="torch.float64")
+        del mixed
 
-    if not geometry_boundary(low):
+    if selected not in (None, "fp32_fp64_geometry") or not geometry_boundary(low):
         return
     mixed = _copy_model(low)
     mixed.precision_input_dtype = torch.float64
@@ -84,41 +85,45 @@ def _input_policies(low):
     )
 
 
-def _candidates(model, max_local, allow_downcast, try_fp64_inputs=False):
-    yield "original", _copy_model(model), {}
+def _candidates(model, max_local, allow_downcast, try_fp64_inputs=False, *, selected=None):
+    """Replay uses the pilot's eligibility rules and order, building only the selected model."""
+    if selected in (None, "original"):
+        yield "original", _copy_model(model), {}
     _, input_dtype = _format(model)
-    if input_dtype == torch.float32 or allow_downcast:
+    if (input_dtype == torch.float32 or allow_downcast) and (
+            selected is None or selected.startswith(("fp32", "local_"))):
         low = compile_layers(_copy_model(model).float(), enabled=False)
         if hasattr(low, "precision_input_dtype"):
             del low.precision_input_dtype
             if hasattr(low, "_precision_after_geometry"):
                 del low._precision_after_geometry
-        if input_dtype == torch.float64:
+        if input_dtype == torch.float64 and selected in (None, "fp32"):
             yield "fp32", low, {}
         if try_fp64_inputs:
-            yield from _input_policies(low)
+            yield from _input_policies(low, selected=selected)
         for index, plan in enumerate(islice(_local_plans(low), max_local)):
+            name = f"local_{index}"
+            if selected not in (None, name):
+                continue
             description = [r.describe(low) for r in plan]
-            yield f"local_{index}", _install(_copy_model(low), plan), dict(regions=description)
+            yield name, _install(_copy_model(low), plan), dict(regions=description)
         del low
     # Some modules rebuild canonical coefficients on .double(). A pure
     # promotion and a table rebuild are separate, auditable policies.
     # Deployment policies evaluate learned embedding projections in
     # their new format. Only measurements pin the effective lookup.
-    high = compile_layers(_stored_double(model)[0], enabled=False)
-    if _parameter_format(model)[1] != torch.float64:
-        yield "fp64", high, {}
+    if selected in (None, "fp64") and _parameter_format(model)[1] != torch.float64:
+        yield "fp64", compile_layers(_stored_double(model)[0], enabled=False), {}
+    if selected in (None, "fp64_tables"):
         # A prior execution may have mutated buffers. Do not let the
         # table policy inherit any state from the preceding pilot.
-        del high
         high = compile_layers(_stored_double(model)[0], enabled=False)
-    # The candidate is regenerated for validation, never mutated after
-    # selection. A pilot does not retain several full models on the GPU.
-    tables = _restore_tables(high)
-    if tables["changes"]:
-        yield "fp64_tables", high, dict(tables=tables)
-    del high
-    yield from _wide_reductions(model)
+        tables = _restore_tables(high)
+        if tables["changes"]:
+            yield "fp64_tables", high, dict(tables=tables)
+        del high
+    if selected in (None, "fp64_compute"):
+        yield from _wide_reductions(model)
 
 
 def _wide_reductions(model, order=None):
@@ -157,12 +162,14 @@ def _refinements(model, orders):
 
 
 def _retrieve(model, design, entry):
+    if not isinstance(entry["name"], str):
+        raise ValueError("Invalid precision policy name.")
     order = entry["policy"].get("quadrature_order")
     if order in design.get("quadrature_orders", ()):
         candidates = _refinements(model, [order])
     else:
         candidates = _candidates(model, design["max_local"], design["allow_downcast"],
-                                 design.get("try_fp64_inputs", False))
+                                 design.get("try_fp64_inputs", False), selected=entry["name"])
     for name, net, detail in candidates:
         if name == entry["name"] and detail == entry["policy"]:
             return net

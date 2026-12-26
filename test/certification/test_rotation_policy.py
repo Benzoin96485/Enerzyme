@@ -190,6 +190,34 @@ def test_input_candidates_are_opt_in_and_respect_downcast_and_autocast_guards():
     assert not hasattr(single, "_precision_after_geometry")
 
 
+def test_replay_rebuilds_only_the_selected_eligible_policy():
+    from unittest.mock import patch
+
+    from enerzyme.certification import load_model
+    from enerzyme.models.mp import rotation_precision as policies
+
+    model = load_model("schnet", init_seed=2, dtype=torch.float32)
+    design = dict(max_local=4, allow_downcast=True, try_fp64_inputs=True)
+    pilot = {name: (dict(name=name, policy=policy), policies._identity(net))
+             for name, net, policy in policies._candidates(model, **design)}
+    assert {"local_3", "fp32_fp64_geometry", "fp64"} <= pilot.keys()
+    for name, (entry, identity) in pilot.items():
+        with patch.object(policies, "_copy_model", wraps=policies._copy_model) as copied, \
+             patch.object(policies, "_install", wraps=policies._install) as installed:
+            restored = policies._retrieve(model, design, entry)
+        assert policies._identity(restored) == identity
+        assert installed.call_count == int(name.startswith("local_"))
+        assert copied.call_count <= (0 if name == "fp64" else 2)
+
+    local = pilot["local_3"][0]
+    with pytest.raises(ValueError, match="no longer available"):
+        policies._retrieve(model, dict(design, max_local=3), local)
+    with pytest.raises(ValueError, match="no longer available"):
+        policies._retrieve(model, design, dict(local, policy=pilot["local_0"][0]["policy"]))
+    with pytest.raises(ValueError, match="no longer available"):
+        policies._retrieve(model, dict(design, try_fp64_inputs=False), pilot["fp32_fp64_geometry"][0])
+
+
 def test_pilot_survivors_only_and_replay():
     model = Harmonic(fragile=True).eval()
     state = torch.get_rng_state()

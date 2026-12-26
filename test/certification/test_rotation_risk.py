@@ -299,6 +299,37 @@ def test_exact_event_cost_and_all_frames():
     assert multi["probability_upper"] == 1.
 
 
+@pytest.mark.parametrize("metric", ["change_E", "fp64_Fa"])
+def test_first_pose_limits_skip_second_execution_and_preserve_draws(metric, monkeypatch):
+    from enerzyme.models.mp.recipe import precision_report
+
+    model = Spring(anisotropic=True).float().eval()
+    frames = [graph(), graph(2.)]
+    extra = dict(reference=Spring().eval()) if metric == "change_E" else dict(fp64_mode="trace")
+    calls = []
+    run = precision_report._run
+
+    def counted(net, *args, **kwargs):
+        if net is model:
+            calls.append(None)
+        return run(net, *args, **kwargs)
+
+    monkeypatch.setattr(precision_report, "_run", counted)
+    limits = {metric: 1.e-8}
+    trial = measure_rotation_risk(model, frames, thresholds=limits, pairs=5, **extra)
+    # In trace mode the first pose runs inside TraceControl.
+    assert trial["frame_pairs"] == 10
+    assert len(calls) == (0 if metric == "fp64_Fa" else 10)
+    calls.clear()
+    full = measure_rotation_risk(model, frames, thresholds=dict(limits, rotation_E=10.), pairs=5, **extra)
+    assert len(calls) == (10 if metric == "fp64_Fa" else 20)
+    if metric == "fp64_Fa":
+        assert trial["fp64_control"]["checked_poses"] == full["fp64_control"]["checked_poses"] == 10
+    for key in ("maxima", "worst", "exceedances"):
+        assert trial[key][metric] == full[key][metric]
+    assert trial["probability_upper"] == full["probability_upper"]
+
+
 def test_stopped_prefix_has_no_confidence_claim():
     params = dict(thresholds={"rotation_Fa": 1.e-10}, pairs=59, seed=53)
     model = Spring(anisotropic=True).eval()
