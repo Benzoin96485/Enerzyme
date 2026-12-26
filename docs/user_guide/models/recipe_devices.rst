@@ -623,6 +623,17 @@ Use the same model, checkpoint, source dtype, device and runtime
 settings in both commands. Replay verifies the saved selection and
 uses evaluation mode without freezing the model. The JSON field
 ``precision_policy`` identifies the selection by name and digest.
+When the policy stores graph digests, ``sample.policy_graph_matches``
+counts evaluation frames found in ``calibration`` and ``holdout``.
+A match adds ``precision_policy_overlap`` to the review reasons.
+Both splits informed the choice. The measurements remain available
+to reproduce that choice. Compare on fresh frames to assess transfer.
+The check uses exact graph tensors, including edge order and offsets.
+Changing labels or row IDs alone will still match. Reordering edges
+or changing input precision can conceal overlap, so zero matches
+alone cannot establish independence. An empty mapping means the
+overlap check was unavailable.
+
 Only the current checks and limits determine the new verdict.
 ``rotation_Fa`` here checks a fixed rotation. To estimate exceedance
 probability on the new inputs, use ``enerzyme certify --method risk``.

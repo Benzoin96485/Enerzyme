@@ -43,6 +43,7 @@ def test_policy_replay_scores_only_the_current_graph(tmp_path, monkeypatch, caps
     assert report["precision_policy"]["policy_sha256"] == record["policy_sha256"]
     assert report["precision_policy"]["selected"] == policy
     sample = report["sample"]
+    assert sample["policy_graph_matches"] == {"calibration": 0, "holdout": 0}
     assert sample["mode"] == "eval" and not sample["frozen"] and sample["atoms"] == 4
     assert sample["input_dtype"] == "torch.float64" and sample["dtype"] == "torch.float32"
     assert sample["fp64_control"]["input_rounding"] == 0.
@@ -66,6 +67,30 @@ def test_policy_replay_scores_only_the_current_graph(tmp_path, monkeypatch, caps
     assert not hasattr(source, "precision_input_dtype")
     with pytest.raises(ValueError, match="model tensors"):
         assess("schnet", init_seed=25, dtype=torch.float32, dataset=HELD_OUT, precision_policy=record)
+
+
+def test_policy_reuse_flags_exact_graphs_even_outside_control_frames(monkeypatch):
+    from enerzyme.diagnostics.assessment import _summary
+
+    monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency", lambda *args: [1.])
+    source = load_model("schnet", init_seed=43, dtype=torch.float32)
+    _, record = compile_rotation_precision(
+        source, PILOT, holdouts=[HELD_OUT], tolerance={"Fa": .01}, max_local=0,
+        screen_pairs=1, max_probability=.5, confidence=.8, repeats=1,
+    )
+    # The row number and labels can change without changing the graph hash.
+    # Conversely, the same geometry with reversed edge order is not an exact match.
+    reordered = dict(PILOT, idx_i=[1, 0], idx_j=[0, 1])
+    dataset = [dict(g, E=float(i)) for i, g in enumerate((reordered, PILOT, HELD_OUT, PILOT))]
+    opts = dict(dataset=dataset, control_indices=[0], precision_policy=record, limits={"symmetry_Fa": .01})
+    first = assess(source, **opts)
+    assert first["sample"]["policy_graph_matches"] == {"calibration": 0, "holdout": 0}
+    assert "edge orders can hide overlap" in _summary(first)
+    report = assess(source, all_frames=True, **opts)
+    assert report["sample"]["policy_graph_matches"] == {"calibration": 2, "holdout": 1}
+    assert report["status"] == "review" and "precision_policy_overlap" in report["review"]
+    assert report["metrics"]["symmetry_Fa"] == first["metrics"]["symmetry_Fa"]
+    assert "calibration 2  holdout 1" in _summary(report)
 
 
 @pytest.mark.parametrize("options", [dict(mode="frozen"), dict(mode="train"), dict(mode="md"), dict(stress=True),

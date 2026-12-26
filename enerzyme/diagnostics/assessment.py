@@ -205,7 +205,7 @@ def _explain_force(model, high, witness, scale):
 
 
 def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference_device, proof,
-             compare_fp64, observables, loss_weights, check_batch, train_batch_size):
+             compare_fp64, observables, loss_weights, check_batch, train_batch_size, policy_graphs):
     """One tensor and RNG integrity check for the entire stream of observations."""
     import torch
 
@@ -240,7 +240,8 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             versions.extend((t, t._version) for t in (*high.parameters(), *high.buffers()) if not t.is_inference())
         with _fixed_execution(_format(high), models=(high,)) if high is not None else nullcontext():
             report, metrics = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode,
-                                       reference, proof, witness, observables, loss_weights, check_batch, high, train_batch_size)
+                                       reference, proof, witness, observables, loss_weights, check_batch, high,
+                                       train_batch_size, policy_graphs)
         if witness is not None:
             report["fp64_control"] = _explain_force(model, high, witness, scale)
         if any(t._version != version for t, version in versions):
@@ -308,7 +309,7 @@ def _periodic_graph(raw):
 
 
 def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness,
-             observables, loss_weights, check_batch, high, train_batch_size):
+             observables, loss_weights, check_batch, high, train_batch_size, policy_graphs):
     import torch
 
     from ..models.mp.precision_identity import numerical_target
@@ -326,6 +327,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     errors = dict.fromkeys(observables, 0.)
     n, atoms, count = 0, 0, 0
     inputs, targets = sha256(), sha256()
+    matches = dict.fromkeys(policy_graphs or (), 0)
     fields = None
     worst_device, worst_labels, worst_kernel = {}, {}, {}
     precision = {}
@@ -370,7 +372,10 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             raise ValueError("Provide the same labels for every selected frame.")
         terms = model_targets(labels, loss_weights, scale, shift, index)
         inputs.update(f"{index}/".encode())
-        inputs.update(tensor_digest([(k, v) for k, v in graph.items() if torch.is_tensor(v)]).encode())
+        digest = tensor_digest((k, v) for k, v in graph.items() if torch.is_tensor(v))
+        inputs.update(digest.encode())
+        for split in matches:
+            matches[split] += digest in policy_graphs[split]
         if check:
             if not checked and proof.evidence.get("gradient_consistency") == "conditional":
                 from ..certification.api import _source_view
@@ -499,6 +504,11 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                   nonzero_force_controls=nonzero,
                   symmetry_witnesses=witnesses, control_maxima=maxima, checked_frames=checked,
                   target=numerical_target(device), **_dtypes(model, (device, dtype)))
+    if policy_graphs is not None:
+        result["policy_graph_matches"] = matches
+    if mode in ("eval", "train"):
+        names = sorted(k for k, p in model.named_parameters() if p.requires_grad)
+        result["trainable_parameters_sha256"] = sha256(json.dumps(names).encode()).hexdigest()
     if check_batch:
         if checked < 2:
             batch_check["reason"] = "Select at least two control frames."
@@ -588,6 +598,18 @@ def _split_matches(splits, source_ids, indices, all_frames):
     return {key: int(np.isin(ids, stored.numpy()).sum()) for key, stored in splits.items()}
 
 
+def _policy_graphs(policy):
+    """The policy hashes canonical input tensors, including edge order, without labels or frame numbers."""
+    if policy is None:
+        return None
+    design = policy["design"]
+    hashes = design.get("graph_sha256", ())
+    n = design.get("calibration_frames", 0)
+    if not n or len(hashes) != n + design.get("holdout_frames", 0):
+        return {}
+    return {"calibration": set(hashes[:n]), "holdout": set(hashes[n:])}
+
+
 def assess(source, *, dataset=None, indices=None, all_frames=False, control_indices=None, checkpoint=None, init_seed=None,
            ff_id="FF01", block_backend=None, dtype=None, device=None, weights="inference", test_mode=False,
            symmetry="E(3)", trajectory=None, cutoff=None, graph_radius=None, max_neighbors=None, max_probes=None,
@@ -601,7 +623,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     A pass is scoped to requested checks, never a statement of physical accuracy.
     precision_policy accepts a saved rotation precision report or its JSON path.
     This selects eval mode on the original target. The default without a policy
-    is frozen mode. New frames receive their own measurements and verdict.
+    is frozen mode. Exact graph matches with policy inputs trigger review.
+    Reordering edges can hide a match, so zero matches leave independence unverified.
     For graphs with labels supply total E and Cartesian Fa. Prediction units are
     converted with E' = scale E + shift and Fa' = scale Fa before comparison.
     The first frame is used unless indices or all_frames are specified.
@@ -785,7 +808,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             report["sample"], values = _samples(
                 model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
                 initialized, repeats, mode, reference_device, proof, compare_fp64, observables, loss_weights, check_batch,
-                train_batch_size,
+                train_batch_size, _policy_graphs(precision_policy),
             )
         report["sample"]["control_indices"] = control_indices
         if splits:
@@ -834,6 +857,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     sample = report.get("sample", {})
     if sample.get("label_errors") == "measured" and any(sample.get("fit_id_matches", {}).values()):
         review.append("checkpoint_frame_overlap")
+    if any(sample.get("policy_graph_matches", {}).values()):
+        review.append("precision_policy_overlap")
     if (dataset is not None and not report["sample"]["nonzero_force_controls"]
             and metrics["symmetry_Fa"] == metrics["repeat_Fa"] == 0):
         review.append("zero_force_controls")
@@ -911,7 +936,7 @@ def compare_assessments(baseline, candidate):
     # Distinct fits can need distinct conversions. Changing the units of
     # one fixed predictor cannot establish a smaller error.
     a, b = baseline.get("model", {}), candidate.get("model", {})
-    identity = ("architecture", "tensors_sha256", "normalization")
+    identity = ("architecture", "tensors_sha256")
     if a.get("program_sha256") and b.get("program_sha256"):
         identity += ("program_sha256", "options_sha256")
     else:  # Earlier reports identify the definition by its configuration.
@@ -920,6 +945,12 @@ def compare_assessments(baseline, candidate):
     if (baseline["metrics"] and a.get("tensors_sha256") and all(a.get(k) == b.get(k) for k in identity)
             and any(baseline.get(k) != candidate.get(k) for k in conversions)):
         raise ValueError("Use the same --energy-scale and --energy-shift for the same model and weights.")
+    # Only a shared program gives parameter names the same meaning. Older
+    # reports record just the all-frozen flag checked above.
+    if a.get("program_sha256") and a["program_sha256"] == b.get("program_sha256"):
+        masks = [r.get("sample", {}).get("trainable_parameters_sha256") for r in (baseline, candidate)]
+        if all(masks) and masks[0] != masks[1]:
+            raise ValueError("Use the same trainable parameters for the same program.")
     delta = {k: v - baseline["metrics"][k] for k, v in candidate["metrics"].items()}
 
     def checks(r):
@@ -1060,6 +1091,10 @@ def _summary(report):
         if "fit_id_matches" in data:
             matches = "  ".join(f"{k} {v}" for k, v in data["fit_id_matches"].items())
             lines.append("  Checkpoint frame ID matches  " + (matches or "unverified (no source indices)"))
+        if "policy_graph_matches" in data:
+            matches = "  ".join(f"{k} {v}" for k, v in data["policy_graph_matches"].items())
+            lines.append("  Exact policy graph matches  " + (matches or "unverified") +
+                         ". Different edge orders can hide overlap.")
         action = data["symmetry_witnesses"]["symmetry_Fa"]["action"]
         worst = data["control_maxima"][action]["Fa"]
         lines.append(f"Frame {worst['frame']}  {action} on {worst['atoms']} atoms  "

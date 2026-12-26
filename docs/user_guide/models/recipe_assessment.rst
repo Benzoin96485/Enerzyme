@@ -359,6 +359,15 @@ Code 0 means the available records agree. Inspect the verdicts and
   validation IDs. An overlap on labeled data triggers review and
   prevents a held-out summary. Without original indices the check
   remains unverified. Local row numbers can be reused in another file.
+* For a :doc:`precision policy <recipe_devices>`, the validation inputs
+  helped select the policy. They are no longer an independent test.
+  The script withholds a summary for an exact graph match in either
+  policy split. Missing graph digests are marked unverified.
+* Keep the same set of trainable parameters when evaluating the same
+  program. Two partial freezes can leave the same number of parameters
+  but test different gradients. ``eval`` and ``train`` also compare a digest of
+  the parameter names. Use the same unit conversions for a fixed
+  predictor, including when loading a different checkpoint wrapper.
 * Check the input files, initialization protocol, training effort and
   units independently. The report does not establish that an ID
   denotes the same geometry in two different corpora.

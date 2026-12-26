@@ -32,6 +32,9 @@ def summarize(pairs, metrics):
             fit = model.get("fit", {})
             seed = fit.get("seed")
             matches = report.get("sample", {}).get("fit_id_matches", {})
+            policy = report.get("sample", {}).get("policy_graph_matches", {})
+            if any(policy.values()):
+                problems[f"{key}.{side}"] = "Evaluation graphs overlap precision selection or validation."
             if any(matches.values()):
                 problems[f"{key}.{side}"] = "Evaluation IDs overlap the recorded training or validation set."
             if seed is not None:
@@ -41,7 +44,7 @@ def summarize(pairs, metrics):
             digest = model.get("tensors_sha256")
             row[side] = dict(
                 status=report["status"], tensors_sha256=digest,
-                fit=fit, fit_id_matches=matches, units=_units(report),
+                fit=fit, fit_id_matches=matches, policy_graph_matches=policy, units=_units(report),
                 **{k: report.get(k, []) for k in ("exceeded", "invalid", "review", "missing")},
             )
             if report.get("sample", {}).get("label_errors") != "measured" or not digest:
@@ -69,9 +72,13 @@ def summarize(pairs, metrics):
                 problems[key] = f"Checkpoint {field} differs within this pair."
         if not all({"train", "valid"} <= row[side]["fit_id_matches"].keys() for side in seeds):
             row["unverified"].append("held_out_ids")
+        for side, report in (("baseline", before), ("candidate", after)):
+            if report.get("precision_policy") and not row[side]["policy_graph_matches"]:
+                row["unverified"].append(f"{side}.policy_graphs")
         try:
             # Validate the same experimental setting across and within pairs.
             compare_assessments(first["baseline"], before)
+            compare_assessments(first["candidate"], after)
             comparison = compare_assessments(before, after)
         except ValueError as error:
             problems[key] = str(error)

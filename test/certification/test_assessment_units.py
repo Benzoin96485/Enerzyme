@@ -38,6 +38,13 @@ def test_checkpoint_units_are_visible_and_cannot_flip_a_paired_verdict(tmp_path)
             compare_assessments(full, other)
     explicit = assess(MODEL, energy_scale=3., energy_shift=12., **opts)
     assert compare_assessments(full, explicit)["candidate_minus_baseline"]["force_mae"] == pytest.approx(0.)
+    # Exporting just the weights drops the statistics but preserves the predictor.
+    torch.save(state, path)
+    bare = assess(MODEL, **opts)
+    assert "normalization" not in bare["model"] and bare["status"] == "pass"
+    assert compare_assessments(raw, bare)["candidate_minus_baseline"]["force_mae"] == 0.
+    with pytest.raises(ValueError, match="energy-scale"):
+        compare_assessments(full, bare)
 
 
 def test_distinct_definitions_and_fits_can_use_their_own_conversion(tmp_path):

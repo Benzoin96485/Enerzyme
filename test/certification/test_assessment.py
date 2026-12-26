@@ -473,7 +473,7 @@ def test_fit_seeds_and_explicit_frame_ids_guard_held_out_pairs(tmp_path):
         torch.save(dict(model=load_model(model, init_seed=seed).state_dict(), seed=seed,
                         step=50 if taper else 75, train=torch.tensor(train), valid=torch.tensor([5]),
                         std=2. + seed), checkpoint)
-        return assess(model, dataset=data, indices=iter(indices), checkpoint=checkpoint, energy_scale="std")
+        return assess(model, dataset=data, indices=iter(indices), checkpoint=checkpoint, energy_scale="std", mode="eval")
 
     metric = ["energy_mae_per_atom"]
     a, b = measured(0, False), measured(0, True, train=(1, 2))
@@ -483,6 +483,18 @@ def test_fit_seeds_and_explicit_frame_ids_guard_held_out_pairs(tmp_path):
     assert a["model"]["fit"]["train"] == b["model"]["fit"]["train"]
     correct = summarize([ab, ("next", c, d)], metric)
     assert correct["summary"] and not correct["pairs"]["first"]["unverified"]
+    replayed = deepcopy(b)
+    replayed["precision_policy"] = {"selected": "fp64"}
+    result = summarize([("p", a, replayed)], metric)
+    assert result["pairs"]["p"]["unverified"] == ["candidate.policy_graphs"]
+    for name in ("calibration", "holdout"):
+        replayed["sample"]["policy_graph_matches"] = {name: 1}
+        control = summarize([("p", a, replayed)], metric)
+        assert not control["summary"] and "precision" in control["incomplete"]["p.candidate"]
+        assert control["pairs"]["p"]["candidate"]["policy_graph_matches"] == {name: 1}
+    frozen = deepcopy(d)
+    frozen["sample"]["trainable_parameters_sha256"] = "different"
+    assert not summarize([ab, ("next", c, frozen)], metric)["summary"]
     crossed = summarize([("first", a, d), ("next", c, b)], metric)
     assert not crossed["summary"] and "seed" in crossed["incomplete"]["next"]
     for wrong in (measured(0, True, train=(1, 7)), measured(0, True, (1, 2))):
@@ -756,6 +768,32 @@ def test_timed_stream_uses_the_observed_dispatch_on_one_private_model(monkeypatc
     assert not regular["sample"]["frozen"]
     with pytest.raises(ValueError, match="frozen"):
         compare_assessments(frozen, regular)
+
+
+@pytest.mark.parametrize("mode", ["train", "eval"])
+def test_same_program_needs_the_same_trainable_subset(mode):
+    from enerzyme.diagnostics import compare_assessments
+
+    model = load_model(design(), init_seed=9, dtype=torch.float32)
+    options = dict(dataset=WATER, mode=mode)
+
+    def measure(name):
+        model.requires_grad_(False)
+        model.get_parameter(name).requires_grad_(True)
+        return assess(model, **options)
+
+    a = measure("blocks.0.radial.op_filter.bias")
+    b = measure("post_sequence.0.head.0.bias")
+    assert a["trainable_parameters"] == b["trainable_parameters"] == 8
+    assert a["model"] == b["model"]
+    with pytest.raises(ValueError, match="same trainable parameters"):
+        compare_assessments(a, b)
+    # The names do not need to agree between different layouts.
+    other = assess("schnet", init_seed=9, dtype=torch.float32, **options)
+    assert compare_assessments(a, other)["parameter_change"] > 0
+    legacy = deepcopy(a)
+    del legacy["sample"]["trainable_parameters_sha256"]
+    assert compare_assessments(legacy, a)["parameter_change"] == 0
 
 
 def test_physical_terms_use_the_full_input_list_at_a_local_contact(tmp_path):
