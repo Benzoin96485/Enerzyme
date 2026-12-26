@@ -178,11 +178,11 @@ so check the device in that environment before starting MD.
   and at most eight element types. The example sets ``neighbor_list_skin: 0.4``
   (Å) to reuse candidate neighbors across steps. Omit ``atoms_per_block``
   to use the tuned default of 512 receivers on the grouped path.
-* **Tauri-S and Tauri-M** use ``Simulation.pretrained.precision: mixed``. The example
+* **Tauri-S, Tauri-M and Tauri-L** use ``Simulation.pretrained.precision: mixed``. The example
   enables element-pair tables and reciprocal attention and sets
   ``attention_mode: auto``. Tables apply on eligible graphs with at least
   256 atoms and up to 16 element types. Reciprocal attention also needs
-  190,000 to 2²⁴ − 1 directed short-range edges and enough free memory
+  fewer than 2²³ atoms, 190,000 to 2²⁴ − 1 directed short-range edges and enough free memory
   to retain the intermediate activations. Its ``lr_cutoff: 100.0`` is the
   physical long-range cutoff in Å.
 
@@ -194,10 +194,10 @@ so check the device in that environment before starting MD.
   See :ref:`polar-rotation-control` for a measured example. The scalar grouped kernel
   applies only to S. ``atoms_per_block`` controls
   the number of receiver atoms evaluated together.
-* **Tauri-L** uses eight attention heads, a 5 Å short-range cutoff, the
-  shared GPU long-range pair kernel in mixed precision, and the same
-  neighbor-list and activation-memory controls. Its short-range filters
-  are evaluated directly. The reciprocal four-head kernels apply to S and M.
+* **Tauri-L** uses eight attention heads and a 5 Å short-range cutoff.
+  Each angular degree has two independent scores. Tauri-S and Tauri-M
+  use four heads with one score per degree. All three use the same
+  long-range GPU pair kernel in mixed precision.
 
 The water example checks that the weights load and MD runs. Its small graph
 uses the ordinary short-range path. For larger inputs the calculator makes
@@ -387,7 +387,7 @@ structure and its charge and multiplicity to check H200 dispatch.
         )
     print(atoms.get_potential_energy(), atoms.get_forces(), atoms.get_charges())
 
-For MACE-S or Tauri-S/M, profile one fresh force evaluation
+For MACE-S or any of the three Tauri models, profile one fresh force evaluation
 after the call above. PyTorch records the operator names on the host even
 when they launch GPU kernels. Calling the calculator directly ensures ASE
 performs a new evaluation at these coordinates.

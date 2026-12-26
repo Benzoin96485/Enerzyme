@@ -77,7 +77,8 @@ def test_species_value_messages():
 
 @pytest.mark.skipif(not torch.cuda.is_available() and os.getenv("TRITON_INTERPRET") != "1",
                     reason="requires CUDA or the Triton interpreter")
-def test_reverse_geometry_and_coordinate_gradient():
+@pytest.mark.parametrize("copies", [1, 2])
+def test_reverse_geometry_and_coordinate_gradient(copies):
     from enerzyme.models.mp.basis.angular import RealSphericalHarmonics
     from enerzyme.models.so3krates.tauri_attention import PairLayout
     from enerzyme.models.so3krates.tauri_geometry import DirectedGeometry
@@ -88,7 +89,7 @@ def test_reverse_geometry_and_coordinate_gradient():
     send = torch.tensor([2, 5, 4, 0, 1, 0], device=device)
     recv = torch.tensor([0, 0, 1, 2, 4, 5], device=device)
     layout = PairLayout.from_reciprocal_edges(send, recv, len(pos))
-    harmonics = RealSphericalHarmonics([1, 2, 3, 4])
+    harmonics = RealSphericalHarmonics([d for d in range(1, 5) for _ in range(copies)])
     def features(i, j):
         delta = pos[i] - pos[j]
         radius = delta.norm(dim=-1)
@@ -128,6 +129,32 @@ def test_calculator_selects_paired_attention(monkeypatch):
             (True, object(), False, 4, False),
             (True, object(), True, 2, False)]:
         calc.paired_attention = allow
-        monkeypatch.setattr(calc, "_attention_tables", lambda z, table=table: table)
-        calc._energy_forces(z, pos, send[:n_edges], recv[:n_edges], store)
+        calc._energy_forces(z, pos, send[:n_edges], recv[:n_edges], store, tables=table)
         assert (calc.model.layout is not None) == expected
+
+
+def test_attention_memory_estimate_changes_only_for_eligible_paired_calls(monkeypatch):
+    from enerzyme.tasks.pretrained import NativeMolecularCalculator
+
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList([torch.nn.Identity() for _ in range(3)])
+    model.embedding = torch.nn.Embedding(1, 256)
+    calc = NativeMolecularCalculator(model, "cpu", torch.float32, False,
+                                     attention_mode="auto", paired_attention=True)
+    calc.device = torch.device("cuda")
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda _: 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda _: 0)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _: (24 << 30, 32 << 30))
+    edges = 1 << 20
+    table = object()
+    assert not calc._can_pair(None, 20000, edges)
+    assert not calc._can_pair(table, 2**23, edges)
+    assert not calc._can_pair(table, 20000, 2**24)
+    assert calc._can_pair(table, 20000, edges)
+    assert not calc._store_attention(edges)
+    assert calc._store_attention(edges, paired=True)
+    calc._store_failed_edges = edges
+    assert not calc._store_attention(edges, paired=True)
+    assert not calc._store_attention(2 * edges, paired=True)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _: (3 << 30, 32 << 30))
+    assert not calc._store_attention(edges // 2, paired=True)

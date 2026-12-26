@@ -133,7 +133,7 @@ class TauriLayer(nn.Module):
             from .tauri_attention import PairScores
             from .tauri_messages import WeightedMessages
 
-            heads = x.view(-1, 4, 32)
+            heads = x.view(-1, block.inv_heads, block.inv_head_dim)
             atoms = torch.arange(len(x), device=x.device)
             qi, ki, value, qe, ke = block._get_qkv(heads, heads, atoms, atoms)
             inv = PairScores.apply(qi, ki, w_inv, sender, layout, block.att_norm_inv)
@@ -168,8 +168,11 @@ class Tauri(nn.Module):
             degrees = tuple(int(x) for x in arrays["static/degrees"])
             neighbors = float(arrays["static/avg_num_neighbors"])
             self.cutoff = float(arrays["static/cutoff"])
-            self.tabulated_layout = (width == 128 and radial == 32 and heads == 4
-                                     and degrees == (1, 2, 3, 4))
+            # The pair kernels expect one contiguous block per degree
+            # with equal multiplicity for l=1,...,4. Each copy has its
+            # own attention score even though its harmonics are shared.
+            self.tabulated_layout = (heads in (4, 8) and width == 32 * heads and
+                                     degrees == tuple(d for d in range(1, 5) for _ in range(heads // 4)))
             w = Weights(arrays)
             self.embedding = w.embed("feature_embeddings_0/Embed_0")
             self.electronic = nn.ModuleList(

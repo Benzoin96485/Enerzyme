@@ -8,7 +8,9 @@ from torch.autograd.function import once_differentiable
 @triton.jit
 def _hermite(R, C, OTHER, OUT, N, SPACING: tl.constexpr, K: tl.constexpr, D: tl.constexpr,
              S0: tl.constexpr, S1: tl.constexpr, BACKWARD: tl.constexpr, ROWS: tl.constexpr):
-    rows = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+    # Two width-256 filters can span over 2**31 elements. Gradients
+    # may have a larger leading stride than the contiguous output.
+    rows = (tl.program_id(0) * ROWS + tl.arange(0, ROWS)).to(tl.int64)
     channels = tl.arange(0, D)
     valid = rows < N
     u = tl.load(R + rows, valid, 0.0) / SPACING

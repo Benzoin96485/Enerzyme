@@ -218,7 +218,7 @@ cutoff on every call. Set the skin to zero to search at each step.
 :code:`attention_mode: auto` retains activations when CUDA memory permits
 and retries by recomputing them on allocation failure. Choose :code:`store`
 for retained activations or :code:`recompute` for the lower-memory path.
-Tauri-S/M CUDA inference with frozen FP32 or mixed-precision weights uses cubic Hermite
+CUDA inference with frozen FP32 or mixed-precision Tauri-S, M or L weights uses cubic Hermite
 tables for at least 256 atoms and at most 16 species. The first layer stores
 attention by element pair. The remaining layers tabulate their radial networks
 and evaluate their environment-dependent angular filters from the current
@@ -228,10 +228,36 @@ atom ordering, molecular charge, spin or checkpoint invalidates the table.
 Set :code:`attention_tables: false` to evaluate the radial networks directly.
 With tables and retained activations, :code:`paired_attention` shares the
 later layers' radial and angular filters between the two directions of each
-neighbor pair on large graphs (at least 190,000 directed edges). Distances
+neighbor pair with 190,000 to :math:`2^{24}-1` directed edges and fewer
+than :math:`2^{23}` atoms. Distances
 and repulsion are evaluated once per pair. Reversing a spherical harmonic
 uses its degree parity. Queries, keys and messages keep their direction. GPU kernels sum messages and their first derivatives by atom.
 Set :code:`paired_attention: false` to use the directed tabulated path.
+
+The tables approximate a smooth radial function :math:`f` on 1,024 intervals
+with spacing :math:`h`. At radius :math:`r=r_i+th` the value and slope are
+
+.. math::
+
+   H(t) &= (2t^3-3t^2+1)f_i + (t^3-2t^2+t)h f'_i\\
+        &\quad+(-2t^3+3t^2)f_{i+1}+(t^3-t^2)h f'_{i+1},\\
+   \frac{dH}{dr}&=\frac{1}{h}\frac{dH}{dt}.
+
+The knots and slopes use the checkpoint's stored Bernstein coefficients.
+Sharing a pair uses :math:`Y_{\ell m}(-\hat r)=(-1)^\ell Y_{\ell m}(\hat r)`.
+For each :math:`\ell=1,\dots,4`, Tauri-L keeps two independent scores and
+Tauri-S and M keep one. Sharing leaves those scores separate.
+For a numerical control, compare the same coordinates with both options
+off, then with tables alone and finally with both options on.
+
+On a V100 with a 23,558-atom nonperiodic DHFR water box, the medians over
+24 moving frames with Tauri-L were 1,243, 676 and 182 ms respectively
+on PyTorch 2.13, and 1,197, 644 and 189 ms on 2.5. The latter two stages
+measure different changes. The first adds interpolation and the second
+also changes the activation storage decision. These are warm calculator
+calls in mixed precision with a **12 Å long-range cutoff** and a 0.4 Å skin.
+Keep the cutoff fixed when comparing results. The short run does not
+establish long-term energy conservation or performance at 100 Å.
 
 The Tauri long-range cutoff is in Å. Mixed precision forms displacements from
 double-precision coordinates. GPU inference tiles the long-range pair sum
@@ -244,7 +270,6 @@ MACE-M/L use directional tensor products and four Gaussian sites per nucleus
 by default. For an isotropic field set :code:`electrostatics_backend: analytic`
 under :code:`Simulation.pretrained`. This changes checkpoint predictions and
 uses the direct pair kernel. See :ref:`polar-rotation-control`.
-Tauri-L uses its eight-head short-range filters and the shared GPU long-range kernel.
 
 The same presets can be attached to ASE directly::
 

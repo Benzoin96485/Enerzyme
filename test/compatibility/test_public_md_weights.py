@@ -143,7 +143,7 @@ def test_verlet_neighbors_follow_cutoff_and_rebuild():
         calc._short_edges(xyz, torch.from_numpy(xyz).float())
 
 
-@pytest.mark.parametrize("size", ["s", "m"])
+@pytest.mark.parametrize("size", ["s", "m", "l"])
 def test_tauri_table_energy_and_coordinate_derivative(size):
     import torch
     from enerzyme.models.so3krates.tauri_tables import build_attention_tables
@@ -183,7 +183,7 @@ def test_auto_attention_retries_coordinate_force_on_oom(monkeypatch):
             return pos.square().sum(), torch.zeros_like(z)
 
     calc = NativeMolecularCalculator(Trial(), "cpu", torch.float64, False, attention_mode="auto")
-    monkeypatch.setattr(calc, "_store_attention", lambda count: True)
+    monkeypatch.setattr(calc, "_store_attention", lambda count, **kw: True)
     atoms = Atoms("H2", positions=[[0., 0., 0.], [0.9, 0., 0.]], calculator=calc)
     np.testing.assert_allclose(atoms.get_forces(), -2 * atoms.positions)
     assert modes == [False, True]
