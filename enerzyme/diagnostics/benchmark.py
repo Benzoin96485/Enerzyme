@@ -335,6 +335,27 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
             return (*result, out["_training_loss"]) if net.training else result
         return force_step(net, batch)
 
+    # Observe an existing call on the same batch and mode. Keep the
+    # timed loop free of tracing, including when the policy falls back.
+    evidence = {}
+
+    def observe():
+        from ..models.mp.fusion_cost import trace_fusions
+
+        with trace_fusions(include_unmeasured=False) as calls:
+            out = run()
+        choices = []
+        for call in calls:
+            if call["selected"]:
+                fields = call["workload"]
+                selected = {key: fields[key] for key in ("rule", "operations", "graph_id") if key in fields}
+                if call.get("source_edges"):
+                    selected["source_edges"] = call["source_edges"]
+                choices.append(selected)
+        evidence["fusion_warmup"] = dict(considered=len(calls), selected=choices)
+        return out
+
+    policy = getattr(getattr(net, "layer_plan", None), "policy", None)
     with torch.enable_grad(), torch.random.fork_rng(devices=devices), _construction(seed):
         if devices:
             with torch.cuda.device(device):
@@ -343,6 +364,7 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
         memory = {}
         median, peak, (energy, forces, *extra) = measure_steps(
             run, device, repeats, warmup=warmup, samples=samples, memory_stats=memory,
+            last_warmup=observe if policy is not None else None,
             after_step=(lambda result, index: _check_loss(result[-1], index)) if net.training else None,
         )
         grads = {k: p.grad for k, p in net.named_parameters() if p.grad is not None}
@@ -354,9 +376,9 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
         elif not all(torch.isfinite(x).all() for x in (energy, forces, *extra, *grads.values())):
             raise ValueError("Non-finite benchmark outputs or gradients.")
         if compact:
-            return dict(median_ms=median, **memory)
+            return dict(median_ms=median, **memory, **evidence)
         result = dict(metadata=meta, target=numerical_target(device), mode=mode, seed=seed, warmup=warmup,
-                      repeats=repeats, median_ms=median, samples_ms=samples, process_peak_mib=peak, **memory,
+                      repeats=repeats, median_ms=median, samples_ms=samples, process_peak_mib=peak, **memory, **evidence,
                       gradients=len(grads), last_energy=energy.flatten().tolist(),
                       last_force_norm=float(forces.double().norm()))
         if profile:

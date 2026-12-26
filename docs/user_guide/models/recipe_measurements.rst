@@ -226,6 +226,27 @@ to compare the potential execution time.
   Graph construction, loading, checking and compilation are outside
   the timed steps. Time one size range at a time.
 
+.. _fusion-warmup:
+
+Which graph did the policy select?
+------------------------------------
+
+For a timed model with a fusion policy, inspect
+``sample.timing.graphs[i].fusion_warmup``. The benchmark observes the last
+ordinary warmup on that same graph or batch, with the same gradient
+settings. It adds no forward pass and turns off tracing before timing.
+
+* ``considered`` counts alternatives that reached the policy after
+  filtering. It can be zero on an unseen workload.
+* ``selected`` lists the chosen rules, with ``operations`` and ``graph_id``
+  where available. For a selection between measured edge counts,
+  ``source_edges`` gives the endpoints. An empty list means that the
+  policy made no selection during this warmup.
+* A selected graph can still fail a runtime guard. Use a separate
+  profiler run to confirm kernel execution. Dedicated MD kernels
+  can also run independently of the policy. The field is absent
+  when no policy was observed.
+
 Check independence across molecules
 -------------------------------------
 

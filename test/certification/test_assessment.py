@@ -924,6 +924,42 @@ def test_radius_never_overwrites_or_truncates_input_graphs():
             assess(EXAMPLE, dataset=dict(WATER, **kwargs), graph_radius=5.)
 
 
+def test_timed_assessment_records_the_deployed_graph_only_on_a_warmup(monkeypatch):
+    from enerzyme.diagnostics import assessment, harness
+    from enerzyme.models.mp import fusion_cost as cost
+    from enerzyme.models.mp.fusion import compile_layers
+    from ..compiler.test_recipe_node_replay import measured
+
+    net = load_model(EXAMPLE.with_name("indexed_channels.yaml"), dtype=torch.double, init_seed=43)
+    net.eval().requires_grad_(False)
+    compile_layers(net, policy=cost.FusionPolicy(algebra=True))
+    with cost.trace_fusions() as events:
+        with cost.trace_fusions(include_unmeasured=False) as active:
+            harness.force_step(net, molecular_graph(WATER))
+        harness.force_step(net, molecular_graph(WATER))
+    assert not active
+    trial, = [e for e in events if e["workload"].get("operations") == ["indexed_cg"]]
+    profile = dict(format=cost.FORMAT, records=[measured(trial)], algebra=True)
+    compile_layers(net, policy=cost.FusionPolicy(profile))
+    calls = []
+    original = harness.force_step
+
+    def timed(*args, **kwargs):
+        calls.append(cost._AUDIT.get() is not None)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(harness, "force_step", timed)
+    other = dict(Za=[1, 1], Ra=[[0., 0., 0.], [1., 0., 0.]])
+    report = assess(net, dataset=[WATER, other], all_frames=True, repeats=2)
+    assert calls == [False, False, True, False, False] * 2
+    hit, miss = report["sample"]["timing"]["graphs"]
+    chosen, = hit["fusion_warmup"]["selected"]
+    assert chosen == dict(rule="recipe_contractions", operations=["indexed_cg"],
+                          graph_id=trial["workload"]["graph_id"])
+    assert not miss["fusion_warmup"]["selected"]
+    assert "Policy selected on 1/2 final warmups  indexed_cg" in assessment._summary(report)
+
+
 def test_timed_stream_uses_the_observed_dispatch_on_one_private_model(monkeypatch):
     from importlib import import_module
 

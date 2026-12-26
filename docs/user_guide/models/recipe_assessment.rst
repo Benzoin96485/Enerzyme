@@ -829,6 +829,13 @@ on one target at a time. Match training effort, units and data provenance
 independently. A speedup on a V100 needs a fresh measurement on another
 GPU. An out-of-memory result is a capacity limit.
 
+When the timed model has a fusion policy, compare the selection on
+each graph as well as the elapsed time. The summary counts the final
+warmups on which the policy chose a measured alternative. An empty
+selection on a new size can explain a missing speedup. See
+:ref:`fusion-warmup` for the distinction between a policy choice
+and a kernel launch.
+
 Use held-out data and explicit limits for a deployment decision.
 
 .. code-block:: bash

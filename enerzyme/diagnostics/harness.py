@@ -181,7 +181,8 @@ def force_step(model, batch):
     return out["E"].detach(), out["Fa"].detach()
 
 
-def measure_steps(run, device, repeats, *, warmup=3, samples=None, memory_stats=None, after_step=None):
+def measure_steps(run, device, repeats, *, warmup=3, samples=None, memory_stats=None, after_step=None,
+                  last_warmup=None):
     """Check warmup and timed outputs outside the timer, synchronizing every GPU sample."""
     import statistics
     import time
@@ -190,7 +191,7 @@ def measure_steps(run, device, repeats, *, warmup=3, samples=None, memory_stats=
         raise ValueError("Use at least one warmup and one timed repetition.")
     cuda = device.type == "cuda"
     for index in range(warmup):
-        outputs = run()
+        outputs = last_warmup() if last_warmup is not None and index == warmup - 1 else run()
         if after_step is not None:
             after_step(outputs, index)
         del outputs

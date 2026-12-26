@@ -30,6 +30,7 @@ DEFAULT_MAX_VARIANTS = 16
 SEARCH_STRATEGIES = ("breadth_first", "coverage")
 MAX_ADJUSTED_TAIL = 0.05
 _AUDIT = ContextVar("enerzyme_fusion_audit", default=None)
+_ENUMERATE = ContextVar("enerzyme_fusion_enumerate", default=False)
 _KERNEL = ContextVar("enerzyme_layer_kernel", default=None)
 _CELL_GRAD = ContextVar("enerzyme_periodic_derivatives", default=None)
 
@@ -82,13 +83,19 @@ def run_kernel(rule, layer, state, *, choose=None):
 
 
 @contextmanager
-def trace_fusions():
-    """Record choices on the caller's actual pass. No tensors are retained."""
+def trace_fusions(*, include_unmeasured=True):
+    """Record choices without keeping tensors.
+
+    Calibration needs to enumerate all candidates. For a deployment probe
+    retain the usual shortlist with ``include_unmeasured=False``.
+    """
     rows = []
     token = _AUDIT.set(rows)
+    enumerate_token = _ENUMERATE.set(include_unmeasured)
     try:
         yield rows
     finally:
+        _ENUMERATE.reset(enumerate_token)
         _AUDIT.reset(token)
 
 
@@ -480,7 +487,7 @@ class FusionPolicy:
         Admission still goes through decide() with the live target, workload,
         workspace, skipped records and all duplicates. Never cache a winner.
         """
-        if _AUDIT.get() is not None:
+        if _ENUMERATE.get():
             return None
         if self._trial is not None:
             if self._trial.get("rule") != "recipe_contractions":
@@ -495,7 +502,7 @@ class FusionPolicy:
 
     def considering(self, rule):
         """Avoid creating temporary inputs for a rule with no calibration."""
-        if _AUDIT.get() is not None:
+        if _ENUMERATE.get():
             return True
         if self._trial is not None:
             return self._trial["rule"] == rule
@@ -598,7 +605,7 @@ class FusionPolicy:
         Each entry supplies a return value, workload fields and workspace.
         Never compose independent measurements into an unverified variant.
         """
-        if not self.records and self._trial is None and _AUDIT.get() is None:
+        if not self.records and self._trial is None and not _ENUMERATE.get():
             return None
         hardware = target(x.device)
         periodic = _CELL_GRAD.get()

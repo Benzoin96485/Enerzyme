@@ -1337,6 +1337,11 @@ def _summary(report):
         worst = data["control_maxima"][action]["Fa"]
         lines.append(f"Frame {worst['frame']}  {action} on {worst['atoms']} atoms  "
                      f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
+        probes = [r["fusion_warmup"] for r in data.get("timing", {}).get("graphs", ()) if "fusion_warmup" in r]
+        if probes:
+            hits = sum(bool(p["selected"]) for p in probes)
+            rules = sorted({op for p in probes for s in p["selected"] for op in (s.get("operations") or [s["rule"]])})
+            lines.append(f"  Policy selected on {hits}/{len(probes)} final warmups" + ("  " + ", ".join(rules) if rules else ""))
         if data.get("mode") == "md":
             lines.append("  MD setting  enabled vs disabled. Kernel dispatch was not traced.")
             if "median_speedup" in data.get("timing", {}):
