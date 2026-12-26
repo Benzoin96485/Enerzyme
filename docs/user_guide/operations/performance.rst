@@ -648,6 +648,45 @@ precision plan, whose search time appears separately under
 Without test results there is no estimate. Failed checks, known test
 overlap, fallback alone or no mean saving give a ``reason`` instead.
 
+To limit a new search, pass ``--search-fraction F`` with
+``--expected-calls H``. The optional allowance is :math:`F H` ordinary
+calls per model, with :math:`0 < F \leq 1`. In Python use
+``calibrate_layers(..., max_search_calls=F * H)``. Without the option
+there is no elapsed-time limit. With two edge frames each receives
+half the allowance in its own units. Only transferable edge trials need
+timings at the second endpoint. Both frames still get reference checks.
+
+The report records the allowance in ``search_budget.calls`` and the
+average of two warm reference steps in ``search_budget.plain_ms``.
+Before each candidate, the planner charges elapsed search time, reserves
+time for pending confirmations based on their first rounds and requires
+room for the next reference warmup and timing pairs. A candidate already
+started, reference checks and confirmations can exceed the allowance.
+Inspect ``fusion_search_seconds`` for the actual cost. Items marked
+``search budget`` have no timing and cannot win. At the first refusal,
+``search_budget.stop`` records elapsed milliseconds, the reservation
+for pending checks and the number of plain steps required by the next
+screen. The option leaves any precision search unchanged.
+
+With a search budget, an algebraic recipe can stop its first round
+early only on a loss. Omit the budget to collect full timings on
+numerically valid candidates, even for slower graphs.
+With :math:`r` initial pairs and :math:`q` planned confirmation pairs,
+let :math:`L` count losses so far, including ties. An initial majority
+is impossible at :math:`2L \ge r`. Even if every remaining pair wins,
+the smallest possible multiple-comparison adjusted tail for :math:`M`
+planned graphs is
+
+.. math::
+
+   \min\left(1, M\, 2^{-(r+q)}\sum_{i=0}^{L}\binom{r+q}{i}\right).
+
+If either a majority is impossible or this bound exceeds 0.05, the
+``timing screen`` entry retains the checked prefix in ``eliminated``.
+No partial timing qualifies for replay. A promising graph still needs
+both complete rounds. The correction counts the entire planned set,
+including graphs skipped for lack of time or memory.
+
 The test never changes any rule. When a batch fails, ``failed`` gives
 its starting index. A rejected precision plan gives ``status: not_run``.
 In either case the command writes the report, exits with status 1 and

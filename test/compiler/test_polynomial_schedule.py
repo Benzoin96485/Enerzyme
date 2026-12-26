@@ -39,6 +39,44 @@ def test_row_local_angular_ports_in_custom_network():
         _check_polynomial("polynomial", dict(counts, polynomial=1))
 
 
+def test_deterministic_search_preserves_analytic_rows_and_skips_rejected_trials():
+    from enerzyme._execution import execution
+    from enerzyme.models.mp.recipe.execution import _channel_choice
+
+    dynamic = _quadrupoles().float()
+    shared = allegro(num_tensor_features=8, l_max=1)[1]
+    with execution(deterministic=True):
+        for model in (shared, dynamic):
+            compile_layers(model, policy=FusionPolicy(algebra=True))
+            operations = [row.key["operations"] for row in model.layer_plan.recipe_search.candidates]
+            assert not any("receiver_moments_bmm" in ops or "packed_cg" in ops for ops in operations)
+            if model is shared:
+                assert operations[0] == ["channel_products"]
+        # Inspect CUDA schedules without requiring a GPU on the build host.
+        base = dynamic.layer_plan.recipe_search.reference
+        assert _channel_choice(base, 1 << 20, "joint", cuda=True) is None
+        assert _channel_choice(base, 1 << 20, "polynomial", cuda=True).key["operations"] == [
+            "polynomial_channel_products"
+        ]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="CUDA")
+def test_deterministic_cap_preserves_full_polynomial_replay():
+    from enerzyme._execution import execution
+    from enerzyme.models.mp.recipe.execution import compile_search
+
+    model = _quadrupoles().float().cuda()
+    with execution(deterministic=True):
+        def search(limit, recorded=None):
+            return compile_search(model, (), limit, algebra=True, workspace_bytes=1 << 20, recorded=recorded)
+
+        only, = search(1).candidates
+        assert only.key["operations"] == ["polynomial_channel_products"]
+        restored, = search(1, set(only.key["operations"])).candidates
+        assert restored.key == only.key
+        assert search(12).candidates[0].key == only.key
+
+
 @pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="CUDA")
 @pytest.mark.parametrize("kind", ["edge", "shared"])
 def test_force_training_and_complete_fallback(kind, monkeypatch):

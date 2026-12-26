@@ -330,6 +330,8 @@ def main(argv=None):
                         help="candidate order (coverage with --algebra, otherwise breadth_first)")
     parser.add_argument("--tolerance", type=float, help="positive validation error limit, default follows dtype")
     parser.add_argument("--expected-calls", type=int, default=1, help="call horizon for selection and replay")
+    parser.add_argument("--search-fraction", type=float, metavar="F",
+                        help="soft fusion search limit as a fraction of expected unoptimized runtime (0 < F <= 1)")
     parser.add_argument("--workspace-mib", type=int, default=32)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -401,6 +403,8 @@ def _run(parser, args):
         parser.error("--calibration-seeds needs synthetic --auto-precision inputs distinct from 25 and holdouts")
     if args.atoms < 2 or args.repeats < 3 or args.workspace_mib < 1 or args.expected_calls < 1:
         parser.error("need >=2 atoms, >=3 repeats and positive budget and calls")
+    if args.search_fraction is not None and not 0 < args.search_fraction <= 1:
+        parser.error("--search-fraction must be positive and at most one")
     if args.activate_zero_matrices is not None and not 0 < args.activate_zero_matrices < float("inf"):
         parser.error("--activate-zero-matrices expects a positive finite standard deviation")
     dtype = getattr(torch, args.dtype)
@@ -548,6 +552,7 @@ def _run(parser, args):
             search_strategy=args.search_strategy,
             edge_batch=edge_batch,
             loss_weights=weights,
+            max_search_calls=None if args.search_fraction is None else args.search_fraction * args.expected_calls,
         )
         search_seconds = _search_clock(batch["Ra"].device) - start
         report.update(max_variants=result["max_variants"], algebra=result["algebra"],
@@ -562,7 +567,10 @@ def _run(parser, args):
         else:
             details = report if len(names) == 1 else report.setdefault("controls", {}).setdefault(name, {})
         details["fusion_search_seconds"] = search_seconds
-        print(name, f"fusion search {search_seconds:.4g} s across all candidates")
+        if "search_budget" in result:
+            details["search_budget"] = result["search_budget"]
+            report["search_fraction"] = args.search_fraction
+        print(name, f"fusion search {search_seconds:.4g} s")
         if "edge_controls" in result:
             report.update(interpolate_edges=True, edge_frame=args.edge_frame)
             details["edge_controls"] = result["edge_controls"]

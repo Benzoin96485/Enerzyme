@@ -11,7 +11,9 @@ import torch
 from .fusion import compile_layers
 from .precision_tables import _control_double
 from .stress import _stress as _stress, _stress_output, _validate_stress_batch
-from .fusion_cost import DEFAULT_MAX_VARIANTS, FORMAT, MAX_ADJUSTED_TAIL, FusionPolicy, estimate, trace_fusions
+from .fusion_cost import (
+    DEFAULT_MAX_VARIANTS, FORMAT, MAX_ADJUSTED_TAIL, FusionPolicy, _loss_tail, estimate, trace_fusions,
+)
 
 
 def _copy_model(model):
@@ -213,6 +215,17 @@ def compare_snapshots(reference, candidate, tolerance, *, elementwise=True, deta
     return result
 
 
+def _confirmation_pairs(repeats, comparisons):
+    # Give a clean sweep enough pairs to pass the search-wide screen.
+    return max(repeats, math.ceil(math.log2(comparisons / MAX_ADJUSTED_TAIL)) - repeats)
+
+
+def _eliminated(losses, repeats, comparisons):
+    """Even a sweep of every remaining pair, including confirmation, must fail."""
+    pairs = repeats + _confirmation_pairs(repeats, comparisons)
+    return 2 * losses >= repeats or _loss_tail(pairs, losses, comparisons) > MAX_ADJUSTED_TAIL
+
+
 def calibrate_layers(
     model,
     batch,
@@ -227,6 +240,7 @@ def calibrate_layers(
     stress=False,
     edge_batch=None,
     loss_weights=None,
+    max_search_calls=None,
 ):
     """Return JSON-compatible evidence for the current model mode and representative batch.
 
@@ -243,9 +257,18 @@ def calibrate_layers(
     With algebra=True, edge_batch measures a second geometry. A channel
     product kernel may be reused at intermediate edge counts only when
     both endpoints passed all checks on the same hardware.
+    max_search_calls optionally limits starting further trials, in units
+    of a warmed unoptimized step. Share the allowance equally between
+    endpoints. With this opt-in, losing algebraic graphs may stop early.
+    Always finish controls and required confirmations.
     """
     if type(repeats) is not int or repeats < 3:
         raise ValueError("repeats must be an integer >= 3")
+    if max_search_calls is not None:
+        if type(max_search_calls) not in (int, float) or not 0 < max_search_calls < math.inf:
+            raise ValueError("max_search_calls must be positive and finite")
+        if edge_batch is not None:
+            max_search_calls /= 2
     if reference not in ("native", "float64"):
         raise ValueError("reference must be native or float64")
     if type(stress) is not bool:
@@ -263,10 +286,13 @@ def calibrate_layers(
         tolerance = 1.0e-8 if batch["Ra"].dtype == torch.float64 else 1.0e-4
     if not 0 < tolerance < float("inf"):
         raise ValueError("tolerance must be finite and positive")
-    def measure(fields):
+
+    def measure(fields, *, edge_only=False):
+        started = perf_counter()
         with torch.random.fork_rng(devices=[device] if cuda else []):
             return _measure(_copy_model(model), fields, repeats, device, workspace_bytes, tolerance,
-                            reference, max_variants, stress, algebra, search_strategy, loss_weights)
+                            reference, max_variants, stress, algebra, search_strategy, loss_weights,
+                            edge_only=edge_only, max_search_calls=max_search_calls, started=started)
 
     if edge_batch is None:
         return measure(batch)
@@ -277,7 +303,7 @@ def calibrate_layers(
         raise ValueError("Use the same atom count, device and precision for both edge batches.")
     if stress:
         _validate_stress_batch(edge_batch)
-    report, other = measure(batch), measure(edge_batch)
+    report, other = measure(batch), measure(edge_batch, edge_only=True)
     # Keep only eligible edge programs from the second run.
     # Never manufacture a timing for an interior graph. A repeated edge
     # count gives no new range, and duplicate evidence is ambiguous.
@@ -337,7 +363,7 @@ def _unselected(model, policy):
 
 
 def _measure(model, batch, repeats, device, budget, tolerance, reference, max_variants, stress, algebra,
-             search_strategy, loss_weights):
+             search_strategy, loss_weights, *, edge_only, max_search_calls, started):
     cuda = device.type == "cuda"
     policy = FusionPolicy(
         workspace_bytes=budget, max_variants=max_variants, algebra=algebra, search_strategy=search_strategy,
@@ -364,23 +390,29 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         return compare_snapshots(a, b, tolerance, elementwise=pointwise, details=False)
 
     def trial_step(trial, net=model):
-        key = None if trial is None else trial["workload"]
+        if trial is None:
+            # Enumerate all candidates only on the first reference pass.
+            # A trace would also price their workspace in the baseline.
+            ms, _, values = step(None, True, net)
+            return ms, values
+        key = trial["workload"]
         with trace_fusions() as attempted:
             ms, _, values = step(key, True, net)
-        if key is not None:
-            chosen = [row for row in attempted if row["workload"] == key]
-            # A live layout can exceed the budget even when the static
-            # estimate fits. Retain the guard's estimate on refusal too.
-            required = max((row.get("backend_workspace_bytes", 0) for row in chosen), default=0)
-            if required:
-                trial["backend_workspace_bytes"] = max(required, trial.get("backend_workspace_bytes", 0))
-            if not chosen or not all(row["selected"] for row in chosen):
-                return ms, None
+        chosen = [row for row in attempted if row["workload"] == key]
+        # A live layout can exceed the budget even when the static
+        # estimate fits. Retain the guard's estimate on refusal too.
+        required = max((row.get("backend_workspace_bytes", 0) for row in chosen), default=0)
+        if required:
+            trial["backend_workspace_bytes"] = max(required, trial.get("backend_workspace_bytes", 0))
+        if not chosen or not all(row["selected"] for row in chosen):
+            return ms, None
         return ms, values
 
     def controls(trial, first, pointwise, net=model):
-        _, warm = trial_step(trial, net)
-        _, repeat = trial_step(trial, net)
+        a, warm = trial_step(trial, net)
+        b, repeat = trial_step(trial, net)
+        if trial is None and net is model and max_search_calls is not None:
+            report["search_budget"] = dict(calls=max_search_calls, plain_ms=(a + b) / 2, skipped=0)
         if warm is None or repeat is None:
             return None, None
         limit = tolerance if net is model else min(1.e-8, tolerance)
@@ -428,6 +460,11 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         return same
 
     def paired(key, pointwise, *, reverse=False, count=repeats):
+        # Leave unbudgeted diagnostic runs complete, including losing graphs.
+        comparisons = None
+        if max_search_calls is not None and not reverse and policy.algebra and key["rule"] == "recipe_contractions":
+            comparisons = len(report["search"]["candidates"])
+        losses = 0
         times = [[], []]
         peaks = [0, 0]
         for route, trial in (("reference", None), ("candidate", key)):
@@ -451,6 +488,15 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
             observed = check(*values, pointwise)
             if not observed["verified"]:
                 return dict(failure=dict(pair=n, route="paired", errors=observed["errors"]))
+            # Include ties as losses and keep the original number of
+            # comparisons. Never promote a promising prefix.
+            if comparisons and times[0][-1] <= times[1][-1] and n + 1 < count:
+                losses += 1
+                if _eliminated(losses, repeats, comparisons):
+                    return dict(eliminated=dict(
+                        comparisons=comparisons, repeats=count, losses=losses,
+                        plain_ms=times[0], candidate_ms=times[1],
+                    ))
         return dict(
             plain_ms=times[0],
             candidate_ms=times[1],
@@ -461,8 +507,19 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
     def refused(info):
         return "workspace budget" if info.get("backend_workspace_bytes", 0) > budget else "backend declined"
 
+    def needs_confirmation(key):
+        return stress or key["rule"] in ("recipe_contractions", "drude_mesh_field")
+
+    def confirmation_pairs(key):
+        if policy.algebra and key["rule"] == "recipe_contractions":
+            return _confirmation_pairs(repeats, len(report["search"]["candidates"]))
+        return repeats
+
     seen = []
+    reserved_ms = 0.
     for info in candidates:
+        if edge_only and not info.get("edge_kernel"):
+            continue  # Only these timings can be reused from the second endpoint.
         key = info["workload"]
         if key in seen:
             continue
@@ -470,6 +527,19 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         if info["workspace_bytes"] > budget:
             report["skipped"].append(info)
             continue
+        if max_search_calls is not None:
+            limit = report["search_budget"]
+            before = perf_counter()
+            # Even a free candidate needs a reference warmup and all
+            # reference pairs. Reserve rechecks for promising earlier trials.
+            elapsed = 1000 * (before - started)
+            remaining = max_search_calls * limit["plain_ms"] - elapsed - reserved_ms
+            if remaining < (repeats + 1) * limit["plain_ms"]:
+                limit.setdefault("stop", dict(elapsed_ms=elapsed, pending_ms=reserved_ms,
+                                              reference_steps=repeats + 1))
+                report["skipped"].append(dict(info, reason="search budget"))
+                limit["skipped"] += 1
+                continue
         first, values = trial_step(info)
         if values is None:
             report["skipped"].append(dict(info, reason=refused(info)))
@@ -502,20 +572,25 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
             continue
         record = {k: v for k, v in info.items() if k not in ("selected", "reason", "break_even_calls")}
         timing = paired(key, elementwise)
+        if "eliminated" in timing:
+            report["skipped"].append(dict(info, reason="timing screen", **timing, **evidence))
+            continue
         if "failure" in timing:
             report["skipped"].append(dict(info, reason="timed validation failed", **timing, **evidence))
             continue
         record.update(first_ms=first, verified=True, **evidence, **timing)
         record["break_even_calls"] = estimate(record).break_even_calls
         report["records"].append(record)
+        if max_search_calls is not None and record["break_even_calls"] and needs_confirmation(key):
+            # Include validation overhead. A confirmation may use more
+            # pairs than its first screen for a short calibration.
+            reserved_ms += 1000 * (perf_counter() - before) * confirmation_pairs(key) / repeats
 
     # Searching multiple graphs can select a lucky timing outlier. Recheck
     # promising graphs after the screen, reversing the initial timing order.
     for record in report["records"]:
         key = record["workload"]
-        if (not stress and key["rule"] not in ("recipe_contractions", "drude_mesh_field")) or record[
-            "break_even_calls"
-        ] is None:
+        if not needs_confirmation(key) or record["break_even_calls"] is None:
             continue
         _, values = trial_step(record)
         if values is None:
@@ -526,13 +601,9 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         record["confirmation_errors"] = confirmation["errors"]
         record["verified"] = verified
         if verified:
-            count = repeats
             if policy.algebra and key["rule"] == "recipe_contractions":
-                # A clean sweep must have enough pairs to pass the search-wide screen.
-                comparisons = len(report["search"]["candidates"])
-                record["comparisons"] = comparisons
-                count = max(count, math.ceil(math.log2(comparisons / MAX_ADJUSTED_TAIL)) - repeats)
-            timing = paired(key, True, reverse=True, count=count)
+                record["comparisons"] = len(report["search"]["candidates"])
+            timing = paired(key, True, reverse=True, count=confirmation_pairs(key))
             if "failure" in timing:
                 record.update(verified=False, break_even_calls=None, confirmation_failure=timing["failure"])
                 continue

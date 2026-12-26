@@ -253,14 +253,19 @@ def _paired_cost(row, first):
     return saving, startup, peak
 
 
+def _loss_tail(pairs, losses, comparisons):
+    """Bonferroni-adjusted probability of at most this many losses under a fair coin."""
+    tail = sum(math.comb(pairs, i) for i in range(losses + 1)) / (1 << pairs)
+    return min(1.0, variant_limit(comparisons) * tail)
+
+
 def _win_tail(first, second, comparisons):
     """One-sided sign-test screen. Count ties as losses and include every graph tried."""
     wins = pairs = 0
     for sample in (first, second):
         pairs += len(sample["plain_ms"])
         wins += sum(a > b for a, b in zip(sample["plain_ms"], sample["candidate_ms"]))
-    tail = sum(math.comb(pairs, i) for i in range(wins, pairs + 1)) / (1 << pairs)
-    return min(1.0, variant_limit(comparisons) * tail)
+    return _loss_tail(pairs, pairs - wins, comparisons)
 
 
 def estimate(row, *, comparisons=None):

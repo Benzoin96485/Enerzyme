@@ -603,6 +603,13 @@ def _channel_choice(reference, budget, schedule, *, cuda):
                 and ((cuda and schedule != "direct") or n.meta.get("analytic_uuu", False)))
 
     nodes = (n for block in reference.blocks for n in block.fn.graph.nodes)
+    if schedule == "joint" and torch.are_deterministic_algorithms_enabled():
+        # A single declined site invalidates the whole trial. Receiver
+        # reductions and CUDA float32 external weights require _accelerated.
+        # The shared-weight and CPU analytic paths still run in PyTorch.
+        if any(channel_node(n) and (n.target is product_sum or (cuda and len(n.args) == 4))
+               for n in nodes):
+            return
     if polynomial:
         # Include terminal scalar contractions once a single site needs
         # general terms. Preserve the shorter schedule for simple-only graphs.
@@ -687,10 +694,13 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         op.kind in ("irreps_tp", "irreps_channelwise", "channel_product", "sparse_cg")
         for program in programs.values() for op in program.ops
     )
-    angular = algebra and workspace_bytes is not None and (recorded is None or "angular_bmm" in recorded) and any(
+    # A backend with an unconditional veto must not consume a search
+    # slot. Keep the runtime checks in case the execution context changes.
+    matrix = algebra and workspace_bytes is not None and not torch.are_deterministic_algorithms_enabled()
+    angular = matrix and (recorded is None or "angular_bmm" in recorded) and any(
         op.kind == "angular_bilinear" for p in programs.values() for op in p.ops
     )
-    moments = algebra and workspace_bytes is not None and (recorded is None or "receiver_moments_bmm" in recorded)
+    moments = matrix and (recorded is None or "receiver_moments_bmm" in recorded)
     moments = moments and any(op.kind in ("weighted_channels", "degree_modulate")
                               for p in programs.values() for op in p.ops)
     if not candidates and not channels and not angular and not moments:
@@ -757,6 +767,8 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
             # A complete bank can also cover a simple scalar readout.
             # Try it before the trial that only accelerates the latter.
             layouts = ("packed_cg", "joint", "bmm", "grouped")
+        if torch.are_deterministic_algorithms_enabled():
+            layouts = tuple(k for k in layouts if k in ("joint", "polynomial"))
         if recorded is not None and "polynomial_channel_products" not in recorded:
             layouts = tuple(k for k in layouts if k != "polynomial")
         for layout in layouts:
