@@ -13,6 +13,7 @@ from torch.utils.checkpoint import checkpoint
 from torch import Tensor
 from torch.nn import AvgPool1d, Conv1d, GroupNorm, Linear, Module
 
+from ..mp.backend_precision import full_precision_matmul
 from ..mp.nn.activation import Swish, get_activation_fn
 from ..mp.nn.pair import PairDistanceScale as PairDistanceScale
 from ..mp.nn.pair import SpeciesMixture, expert_sum
@@ -164,7 +165,7 @@ def spin_fft(spin, messages, projection):
     if (type(spin) not in (ProjectedSpinConvolution, SpinConvolution) or not full_longitude_kernel(spin)
             or type(spin.act) is not Swish or not all(map(can_inline, (spin, spin.conv, spin.act)))
             or messages.dtype not in (torch.float32, torch.float64)
-            or (messages.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")):
+            or (messages.dtype == torch.float32 and not full_precision_matmul())):
         from ..mp.fusion_cost import declined
 
         declined("recipe_contractions")

@@ -102,7 +102,7 @@ def _harmonic(u):
 def projected_moments(graph, v, q, bn, b, u, torsion, shells, triple):
     """Keep only angular, shell and projected edge fields on a fixed graph."""
     if (
-        graph.use_triton(v, q, bn, b, u, atomic=True)
+        graph.use_triton(v, q, bn, b, u, atomic=True, tuples=True)
         and max(torsion, shells, b.size(-1), q.size(-1)) <= 1024
     ):
         from ._pair_moments_cuda import PairMoments
@@ -119,7 +119,7 @@ def projected_sum(graph, u, precision, v, q, qu, b, fv, fq):
     width = q.size(-1)
     if (
         graph.perm is None
-        and graph.use_triton(u, precision, v, q, qu, b, fv, fq, atomic=True)
+        and graph.use_triton(u, precision, v, q, qu, b, fv, fq, atomic=True, tuples=True)
         and max(fv.size(-1), fq.size(-1)) <= 1024
     ):
         from ._cartesian_sum_cuda import QuadrupoleSum, VectorSum
@@ -158,7 +158,7 @@ def projected_update(graph, b, gates, env, u, vi, vj, qi, qj, projection):
         and projection.bias is None
         and can_inline(projection)
         and b.size(-1) <= 32
-        and graph.use_triton(b, gates, env, u, vi, vj, qi, qj, projection.weight, atomic=True)
+        and graph.use_triton(b, gates, env, u, vi, vj, qi, qj, projection.weight, atomic=True, tuples=True)
     ):
         from ._vector_memory_cuda import VectorMemory
 

@@ -1,9 +1,17 @@
 """Use e3nn's scripted kernel eagerly and trace the same generated FX operations."""
+from copy import deepcopy
+from math import prod
+import operator
+
 import torch
 from e3nn import o3
 from e3nn.o3._spherical_harmonics import _spherical_harmonics
 from e3nn.util import jit
 from e3nn.util.codegen import CodeGenMixin
+
+from ...nn.guards import can_inline
+from ...nn.md_kernels import linear_trial
+from ._multioutput import multioutput_linear, multioutput_plan
 
 _SCRIPTED_SH = torch.jit.script(_spherical_harmonics)
 
@@ -37,9 +45,12 @@ class _GeneratedKernel(torch.nn.Module):
     """One registered set of constants for the two representations of an e3nn kernel."""
 
     trace_adapter = None
+    _multioutput = None
 
-    def __init__(self, graph):
+    def __init__(self, graph, *, multioutput=None):
         super().__init__()
+        if multioutput is not None:
+            self._multioutput = multioutput
         self._bind(graph)
 
     def _bind(self, graph):
@@ -51,11 +62,16 @@ class _GeneratedKernel(torch.nn.Module):
         native = jit.compile(graph, recurse=False)
         object.__setattr__(self, "_script", native)
         object.__setattr__(self, "_script_forward", native.forward)
+        if self._multioutput is not None:
+            self._multioutput_code = graph.code
         self._sync_script_buffers()
 
     def _sync_script_buffers(self):
         for name, value in self._buffers.items():
             setattr(self._script, name, value)
+        # An identity check on a small Python dict avoids reading every
+        # constant through the TorchScript C++ interface on every step.
+        self._script_buffers = self._buffers.copy()
 
     def _apply(self, fn, recurse=True):
         result = super()._apply(fn, recurse)
@@ -68,6 +84,7 @@ class _GeneratedKernel(torch.nn.Module):
         if native is not None and name in self._buffers:
             # Also covers load_state_dict(assign=True). Ordinary loads copy in place.
             setattr(native, name, value)
+            self._script_buffers[name] = value
 
     def train(self, mode=True):
         # These graphs have no children. Repeated model.train()/eval() calls
@@ -84,6 +101,13 @@ class _GeneratedKernel(torch.nn.Module):
         graph = state.pop("_fx")
         state.pop("_script")
         state.pop("_script_forward")
+        state.pop("_script_buffers")
+        if self._multioutput is not None:
+            # Retracing may rename nodes. Check for edits before rebuilding
+            # the script, then bind to the new generated source in _bind.
+            code = state.pop("_multioutput_code")
+            if code != graph.code or code != graph.graph.python_code("self").src:
+                state.pop("_multioutput")
         # FX's reducer stores generated code rather than the live graph. The
         # enclosing serializer shares its buffer storage and honors map_location.
         state["_generated_code"] = graph.__reduce__()
@@ -113,7 +137,84 @@ class _GeneratedKernel(torch.nn.Module):
         # lose mixed position/weight derivatives despite matching forces.
         if torch._C._are_functorch_transforms_active():
             return self._fx(*args)
+        # functional_call temporarily swaps _buffers entries without
+        # __setattr__. Only FX sees them. Never bind temporary parameters
+        # or an FP64 view to the shared script.
+        for name, value in self._script_buffers.items():
+            if self._buffers.get(name) is not value:
+                return self._fx(*args)
+        if self._multioutput is not None and len(args) == 3:
+            trial = linear_trial()
+            if trial is not None and self._fx.code == self._multioutput_code:
+                trial["attempts"] += 1
+                out = multioutput_linear(self, self._multioutput, *args)
+                if out is not None:
+                    trial["executed"] += 1
+                    return out
         return self._script_forward(*args)
+
+
+def _split_linear_partitions(owner, name, graph):
+    """Give a complete group of disjoint linear slices a single concatenating VJP."""
+    if (type(owner) is not o3.Linear or name != "_compiled_main" or owner._compiled_main is not graph
+            or not owner.internal_weights or not owner.shared_weights or owner.bias_numel or owner.weight.ndim != 1
+            or len(owner.irreps_in) < 2 or len(owner.instructions) < 2 or len(owner.irreps_out) < 2
+            or {path.i_in for path in owner.instructions} != set(range(len(owner.irreps_in)))
+            or not isinstance(graph, torch.fx.GraphModule) or graph._buffers or graph._tracer_cls is not None
+            or not can_inline(owner) or not can_inline(graph)):
+        return graph
+    # A split returns sibling views with stricter mutation rules than narrow.
+    # Accept only the generated, read-only contractions ending in a fresh cat.
+    # Avoid recompiling pending graph edits or modifying a shared FX module.
+    if ([n.target for n in graph.graph.nodes if n.op == "placeholder"] != ["x", "w", "b"]
+            or graph.code != graph.graph.python_code("self").src):
+        return graph
+    fx = deepcopy(graph.graph)
+    slices = {}
+    functions = (getattr, operator.getitem, operator.add, operator.mul, torch.einsum, torch.tensordot, torch.cat)
+    for node in fx.nodes:
+        if node.op == "call_method" and node.target == "narrow":
+            if len(node.args) != 4 or node.kwargs:
+                return graph
+            base, dim, start, width = node.args
+            if (dim != -1 or type(start) is not int or type(width) is not int or width <= 0
+                    or not isinstance(base, torch.fx.Node) or base.kwargs
+                    or base.op != "call_method" or base.target != "reshape" or base.args[1:-1] != (-1,)
+                    or not isinstance(base.args[0], torch.fx.Node) or base.args[0].op != "placeholder"):
+                return graph
+            slices.setdefault(base, []).append(node)
+        elif node.op == "call_function":
+            if node.target not in functions or node.kwargs.get("out") is not None:
+                return graph
+        elif node.op == "output":
+            out = node.args[0]
+            if (not isinstance(out, torch.fx.Node) or out.target != "reshape" or not out.args
+                    or not isinstance(out.args[0], torch.fx.Node) or out.args[0].target is not torch.cat):
+                return graph
+        elif node.op == "call_method" and node.target in ("reshape", "permute", "new_zeros"):
+            continue
+        elif node.op != "placeholder":
+            return graph
+    expected = {"x": [t.dim for t in owner.irreps_in], "w": [prod(t.path_shape) for t in owner.instructions]}
+    if len(slices) != 2 or {base.args[0].target for base in slices} != expected.keys():
+        return graph
+    for base, group in slices.items():
+        widths = expected[base.args[0].target]
+        if len(group) != len(widths) or base.args[-1] != sum(widths):
+            return graph
+        offset = 0
+        for node, width in zip(group, widths, strict=True):
+            if node.args[2:] != (offset, width):
+                return graph
+            offset += width
+        with fx.inserting_before(group[0]):
+            parts = fx.call_method("split", (base, widths, -1))
+            items = [fx.call_function(operator.getitem, (parts, i)) for i in range(len(group))]
+        for node, item in zip(group, items, strict=True):
+            node.replace_all_uses_with(item)
+            fx.erase_node(node)
+    fx.lint()
+    return torch.fx.GraphModule(graph, fx)
 
 
 def install_generated_kernels(model):
@@ -132,7 +233,12 @@ def install_generated_kernels(model):
                 if (isinstance(graph, torch.fx.GraphModule) and not graph._parameters
                         and not graph._modules
                         and all(n.target in graph._buffers for n in graph.graph.nodes if n.op == "get_attr")):
-                    setattr(owner, name, _GeneratedKernel(graph))
+                    lowered = _split_linear_partitions(owner, name, graph)
+                    plan = multioutput_plan(owner, lowered) if lowered is not graph else None
+                    kernel = _GeneratedKernel(lowered, multioutput=plan)
+                    if lowered is not graph:
+                        kernel._partitioned_linear = True
+                    setattr(owner, name, kernel)
                 else:
                     if isinstance(graph, torch.fx.GraphModule):
                         setattr(owner, name, jit.compile(graph, recurse=False))

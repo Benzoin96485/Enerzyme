@@ -161,7 +161,7 @@ class InteractionBlock(NeuronLayer):
             x = self.interaction(state.scalar, ctx.rbf, ctx.receiver, ctx.sender)
         else:
             x = self.interaction._interact(state.scalar, ctx.rbf, ctx.receiver, ctx.sender, projected)
-        return state._replace(scalar=self.residual_stack(x))
+        return state.with_scalar(self.residual_stack(x))
     
 
 def OutputBlock(

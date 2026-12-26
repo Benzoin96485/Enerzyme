@@ -91,7 +91,7 @@ class FrameEmbed(Embed):
                 if ctx.num_edges:
                     frame, direction = leftnet_edge_frame(centered, ctx.vec, i, j, self.eps)
                 if self.scalarization == "frame":
-                    node_frame = leftnet_node_frame(centered, i, j, self.eps)
+                    node_frame = leftnet_node_frame(centered, i, j, self.eps, ctx.batch, inputs.get("N"))
         if ctx.num_edges:
             weight = self.lse(scalar, direction, frame, radial, ctx.rbf, window, i, j)
         ctx.cache["local_frames"] = weight, direction, node_frame

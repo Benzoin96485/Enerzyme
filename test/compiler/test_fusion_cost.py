@@ -55,6 +55,90 @@ def test_amortization_memory_and_noise():
     assert FusionPolicy(profile(row, row)).decide(row["target"], row["workload"], 0)[1] == "ambiguous measurements"
 
 
+def test_scratch_can_exceed_the_extra_peak_when_the_old_path_is_larger():
+    row = record(peak_extra_bytes=0, backend_workspace_bytes=80)
+    assert decision(row, budget=79) == (False, "measured memory budget")
+    assert decision(row, budget=81) == (True, "measured saving")
+    with pytest.raises(ValueError, match="backend workspace"):
+        FusionPolicy(profile(record(backend_workspace_bytes=-1)))
+
+
+def test_cpu_profiles_require_matching_dispatch_and_libraries(monkeypatch):
+    from enerzyme.models.mp import precision_identity
+    from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
+
+    row = record()
+    policy = FusionPolicy(profile(row), expected_calls=100)
+
+    def here():
+        return policy.decide(target("cpu"), row["workload"], 0)[1]
+
+    assert here() == "measured saving"
+    with channel_product_kernels("grouped"):
+        assert here() == "target mismatch"
+    with monkeypatch.context() as context:
+        context.setattr(torch.backends.cpu, "get_cpu_capability", lambda: "other")
+        assert here() == "target mismatch"
+    for name in ("MKL_CBWR", "OPENBLAS_CORETYPE", "ONEDNN_MAX_CPU_ISA"):
+        with monkeypatch.context() as context:
+            context.setenv(name, "different")
+            assert target("cpu")["cpu_environment"][name] == "different"
+            assert here() == "target mismatch"
+        assert here() == "measured saving"
+    with torch.backends.mkldnn.flags(enabled=not torch.backends.mkldnn.enabled):
+        assert here() == "target mismatch"
+    original = precision_identity._version
+    for library in ("torch-scatter", "e3nn"):
+        monkeypatch.setattr(precision_identity, "_version", lambda key: "different" if key == library else original(key))
+        assert here() == "target mismatch"
+
+
+def test_cuda_cost_needs_matching_library_and_execution_settings(monkeypatch):
+    from enerzyme.models.mp import fusion_cost, precision_identity
+    from enerzyme.models.mp.nn.md_kernels import channel_product_kernels, md_inference_kernels
+
+    # No accelerator required to test the identity used by the lookup.
+    monkeypatch.setattr(fusion_cost, "_hardware", lambda device: dict(device="cuda", capability=[8, 0]))
+    row = record(target=target("cuda"))
+    policy = FusionPolicy(profile(row), expected_calls=100)
+
+    def here():
+        return policy.decide(target("cuda"), row["workload"], 0)[1]
+
+    assert here() == "measured saving"
+    with md_inference_kernels():
+        assert here() == "target mismatch"
+    with channel_product_kernels("grouped"):
+        assert here() == "target mismatch"
+    with monkeypatch.context() as context:
+        context.setenv("NVIDIA_TF32_OVERRIDE", "changed")
+        assert here() == "target mismatch"
+    original = precision_identity._version
+    for library in ("triton", "e3nn"):
+        monkeypatch.setattr(precision_identity, "_version", lambda key: "different" if key == library else original(key))
+        assert here() == "target mismatch"
+
+
+def test_changed_replay_settings_warn_at_load_without_blocking_reuse(recwarn):
+    row = record()
+    saved = dict(profile(row), expected_calls=10)
+    settings = FusionPolicy(saved, expected_calls=10).replay_settings()
+    saved["independent_test"] = dict(status="pass", active=0, batches=2, settings=settings)
+    args = row["target"], row["workload"], 0
+    assert not FusionPolicy(saved, expected_calls=10).decide(*args)[0]
+    assert not recwarn
+    with pytest.warns(UserWarning, match="independent test .*expected_calls, workspace_bytes"):
+        policy = FusionPolicy(saved, expected_calls=11, workspace_bytes=100)
+    for _ in range(2):
+        assert policy.decide(*args)[0]
+    # Older profiles did not record workspace. Only check known settings.
+    del saved["independent_test"]["settings"]
+    FusionPolicy(saved, expected_calls=10, workspace_bytes=100)
+    assert not recwarn
+    with pytest.warns(UserWarning, match="independent test .*expected_calls"):
+        FusionPolicy(saved, expected_calls=11)
+
+
 def test_recipe_shortlist_tracks_program_horizon_and_budget():
     key = dict(rule="recipe_contractions", program="encoder", graph_id="candidate")
     row = record(workload=key)
@@ -75,27 +159,71 @@ def test_recipe_shortlist_tracks_program_horizon_and_budget():
     assert policy.decide(row["target"], key, 0)[1] == "ambiguous measurements"
 
 
-def test_holdout_rejects_gradient_drift_with_identical_predictions(monkeypatch):
+@pytest.mark.parametrize("route", ["candidate", "reference"])
+def test_holdout_rejects_gradient_drift_with_identical_predictions(monkeypatch, route):
     from enerzyme.diagnostics import calibration as cli
 
     model = build("schnet").double().train()
     data = make_batch(random_molecules(3, [5]), torch.double)
-    parameter = next(model.parameters())
-    values = iter((0.0, 0.01))
+    reference = [0., .01 if route == "reference" else 0., 0.]
+    candidate = [0., .01 if route == "candidate" else 0., 0.]
+    values = iter([*reference, *candidate])
 
-    def measure(net, fields, training, repeats):
-        parameter.grad = torch.full_like(parameter, next(values))
-        return 1.0, None, (fields["Ra"].sum(), fields["Ra"])
+    def step(net, *, check=True):
+        if check:
+            grad = torch.tensor([next(values)], dtype=torch.double)
+            return 1., 0, ({"E": data["Ra"].sum(), "Fa": data["Ra"]}, {"w": grad})
 
-    monkeypatch.setattr(cli, "measure_energy_forces", measure)
+    monkeypatch.setattr(cli, "_step_timer", lambda *a, **kw: step)
     replay = cli._replay(model, data, FusionPolicy(), repeats=3, tolerance=1e-4)
     assert replay["abs_error_vs_plain"] == {"E": 0.0, "Fa": 0.0}
     assert not replay["verified"]
-    assert replay["errors"]["gradients_elementwise"] == pytest.approx(0.01)
+    assert replay["failures"][route]["step"] == 1
+    assert replay["failures"][route]["errors"]["gradients_elementwise"] == pytest.approx(0.01)
+
+
+@pytest.mark.parametrize("unstable", [False, True])
+def test_replay_checks_fp64_independently_of_plain_agreement(monkeypatch, unstable):
+    from enerzyme.diagnostics import calibration as cli
+
+    model = build("schnet").float().train()
+    data = make_batch(random_molecules(3, [5]), torch.float)
+    gold = iter([0., 0., 5e-7 if unstable else 0.])
+
+    def step(net, *, check=True, promote=False):
+        if check:
+            expected = torch.double if promote else torch.float
+            assert next(net.parameters()).dtype == expected
+            grad = next(gold) if promote else (0. if unstable else 2e-4)
+            return 1., 0, ({"E": data["Ra"].sum().to(expected)}, {"w": torch.tensor([grad], dtype=expected)})
+
+    monkeypatch.setattr(cli, "_step_timer", lambda *a, **kw: step)
+    result = cli._replay(model, data, FusionPolicy(), repeats=3, reference="float64", tolerance=1e-4)
+    assert not result["verified"] and result["errors"]["gradients_elementwise"] == 0.
+    assert result["float64_controls"]["float64_repeat"]["tolerance"] == 1e-8
+    if unstable:
+        assert list(result["failures"]) == ["float64_repeat"]
+        assert result["failures"]["float64_repeat"]["step"] == 2
+    else:
+        assert set(result["failures"]) == {"plain_vs_float64", "candidate_vs_float64"}
+        for item in result["failures"].values():
+            assert item["errors"]["gradients_details"]["worst"]["name"] == "w"
+
+
+def test_joint_replay_vetoes_only_participating_rules():
+    from enerzyme.diagnostics.calibration import _guard_replay
+
+    records = [record(workload=dict(rule=name)) for name in ("radial_projection", "recipe_contractions", "other")]
+    choices = [dict(item["workload"], selected=i < 2) for i, item in enumerate(records)]
+    checks = dict(first=dict(verified=False, choices=choices), second=dict(verified=False, choices=choices[:1]))
+    assert _guard_replay(records, checks) == ["first", "second"]
+    assert records[0]["failed_replays"] == ["first", "second"]
+    assert records[1]["failed_replays"] == ["first"]
+    assert [r["verified"] for r in records] == [False, False, True]
 
 
 def test_failed_recipe_replay_disables_the_runner_up_too():
-    from enerzyme.diagnostics.calibration import _guard_recipe_replay
+    from enerzyme.diagnostics.calibration import _guard_replay
 
     key = dict(rule="recipe_contractions", program="encoder")
     graphs = [record(workload=dict(key, graph_id=name)) for name in ("winner", "runner_up")]
@@ -105,10 +233,10 @@ def test_failed_recipe_replay_disables_the_runner_up_too():
         "replay": dict(verified=True, choices=[choice]),
         "holdout_seeds.81": dict(verified=False, choices=[dict(choice, selected=False)]),
     }
-    assert not _guard_recipe_replay(data["records"], checks)
+    assert not _guard_replay(data["records"], checks)
     assert FusionPolicy(data, expected_calls=11).recipe_graph_ids("encoder") == {"winner", "runner_up"}
     checks["holdout_seeds.207"] = dict(verified=False, choices=[choice])
-    assert _guard_recipe_replay(data["records"], checks) == ["holdout_seeds.207"]
+    assert _guard_replay(data["records"], checks) == ["holdout_seeds.207"]
     policy = FusionPolicy(json.loads(json.dumps(data)), expected_calls=11)
     assert not policy.recipe_graph_ids("encoder")
     for row in graphs:
@@ -187,6 +315,24 @@ def step(model, data):
     return (result["E"], result["Fa"]), events
 
 
+def test_configured_plan_uses_final_generated_kernel_owners():
+    from enerzyme.models.mp.fusion_cost import program_signature
+    from enerzyme.models.presets import default_params
+
+    params, layers = default_params("allegro")
+    opts = dict(params, block_backend="recipe", e3nn_codegen="dual")
+    data = make_batch(random_molecules(183, [6]), torch.float32)
+    net = build("allegro", layers, opts).eval().requires_grad_(False)
+    compile_layers(net, policy=FusionPolicy(algebra=True))
+    _, events = step(net, data)
+    event = next(e for e in events if e["workload"].get("operations") == ["channel_products"])
+    settings = dict(profile=profile(record(event)), algebra=True, expected_calls=300)
+    configured = build("allegro", layers, dict(opts, fuse_layers=settings)).eval().requires_grad_(False)
+    assert configured.layer_plan.signature == program_signature(configured) == net.layer_plan.signature
+    _, calls = step(configured, data)
+    assert [e["workload"] for e in calls if e["selected"]] == [event["workload"]]
+
+
 def test_projection_profile_roundtrip_and_runtime_rejections(tmp_path, monkeypatch):
     model = build("schnet").eval()
     compile_layers(model, policy=FusionPolicy())
@@ -225,6 +371,32 @@ def test_projection_profile_roundtrip_and_runtime_rejections(tmp_path, monkeypat
     assert step(model, data)[1] == []
 
 
+@pytest.mark.parametrize("route", ["candidate", "reference"])
+def test_late_training_gradient_drift_cannot_win_a_timing_trial(monkeypatch, route):
+    from enerzyme.models.mp import calibration
+
+    call = calibration._force_step
+    counts = dict(candidate=0, reference=0)
+
+    def corrupt(net, fields, stress, **kwargs):
+        out = call(net, fields, stress, **kwargs)
+        name = "candidate" if net.layer_plan.policy._trial is not None else "reference"
+        counts[name] += 1
+        # Cold, warm, repeat and untimed setup all agree. Only one of
+        # the timed loss backwards has a discrepant gradient.
+        if name == route and counts[name] == 6:
+            next(p.grad for p in net.parameters() if p.grad is not None).flatten()[0] += 100
+        return out
+
+    monkeypatch.setattr(calibration, "_force_step", corrupt)
+    report = calibrate_layers(build("schnet").train(), batch(8), repeats=3)
+    assert not report["records"]
+    row, = report["skipped"]
+    assert row["reason"] == "timed validation failed"
+    assert row["failure"]["route"] == route and row["failure"]["pair"] == 1
+    assert row["failure"]["errors"]["gradients_details"]["worst"]["error"] > report["tolerance"]
+
+
 def test_calibration_preserves_caller_rng_mode_weights_and_gradients():
     model = build("schnet").train()
     data = batch(8)
@@ -244,7 +416,8 @@ def test_calibration_preserves_caller_rng_mode_weights_and_gradients():
     torch.testing.assert_close(p.grad, before)
     assert model.training and getattr(model, "layer_plan", None) is None
     assert not data["Ra"].requires_grad
-    assert not calibrate_layers(model, data, workspace_bytes=1, repeats=3)["records"]
+    constrained = calibrate_layers(model, data, workspace_bytes=1, repeats=3)
+    assert constrained["workspace_bytes"] == 1 and not constrained["records"]
 
 
 def test_recheck_against_promoted_weights_and_inputs():
@@ -281,3 +454,24 @@ def test_local_kernels_follow_policy_without_mutating_layers(arch, rule):
     assert not events
     torch.testing.assert_close(plain, ref, rtol=2e-4, atol=2e-3)
     assert not any(getattr(m, "fused_pairs", False) or getattr(m, "use_fused_rbf", False) for m in model.modules())
+
+
+def test_calibration_validates_loss_on_each_graph_and_at_execution_precision():
+    from enerzyme.models.mp.precision import compile_precision
+
+    net = build("schnet").float().train()
+    data = batch(6)
+    one = dict(data, E=torch.tensor(2.))
+    opts = dict(loss_weights={"E": 1.})
+    with pytest.raises(ValueError, match="enabled stress"):
+        calibrate_layers(net, one, loss_weights={"stress": 1.})
+    with pytest.raises(ValueError, match="label tensors"):
+        calibrate_layers(net, data, **opts)
+    with pytest.raises(ValueError, match="finite"):
+        calibrate_layers(net, dict(data, E=torch.tensor(1e50, dtype=torch.double)), **opts)
+    with pytest.raises(ValueError, match="matching the Fa"):
+        calibrate_layers(net, dict(data, Fa=torch.zeros(3)), loss_weights={"Fa": 1.})
+    with pytest.raises(ValueError, match="mean reduction"):
+        compile_precision(net, one, loss_reduction="sum", **opts)
+    with pytest.raises(ValueError, match="train mode"):
+        calibrate_layers(net.eval(), one, **opts)

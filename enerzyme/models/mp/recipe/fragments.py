@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from torch.fx.experimental.symbolic_shapes import statically_known_true
+from ..nn.guards import statically_known_true
 
 from ..basis.radial import ExpNormalBasis
 from ..ops import scatter_mean, scatter_sum

@@ -65,6 +65,23 @@ def make_batch(mols, dtype=torch.float64) -> Dict:
     return features
 
 
+def pack_graphs(graphs):
+    """Collate normalized single-molecule CPU graphs with local indices."""
+    if any(graph.keys() != graphs[0].keys() for graph in graphs):
+        raise ValueError("Provide the same optional inputs for each molecule in a batch.")
+
+    def sample(graph):
+        # The collator expects scalar molecule metadata and local edge
+        # indices. It owns the atom offsets and batch_seg construction.
+        data = {k: v.numpy() for k, v in graph.items() if k not in ("N", "batch_seg")}
+        for key in ("Q", "S"):
+            if key in data:
+                data[key] = data[key].item()
+        return dict(data, N=len(graph["Za"]))
+
+    return make_batch([sample(g) for g in graphs])
+
+
 def role_probe_inputs(model, batch):
     """Give each preset a private mapping for its optional probe fields."""
     if "hoh_o_mask" not in model._input_fields or "hoh_o_mask" in batch:
@@ -164,27 +181,38 @@ def force_step(model, batch):
     return out["E"].detach(), out["Fa"].detach()
 
 
-def measure_steps(run, device, repeats, *, warmup=3, samples=None):
-    """Time identical warmed-up steps, synchronizing every GPU sample."""
+def measure_steps(run, device, repeats, *, warmup=3, samples=None, memory_stats=None, after_step=None,
+                  last_warmup=None):
+    """Check warmup and timed outputs outside the timer, synchronizing every GPU sample."""
     import statistics
     import time
 
     if type(repeats) is not int or repeats < 1 or type(warmup) is not int or warmup < 1:
         raise ValueError("Use at least one warmup and one timed repetition.")
     cuda = device.type == "cuda"
-    for _ in range(warmup):
-        run()
+    for index in range(warmup):
+        outputs = last_warmup() if last_warmup is not None and index == warmup - 1 else run()
+        if after_step is not None:
+            after_step(outputs, index)
+        del outputs
     if cuda:
         torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
+        baseline = torch.cuda.memory_allocated(device) / 2**20
     times = []
-    for _ in range(repeats):
+    for index in range(repeats):
+        # A retained output can otherwise dominate the next step's measured peak.
+        outputs = None
         start = time.perf_counter()
         outputs = run()
         if cuda:
             torch.cuda.synchronize(device)
         times.append((time.perf_counter() - start) * 1000)
+        if after_step is not None:
+            after_step(outputs, warmup + index)
     memory = torch.cuda.max_memory_allocated(device) / 2**20 if cuda else None
+    if memory_stats is not None:
+        memory_stats["incremental_peak_mib"] = memory - baseline if cuda else None
     if samples is not None:
         samples.extend(times)
     return statistics.median(times), memory, outputs

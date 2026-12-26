@@ -9,6 +9,10 @@ from torch.autograd.function import once_differentiable
 import triton
 import triton.language as tl
 
+# A tuple of live tensors in a JIT helper needs tuple support in the
+# device language. Older frontends can silently take only its first item.
+DEVICE_TUPLES = hasattr(tl, "tuple")
+
 
 @triton.jit
 def _segment_sum(

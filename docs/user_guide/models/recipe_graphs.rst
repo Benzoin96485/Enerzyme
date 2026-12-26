@@ -106,6 +106,11 @@ from different images of the same atom are allowed. The zonal basis
 multiplies the supplying bond's radial channels by the corresponding
 spherical harmonics of the angle at i. Use a primary ``SphericalBesselRBF``
 with ``max_l`` equal to ``degrees``. Its width is ``degrees * num_rbf``.
+To give pairs a different basis, use ``basis: {kind: zonal, degrees: 3, radial: zonal_rbf}``
+and declare ``zonal_rbf`` under ``radial_inputs`` with that same width.
+The corresponding secondary layer supplies the angular channels while
+the primary layer supplies ``num_rbf`` pair channels. See
+:doc:`recipe_public_variants` for an example with two different cutoffs.
 The optional triplet ``window_exponent`` exposes ``triplet_window``, the
 product of the two polynomial windows, with shape ``[triplets, 1]``.
 Multiply by it explicitly where needed.
@@ -258,6 +263,101 @@ to one R-channel basis. ``order_contract`` contracts each row with its L
 angular values. ``angular_bilinear`` aggregates source messages using
 the angular rows, destination filters and destination indices.
 
+.. _recipe-angle-example:
+
+Build an angular update from two directed edges
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+This complete network uses the ordinary embedding and readout. Run
+``enerzyme assess example/compiler/angle_sum.yaml`` to check the graph
+before training. The single block has no dependency on a named core.
+
+.. literalinclude:: ../../../example/compiler/angle_sum.yaml
+   :language: yaml
+
+Write :math:`e=(j\to i)` for the target edge. The ordered sources
+:math:`f=(k\to i)` have :math:`k\ne j` because ``images: false``
+compares atom identities. The same two edges appear again with opposite
+roles. Write :math:`u_e` for the cutoff window and :math:`b_{er}` for
+the radial basis. For :math:`\ell=0,\ldots,3` the filter and the zonal
+harmonic at the angle between the two bonds are
+
+.. math::
+
+   R_{ea\ell} = \sum_r B_{a\ell r} b_{er}, \qquad
+   A_{ef\ell} = \sqrt{\frac{2\ell+1}{4\pi}}\,
+                 P_\ell(\cos\theta_{ef}).
+
+Here :math:`P_\ell` is a Legendre polynomial. ``shared: true`` reuses the
+same input basis at every degree. Each of the eight output channels
+:math:`a` has a learned map for each degree. The remaining steps are
+
+.. math::
+
+   m_{fc} &= u_f x_{kc}, &
+   S_{e\ell c} &= \sum_{f} A_{ef\ell}\,m_{fc}, \\
+   y_{eo} &= \sum_{\ell,a,c} W_{cao}\, R_{ea\ell}\,S_{e\ell c}, &
+   x'_{io} &= x_{io} + \sum_{e\to i} u_e\,y_{eo}.
+
+Both arms carry a window. Removing a source suppresses its contribution
+to the first sum. Removing a target suppresses its entire contribution to
+the update. The compiled ``angular_bmm`` variant can arrange the same
+sum as :math:`S_i=A_i M_i` with the rows of :math:`A_i` indexed by
+:math:`(e,\ell)` and its columns by :math:`f`. Padding and excluded
+pairs have zero coefficients. This avoids a message table of shape
+:math:`T\times L\times C` for :math:`T` angles, :math:`L` degrees
+and :math:`C` channels. A single crowded atom can make padding expensive.
+Inserting a gate that depends on both edges after ``per_angle`` also
+changes the algebra. See :ref:`angle-calibration` for the dispatch checks.
+
+Test both cutoff windows
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Removing either window above preserves rotation invariance. Does the
+energy still follow the work done by the forces? Move one atom through
+the cutoff at 5 Å. Keep the parameters fixed by constructing each
+variant with the same seed and checking the resulting tensors.
+
+.. code-block:: python
+
+   from pathlib import Path
+   from tempfile import TemporaryDirectory
+   import numpy as np
+   import torch
+   import yaml
+   from enerzyme import assess
+
+   source = Path("example/compiler/angle_sum.yaml")
+   positions = [[[0., 0., 0.], [d, 0., 0.], [.8, 1.1, 0.]]
+                for d in (4.99, 5.01)]
+   digests = set()
+   with TemporaryDirectory() as folder:
+       path = Path(folder) / "crossing.npz"
+       np.savez(path, z=[6, 1, 8], R=positions)
+       for drop in (None, "message", "bond"):
+           spec = yaml.safe_load(source.read_text())
+           ops = spec["blocks"]["angular_update"]["ops"]
+           if drop:
+               window = next(op for op in ops if op[0] == drop)
+               ops.remove(window)
+               reader = next(op for op in ops if op[2] == drop)
+               reader[2] = window[2]
+           report = assess(spec, init_seed=31, dtype=torch.float64,
+                           dataset=path, all_frames=True, trajectory=path,
+                           limits={"contact_work": 1.e-7, "symmetry_Fa": 1.e-10})
+           digests.add(report["model"]["tensors_sha256"])
+           print(drop, report["metrics"]["contact_work"], report["exceeded"])
+   assert len(digests) == 1
+
+With these FP64 CPU weights, force symmetry errors were below
+:math:`10^{-14}` in all three runs. The
+:doc:`work residual <recipe_measurements>` was below
+:math:`10^{-14}` with both windows, 0.0313 with the source window
+removed and 0.0172 with the target window removed. The first failure
+traces to ``angles:wedge leg=source`` and the second to
+``edges:local leg=row``. That distinction tells you where to restore
+the window. These values use the untrained model's units.
+
 Preserving symmetry under neighbor limits
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -325,6 +425,11 @@ Use both edge fields on the full short-range graph.
   take the absolute value on the pseudovector axis. A collinear node
   position and neighbor centroid have no transverse axes. Isolated atoms
   and centroids coincident with the atom use an identity frame.
+  In particular, if atom :math:`i` sees every other atom in a centered
+  molecule exactly once, :math:`\bar r_{\mathcal N_i}=-r_i/(N-1)`.
+  Hence :math:`r_i\times\bar r_{\mathcal N_i}=0` exactly. Both execution
+  paths check the sender set before normalizing. A self edge or a repeated
+  periodic image invalidates that argument even at degree :math:`N-1`.
   Both ``frame_pair`` and ``frame_reduce`` accept an optional
   ``projection_smoothing`` in their final mapping. See
   :ref:`recipe-planar-projections` for the formula and the effect on forces.

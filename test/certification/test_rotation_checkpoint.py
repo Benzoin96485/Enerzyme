@@ -55,6 +55,13 @@ def test_grid_replay_keeps_the_bound_eval_program(example):
     tables(model, False)
     assert torch.equal(grid.to_grid_mat, default)
 
+    # An edited table may encode a different transform. Refuse to overwrite
+    # it and leave the other grids alone too.
+    grid.from_grid_mat[0, 0] += .1
+    with pytest.raises(ValueError, match="Unrecognized coefficients"):
+        tables(model, True)
+    assert torch.equal(grid.to_grid_mat, default)
+
 
 @pytest.mark.parametrize("family", ["v2", "v3"])
 def test_development_checkpoint_identifies_recipe_and_preserves_original_grid(example, tmp_path, family):
@@ -103,9 +110,16 @@ def test_export_for_ordinary_checkpoint_commands_preserves_inputs_and_weights(ex
     model = load_model(folder / "model.yaml", checkpoint=checkpoint)
     items = list(frames(folder / "validation.jsonl", None, True))
     assert len(items) == ethanol.VALIDATION
+    labeled = folder / "validation.npz"
+    assert info["labels"] == ethanol.digest(labeled)
+    targets = list(frames(labeled, None, True, with_labels=True))
+    assert len(targets) == len(items)
     for offset, frame in (items[0], items[-1]):
         graph = molecular_graph(frame)
         expected = dict(x, Ra=coords[ethanol.TRAIN+offset])
+        label = targets[offset][1]
+        assert label["E"] == 0. and np.all(label["Fa"] == 0.)
+        assert np.array_equal(label["Ra"], expected["Ra"].numpy())
         for k in ("Ra", "Za", "idx_i", "idx_j", "offsets"):
             assert torch.equal(graph[k], expected[k])
         assert torch.equal(ethanol.forward(source, expected)["Fa"], ethanol.forward(model, graph)["Fa"])
@@ -181,7 +195,45 @@ def test_screen_includes_units_and_unused_parameter_checks():
 
 @pytest.mark.parametrize("optimized", [False, True])
 def test_exact_polynomial_and_second_derivative(optimized):
-    result = backend.analytic(torch.device("cpu"), torch.double, optimized, edges=32, repeats=2)
+    """Use dyadic coefficients so the mixed derivative has an exact FP64 control."""
+    from fractions import Fraction
+
+    from enerzyme.models.mp.ops.rotated_sum import rotated_sum
+
+    edges = 32
+    # A signed dyadic coordinate per edge, all 3 inputs depend on it.
+    x = [Fraction((73*i) % 257 - 128, 256) for i in range(edges)]
+    theta = [Fraction(k, 8) for k in (2, -3, 4, 1)]
+    v = [Fraction(9*k, 16) for k in (1, -2, 3, -4)]
+    phi = sum(a*b for a, b in zip(theta, v, strict=True))
+    cubic = sum(t*t*(1+t/2) for t in x)
+    slope = [2*t + 3*t*t/2 for t in x]
+    square = sum(t*t for t in slope)
+
+    def tensor(values):
+        return torch.tensor([float(t) for t in values], dtype=torch.double)
+
+    expected = dict(E=tensor([phi*cubic]), F=tensor([-phi*s for s in slope]),
+                    grad_E=tensor([a*cubic for a in v]), grad_force_loss=tensor([a*phi*square for a in v]))
+    x = tensor(x).requires_grad_()
+    theta = tensor(theta).requires_grad_()
+    receiver = torch.arange(edges) // 8
+    coefficients = torch.tensor([1, -2, 3, -4], dtype=torch.double).repeat_interleave(16)
+    local = (torch.arange(9, dtype=torch.double)[:, None] - 3) * coefficients / 16
+    perm = torch.eye(9, dtype=torch.double)[[0, 2, 6, 3, 7, 1, 5, 8, 4]]
+
+    def run():
+        weights = x[:, None]*theta
+        values = x[:, None, None]*local
+        matrices = (1 + .5*x[:, None, None])*perm
+        y = rotated_sum(weights, values, matrices, receiver, edges // 8, optimize=optimized)
+        e = y.sum().reshape(1)/16
+        dx, grad_e = torch.autograd.grad(e, (x, theta), create_graph=True)
+        mixed, = torch.autograd.grad(dx.square().sum()/2, theta)
+        return dict(E=e.detach(), F=-dx.detach(), grad_E=grad_e.detach(), grad_force_loss=mixed.detach())
+
+    values, result = backend.measure(run, torch.device("cpu"), 2)
+    result["errors"] = backend.compare(expected, values)
     assert set(result["errors"]) == {"E", "F", "grad_E", "grad_force_loss"}
     assert all(r["max_abs"] == 0 for r in result["errors"].values())
     assert not any(result["repeat_delta"].values())

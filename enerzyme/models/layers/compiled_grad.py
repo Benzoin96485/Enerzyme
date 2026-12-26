@@ -10,11 +10,11 @@ from torch_geometric.data import Data
 
 from .geometry import DistanceLayer, RangeSeparationLayer
 from .gradient import ForceLayer
-from ..mp.nn.guards import can_inline
+from ..mp.nn.guards import can_inline, has_hooks
 
 
 @torch.compiler.assume_constant_result
-def compiling_fullgraph() -> bool:
+def _trace_fullgraph() -> bool:
     """Keep strict traces in the joint energy/force transform.
 
     Dynamo supplies fullgraph mode on its translator, with no public
@@ -29,6 +29,11 @@ def compiling_fullgraph() -> bool:
         return True
 
 
+# Dynamo 2.5 stores constant results under the function's __name__ in
+# the traced module globals. Keep the callable used on later traces distinct.
+compiling_fullgraph = _trace_fullgraph
+
+
 def _compiler_backend():
     from torch._dynamo.symbolic_convert import InstructionTranslator
 
@@ -36,7 +41,16 @@ def _compiler_backend():
         wrapper = InstructionTranslator.current_tx().output.compiler_fn
     except AttributeError:
         return None
-    return getattr(wrapper, "_torchdynamo_orig_backend", wrapper)
+    # Debug wrappers can be nested. In 2.5 they copy instance
+    # options but lose class attributes such as compiler_name.
+    from torch._dynamo.repro.after_dynamo import WrapBackendDebug
+
+    while isinstance(wrapper, WrapBackendDebug):
+        if hasattr(wrapper, "_torchdynamo_orig_backend"):
+            wrapper = wrapper._torchdynamo_orig_backend
+        else:
+            wrapper = wrapper._torchdynamo_orig_callable
+    return wrapper
 
 
 @torch.compiler.assume_constant_result
@@ -276,36 +290,69 @@ def compiled_forces_with_options(core, inputs, device, options):
         return retained_inference(core, inputs, joint=getattr(core, f"_joint_{device}_force_inference", False))
 
 
+_SEPARATE_NONZERO = torch.__version__ < (2, 6)
+
+
+@torch.library.custom_op("enerzyme::training_edge_rows", mutates_args=())
+def _training_edge_rows(mask: Tensor) -> Tensor:
+    """Keep the nonempty check with the live selection across compiler backends."""
+    rows = torch.where(mask)[0]
+    if not rows.numel():
+        raise RuntimeError("An empty short-range graph can update unused parameters with fullgraph=True. "
+                           "Use ordinary torch.compile for training.")
+    return rows
+
+
+@_training_edge_rows.register_fake
+def _training_edge_rows_fake(mask):
+    length = torch.library.get_ctx().new_dynamic_size(min=1)
+    return mask.new_empty((length,), dtype=torch.long)
+
+
+def _radius_selection(core, inputs, *, require_rows=False):
+    """Run only the discrete part of an unmodified distance and range prefix."""
+    if len(core.pre_sequence) < 2:
+        return None
+    distance, ranges = core.pre_sequence[0], core.pre_sequence[1]
+    if type(distance) is not DistanceLayer or type(ranges) is not RangeSeparationLayer:
+        return None
+    for layer in (distance, ranges):
+        if ((layer.train_only and not layer.training) or (layer.eval_only and layer.training)
+                or (layer.test_only and not core.test_mode) or (layer.test_exclude and core.test_mode) or has_hooks(layer)
+                or "forward" in layer.__dict__ or "get_output" in layer.__dict__):
+            return None
+    if distance._name_mapping["Dij"] != ranges._name_mapping["Dij_lr"]:
+        return None
+    # Do not switch the trace's grad mode around a dynamic selection.
+    # A deferred size assertion can otherwise abort before the restore.
+    fields = {k: inputs.get(distance._name_mapping[k]) for k in distance._input_fields}
+    geometry = distance.get_output(**fields)
+    if ranges.include_self:
+        if any(ranges._name_mapping[k] != distance._name_mapping[v] for k, v in (
+            ("Ra", "Ra"), ("idx_i_lr", "idx_i"), ("idx_j_lr", "idx_j"), ("vij_lr", "vij")
+        )):
+            return None
+        edges = ranges._edge_indices(
+            geometry["Dij"], fields["idx_i"], fields["idx_j"], geometry.get("vij"), fields["Ra"]
+        )
+    else:
+        mask = geometry["Dij"] < ranges.cutoff_sr
+        edges = _training_edge_rows(mask) if require_rows else torch.where(mask)[0]
+    return ranges, fields, geometry, edges
+
+
 @torch.compiler.disable
 def _prepare_radius_graph(core, inputs):
     """Choose discrete neighbors once, before tracing the differentiable geometry."""
     if hasattr(core, "prepare_internal_topology"):
         with torch.no_grad():
             return None, core.prepare_internal_topology(_input_fields(inputs))
-    if len(core.pre_sequence) < 2:
-        return None, None
-    distance, ranges = core.pre_sequence[0], core.pre_sequence[1]
-    if type(distance) is not DistanceLayer or type(ranges) is not RangeSeparationLayer:
-        return None, None
-    for layer in (distance, ranges):
-        if (layer.train_only or layer.eval_only or layer.test_only or layer.test_exclude
-                or layer._forward_hooks or layer._forward_pre_hooks):
-            return None, None
-    if distance._name_mapping["Dij"] != ranges._name_mapping["Dij_lr"]:
-        return None, None
     with torch.no_grad():
-        fields = {k: inputs.get(distance._name_mapping[k]) for k in distance._input_fields}
-        geometry = distance.get_output(**fields)
-        if ranges.include_self:
-            if any(ranges._name_mapping[k] != distance._name_mapping[v] for k, v in (
-                ("Ra", "Ra"), ("idx_i_lr", "idx_i"), ("idx_j_lr", "idx_j"), ("vij_lr", "vij")
-            )):
-                return None, None
-            edges = ranges._edge_indices(
-                geometry["Dij"], fields["idx_i"], fields["idx_j"], geometry.get("vij"), fields["Ra"]
-            )
-        else:
-            edges = torch.where(geometry["Dij"] < ranges.cutoff_sr)[0]
+        prepared = _radius_selection(core, inputs)
+    if prepared is None:
+        return None, None
+    ranges, fields, geometry, edges = prepared
+    with torch.no_grad():
         embed = getattr(core, "embed", None)
         block_index = getattr(core, "_force_topology_block", None)
         provider = embed if block_index is None else core.blocks[block_index]
@@ -569,7 +616,26 @@ def forward_with_coordinate_gradients(core, inputs: Dict[str, Any], edges=None, 
         return not ((layer.test_only and not core.test_mode) or
                     (layer.test_exclude and core.test_mode))
 
+    # PyTorch 2.5 cannot fake a nonzero result inside a VJP. This still
+    # selects edges anew on each call. The energy recomputes live geometry.
+    # A single dynamic adjoint cannot switch between grad=None and
+    # a tensor. Inductor 2.5 can discard a standalone size assertion.
+    # A range that inserts missing self edges always covers every atom.
+    strict_rows = (core.training and torch.compiler.is_compiling() and compiling_fullgraph()
+                   and getattr(getattr(core, "requires", None), "edge_set", None) == "sr"
+                   and (hasattr(core, "recipe_plan") or hasattr(core, "block_recipe")))
+    if ((_SEPARATE_NONZERO or strict_rows) and torch.compiler.is_compiling()
+            and edges is None and topology is None):
+        prepared = _radius_selection(core, _input_fields(inputs), require_rows=strict_rows)
+        if strict_rows and prepared is None:
+            torch._assert(not any(isinstance(m, RangeSeparationLayer) for m in core.pre_sequence),
+                          "Use ordinary torch.compile for a custom range prefix in force training.")
+        if prepared is not None:
+            edges = prepared[-1]
     stages = [layer for layer in core.pre_sequence if active(layer)]
+    # Discover force stages on the actual modules, before replacing parts of
+    # the prefix with callables that do not have a Python type under Dynamo.
+    force_indices = [i for i, layer in enumerate(stages) if type(layer) is ForceLayer]
     if edges is not None:
         ranges = stages[1]
 
@@ -578,7 +644,6 @@ def forward_with_coordinate_gradients(core, inputs: Dict[str, Any], edges=None, 
             selected = ranges._select_edges(edges, **fields)
             return {**state, **{ranges._name_mapping[k]: v for k, v in selected.items()}}
 
-        stages[1] = select_neighbors
         if topology is not None:
             from ..mp.graph import PreparedTopology
             from .rbf import SubgraphRadialLayer
@@ -598,6 +663,13 @@ def forward_with_coordinate_gradients(core, inputs: Dict[str, Any], edges=None, 
         for pos, layer in enumerate(stages):
             if getattr(layer, "_uses_prepared_topology", False):
                 stages[pos] = partial(layer._forward, extra_inputs={"_prepared_topology": topology})
+    if edges is not None:
+        stages[1] = select_neighbors
+    if getattr(core, "_precision_radial", False):
+        from ..mp.precision_core import execute_radial_prefix
+
+        stages[:3] = [partial(execute_radial_prefix, core, edges=edges)]
+        force_indices = [i - 2 for i in force_indices]
     if core_stage is None:
         core_stage = core._forward if topology is None else partial(
             core._forward, extra_inputs={"_prepared_topology": topology}
@@ -610,16 +682,18 @@ def forward_with_coordinate_gradients(core, inputs: Dict[str, Any], edges=None, 
             elif post_pairs and i in post_pairs:
                 stages.append(partial(layer._forward, extra_inputs={"_pair_indices": post_pairs[i]}))
             else:
+                if type(layer) is ForceLayer:
+                    force_indices.append(len(stages))
                 stages.append(layer)
 
     def evaluate(net_input, stop):
         # A later Force layer can differentiate quantities produced by an earlier
         # one. Only the innermost prefix runs the actual message-passing stack.
         start = 0
-        for i in reversed(range(stop)):
-            layer = stages[i]
-            if type(layer) is not ForceLayer:
+        for i in reversed(force_indices):
+            if i >= stop:
                 continue
+            layer = stages[i]
             if (layer.train_only and not layer.training) or (layer.eval_only and layer.training):
                 continue
             position_name, energy_name, force_name = (layer._name_mapping[k] for k in ("Ra", "E", "Fa"))

@@ -6,6 +6,7 @@ from torch import Tensor
 from torch.nn import Parameter
 from torch.nn.functional import softmax
 from torch.utils.checkpoint import checkpoint
+from ...mp.backend_precision import full_precision_matmul
 from .. import BaseFFLayer
 from ..geometry import radial_distance
 from ..molecular_blocks import molecular_block_rows
@@ -406,7 +407,7 @@ def _molecular_edisp(positions, numbers, c6ab, rcov, r2r4, bohr, cutoff):
         # A force should not change when the caller enables reduced-precision
         # matrix products for the neural network. Keep the elementwise dot in that case.
         if coefficients.dtype == torch.float64 or (
-            coefficients.dtype == torch.float32 and torch.get_float32_matmul_precision() == "highest"
+            coefficients.dtype == torch.float32 and full_precision_matmul()
         ):
             species_indices = torch.arange(coefficients.size(1), device=numbers.device)
             same_element = types[:, None] == species_indices

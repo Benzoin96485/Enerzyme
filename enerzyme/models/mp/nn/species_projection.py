@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ..backend_precision import full_precision_matmul
 from .guards import can_inline
 from .md_kernels import allow_eager_kernels
 from .radial_mlp import RadialFunction, RadialMLP
@@ -24,7 +25,7 @@ def _eligible(projection, tables, rbf):
         or rbf.device.type not in ("cpu", "cuda")
         or rbf.dtype not in (torch.float32, torch.float64)
         or torch.is_autocast_enabled(rbf.device.type)
-        or (rbf.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")
+        or (rbf.dtype == torch.float32 and not full_precision_matmul())
         or torch.are_deterministic_algorithms_enabled()
         or not can_inline(projection)
     ):

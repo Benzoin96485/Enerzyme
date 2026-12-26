@@ -311,34 +311,6 @@ def _representations(values, spec=None):
     return actions
 
 
-def _split_issue(options, right):
-    """Test the actual slices against the two copies of the source layout."""
-    from e3nn.o3 import Irreps
-
-    higher = Irreps(options["out"])[1:]
-    source = higher + higher
-    failures = {}
-    for (_, target), block in zip(higher, higher.slices()):
-        width = block.stop - block.start
-        start = 2 * block.start + int(right) * width
-        for (_, actual), part in zip(source, source.slices()):
-            offset = max(start, part.start)
-            if offset >= min(start + width, part.stop):
-                continue
-            # A component selection between irreps intertwines rotations
-            # only when it copies whole multiplets with matching m indices.
-            if actual.l != target.l or (start - part.start) % target.dim:
-                failures.setdefault("rotation", offset)
-            if actual.p != target.p:
-                failures.setdefault("inversion", offset)
-    if failures:
-        side = "right" if right else "left"
-        details = ", ".join(f"{a} at component {i}" for a, i in failures.items())
-        return ("violated", tuple(failures),
-                f"Degree-major slicing of the two higher-degree copies breaks {details} in the {side} "
-                "factor (zero-based, excluding scalars). Use copy_major: true for new weights.")
-
-
 def _finite_waves(op):
     return (op.kind == "euclidean_attention" and op.literal.get("integration", "lebedev") == "lebedev"
             and op.literal.get("max_frequency") != 0)
@@ -408,8 +380,6 @@ def _local(op, ports, sphere, output, *, stochastic=True):
             return rule, ("violated", tuple(broken),
                           "A nonzero component_shift before taking lengths picks a direction for l > 0 "
                           "and changes the length under inversion for odd parity. Use a post-norm offset.")
-    if op.kind == "irreps_bilinear_split" and output.irrep != "0e" and not op.literal.get("copy_major", True):
-        return rule, _split_issue(op.literal, output == ports[-1])
     if op.kind == "graph_drop_path" and stochastic and op.literal:
         return rule, ("conditional", ACTIONS, "The same graph mask must be used on each transformed molecule.")
     if op.kind == "axial_linear":

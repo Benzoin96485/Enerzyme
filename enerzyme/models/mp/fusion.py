@@ -8,7 +8,7 @@ the same predicates guard against remapping, instrumentation and mixed precision
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 import math
 
@@ -18,7 +18,7 @@ from ..layers._base_layer import BaseFFCore
 from ..layers.dispersion.ts_qdo import TSQDODispersionEnergyLayer
 from ..layers.electrostatics import AtomicCharge2DipoleLayer, ElectrostaticEnergyLayer
 from ..layers.denormalize import AtomicAffineLayer
-from ..layers.geometry import RangeSeparationLayer
+from ..layers.geometry import DistanceLayer, RangeSeparationLayer
 from ..layers.drude import DrudeEnergyLayer
 from ..layers.rbf import ExponentialGaussianRBFLayer
 from ..layers.zbl import ZBLRepulsionEnergyLayer
@@ -26,12 +26,13 @@ from .basis.envelope import CUTOFF_REGISTER
 from .block import InteractionBlock
 from .dataflow import layer_flow as _layer_flow
 from .fusion_cost import FusionPolicy, declined, program_signature, run_kernel
-from .nn.guards import can_inline
+from .nn.guards import can_inline, has_forward_override
 from .nn.md_kernels import allow_eager_kernels, md_edge_limit
-from .nn.radial_projection import project_radial_group, projection_key
+from .nn.radial_projection import project_radial_group, projection_key, reciprocal_projection_bytes
 
 
 if TYPE_CHECKING:
+    from .recipe.receivers import ReceiverPlan
     from .recipe.execution import RecipeSearch
 
 
@@ -50,6 +51,28 @@ def _plain(layer, *methods):
 
 def _fields(layer, names):
     return tuple(layer._name_mapping[name] for name in names)
+
+
+def direct_range(model, *, allow_added_self=False):
+    """Recognize the input distance and strict cutoff.
+
+    Coverage checks may ignore the extra zero-distance rows synthesized
+    after masking. Rewrites requiring a one-to-one row map may not.
+    """
+    pre = getattr(model, "pre_sequence", ())
+    if len(pre) < 2:
+        return None
+    d, r = pre[:2]
+    if (type(d) is DistanceLayer and type(r) is RangeSeparationLayer
+            and _plain(d) and _plain(r, "_edge_indices", "_select_edges")
+            and _active(model, d) and _active(model, r) and (allow_added_self or not r.include_self)
+            and d._name_mapping["Dij"] == r._name_mapping["Dij_lr"]
+            and _fields(r, ("idx_i_lr", "idx_j_lr")) == ("idx_i", "idx_j")
+            and not any(k != v for k, v in r._name_mapping.items() if k not in ("idx_i_lr", "idx_j_lr"))
+            and (not d._with_vector or d._name_mapping["vij"] == r._name_mapping["vij_lr"])
+            and _fields(d, ("Ra", "idx_i", "idx_j", "offsets")) == ("Ra", "idx_i", "idx_j", "offsets")):
+        return d, r
+    return None
 
 
 def _window_source(model):
@@ -111,6 +134,21 @@ def _radial_groups(model):
 
 def _basis_input(ctx, source):
     return ctx.rbf if source == "rbf" else ctx.inputs.get(source)
+
+
+def _projection_barrier(*roots):
+    """A callback before a later affine read can change its live parameters."""
+    # can_inline(model) already checked global hooks. Walk the live children
+    # without constructing qualified names or retaining modules in the plan.
+    pending = list(roots)
+    while pending:
+        module = pending.pop()
+        if module is None:
+            continue
+        if module._forward_pre_hooks or module._forward_hooks or has_forward_override(module):
+            return True
+        pending.extend(module._modules.values())
+    return False
 
 
 def _boundary_group(model):
@@ -362,9 +400,12 @@ class LayerPlan:
     recipe_search: "RecipeSearch | None" = field(default=None, repr=False, compare=False)
     projection_fields: tuple[str, ...] = ()
     boundary_projection: bool = False
+    receiver_plan: "ReceiverPlan | None" = field(default=None, repr=False, compare=False)
 
     def describe(self):
-        result = {k: v for k, v in vars(self).items() if k not in ("policy", "signature", "recipe_search")}
+        result = {k: v for k, v in vars(self).items() if k not in ("policy", "signature", "recipe_search", "receiver_plan")}
+        if self.receiver_plan is not None:
+            result["receiver_plan"] = self.receiver_plan.describe()
         if self.recipe_search is not None:
             result["recipe_search"] = self.recipe_search.describe()
         return result
@@ -400,14 +441,22 @@ class LayerPlan:
                     return layer._forward(state, extra_inputs={"_projected": values[0]}), values[1]
         return layer(state), None
 
-    def prepare(self, model, ctx):
+    def prepare(self, model, ctx, *, reference=False):
+        if self.receiver_plan is not None:
+            self.receiver_plan.prepare(model, ctx)
+            return
         # Respect the MD edge budget before materializing full-graph projections,
         # including projections selected by a measured recipe plan.
         if self.projections and md_edge_limit(ctx.num_edges):
             return
         if self.recipe_search is not None:
-            execution = self.recipe_search.choose(model, ctx, self.policy)
-            if execution.grouped and not self._project_recipe(model, ctx):
+            search = self.recipe_search
+            execution = search.reference if reference else search.choose(model, ctx, self.policy)
+            if execution.atomic_products:
+                ctx.cache["_atomic_products"] = True
+                if "receiver_moments_bmm" in execution.key["operations"]:
+                    ctx.cache["_moment_tables"] = True
+            if execution.grouped and not self._project_recipe(model, ctx, reciprocal=execution.reciprocal):
                 declined("recipe_contractions")
                 execution = self.recipe_search.reference
             binding = getattr(model, "block_recipe", {})
@@ -436,13 +485,39 @@ class LayerPlan:
             x = _basis_input(ctx, source)
             if x is None:
                 continue
-            outputs = self._project(model, source, x, ctx.num_nodes, modules)
+            outputs = self._project(model, source, x, ctx.num_nodes, modules, ctx=ctx)
             if outputs is not None:
                 ctx.cache["_projection_group"] = True
                 for m, output in zip(modules, outputs):
                     ctx.cache[projection_key(m, source)] = output
 
-    def _project(self, model, source, x, nodes, modules):
+    def run_products(self, model, inputs, ctx):
+        """Only return the measured product plan or the complete reference graph."""
+        from .equivariant.product_sum import RetryProducts
+
+        # Identical graph sizes can require different receiver padding.
+        # A late refusal must also discard successful earlier rewrites.
+        rng = torch.get_rng_state()
+        device = ctx.receiver.device
+        cuda_rng = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
+        try:
+            # A joined precision span consumes its private FP64 geometry.
+            # Preserve the original arguments for a possible full retry.
+            if "_moment_tables" in ctx.cache:
+                from .recipe.moment_bmm import moment_tables
+
+                with moment_tables():
+                    return model._run_core(inputs.copy(), ctx)
+            return model._run_core(inputs.copy(), ctx)
+        except RetryProducts:
+            torch.set_rng_state(rng)
+            if cuda_rng is not None:
+                torch.cuda.set_rng_state(cuda_rng, device)
+        fresh = model.context(inputs)
+        self.prepare(model, fresh, reference=True)
+        return model._run_core(inputs, fresh)
+
+    def _project(self, model, source, x, nodes, modules, *, ctx=None):
         if self.policy is not None and not self.policy.considering("radial_projection"):
             return None
         # In sensitive stacks a different GEMM shape can perturb forces
@@ -452,34 +527,57 @@ class LayerPlan:
             return None
         biases = tuple(m.bias for m in modules) if modules[0].bias is not None else None
         weights = tuple(m.weight for m in modules)
+        reciprocal = None
         if self.policy is not None:
             widths = [len(w) for w in weights]
             packed = sum(w.numel() for w in (*weights, *(biases or ())))
-            if not self.policy.choose(
+            workspace = (len(x) * sum(widths) + packed) * x.element_size()
+            variants = [("full", {}, workspace)]
+            if (
+                self.policy.algebra and ctx is not None and x.device.type == "cpu"
+                and x.ndim == 2 and x.dtype in (torch.float32, torch.float64)
+                and 0 < len(x) == ctx.num_edges and len(x) % 2 == 0 and ctx.sender is not None
+            ):
+                # Pair construction and validation belong to the measured path.
+                size = reciprocal_projection_bytes(x, sum(widths), bias=biases is not None)
+                variants.append(("reciprocal", {"reciprocal": True}, size))
+            choice = self.policy.select(
                 model,
                 "radial_projection",
                 x,
+                variants,
                 widths=widths,
                 bias=biases is not None,
                 nodes=nodes,
                 trainable=[w.requires_grad for w in (*weights, *(biases or ()))],
-                workspace=(len(x) * sum(widths) + packed) * x.element_size(),
                 traffic=(x.numel() * (len(weights) - 1)) * x.element_size(),
                 flops=2 * x.numel() * sum(widths),
                 **({"basis": source} if source != "rbf" else {}),
-            ):
+            )
+            if choice is None:
                 return None
+            if choice == "reciprocal":
+                reciprocal = ctx.receiver, ctx.sender, nodes
+        # Recheck only on the selected path, including hooks added after planning.
+        roots = (model.pre_sequence[-1], model.embed) if self.boundary_projection else (
+            model.embed, model.blocks, model.head
+        )
+        if _projection_barrier(*roots):
+            if self.policy is not None:
+                declined("radial_projection")
+            return None
         outputs = project_radial_group(
             x,
             weights,
             biases=biases,
             max_output_bytes=self.policy.workspace_bytes if self.policy else None,
+            **({"reciprocal": reciprocal} if reciprocal is not None else {}),
         )
         if outputs is None and self.policy is not None:
             declined("radial_projection")
         return outputs
 
-    def _project_recipe(self, model, ctx):
+    def _project_recipe(self, model, ctx, *, reciprocal=False):
         """Publish grouped projections only if the entire measured graph can run."""
         cache = {}
         groups = _radial_groups(model)
@@ -493,6 +591,7 @@ class LayerPlan:
                 tuple(m.weight for m in modules),
                 biases=tuple(m.bias for m in modules) if modules[0].bias is not None else None,
                 max_output_bytes=self.policy.workspace_bytes,
+                reciprocal=(ctx.receiver, ctx.sender, ctx.num_nodes) if reciprocal else None,
             )
             if outputs is None:
                 return False
@@ -599,6 +698,12 @@ def plan_layers(model, *, policy=None):
     """Analyze the actual resolved stack, including field aliases and block schedule."""
     if not isinstance(model, BaseFFCore):
         raise TypeError("A built Enerzyme Core is required")
+    if getattr(policy, "receiver_tile_edges", None) is not None:
+        from .recipe.receivers import ReceiverPlan
+
+        plan = ReceiverPlan(model, policy.receiver_tile_edges, policy.retain_regions)
+        return replace(plan_layers(model), projections=(), projection_fields=(),
+                       boundary_projection=False, receiver_plan=plan)
     source = None
     consumers = []
     groups = []
@@ -608,7 +713,7 @@ def plan_layers(model, *, policy=None):
     skipped = []
     from .core import ComposableCore
 
-    if getattr(model, "_precision_steps", None) is not None:
+    if getattr(model, "_precision_steps", None) is not None or getattr(model, "_precision_radial", False):
         # A projection or a window evaluated before a dtype boundary has
         # already rounded. Never lend it to an FP64 consumer.
         skipped.append("cross-layer projections and windows cross a precision span")
@@ -646,6 +751,7 @@ def plan_layers(model, *, policy=None):
         else:
             spans.append((position, end))
     search = None
+    signature = program_signature(model) if policy is not None else None
     if policy is not None and supports_recipe_search(model, algebra=policy.algebra):
         from .recipe.execution import compile_search
 
@@ -654,6 +760,9 @@ def plan_layers(model, *, policy=None):
         interaction_groups = () if boundary_projection else groups
         search = compile_search(
             model, interaction_groups, policy.max_variants, algebra=policy.algebra,
+            fields=projection_fields, recorded=policy.recorded_operations(signature),
+            indexed_padding=policy.indexed_padding,
+            workspace_bytes=policy.workspace_bytes,
             search_strategy=getattr(policy, "search_strategy", "breadth_first"),
         )
     return LayerPlan(
@@ -663,7 +772,7 @@ def plan_layers(model, *, policy=None):
         tuple(start for start, _ in spans),
         tuple(skipped),
         policy,
-        program_signature(model) if policy is not None else None,
+        signature,
         tuple(spans),
         search,
         tuple(projection_fields),

@@ -33,7 +33,9 @@ def build_layer(layer: Callable, layer_params: Dict[str, Any], build_params: Dic
 
 
 # Adding only execution settings to a preset must keep its physical defaults.
-_EXECUTION_SETTINGS = frozenset({"block_backend", "fuse_layers", "e3nn_codegen", "cuda_force_inference"})
+_EXECUTION_SETTINGS = frozenset({
+    "block_backend", "fuse_layers", "e3nn_codegen", "cuda_force_inference", "precision_spans",
+})
 
 
 def build_model(
@@ -73,6 +75,15 @@ def build_model(
             from .preset_source import record_source
 
             record_source(core, preset, build_params.get("cutoff_sr"))
+        # Generated e3nn kernels change the module tree and the workload
+        # signature. Plan against the same finished model as calibration.
+        if hasattr(core, "build") and "fuse_layers" in build_params:
+            from .mp.fusion import FusionPolicy, compile_layers
+            options = build_params["fuse_layers"]
+            if isinstance(options, dict):
+                compile_layers(core, policy=FusionPolicy(**options))
+            else:
+                compile_layers(core, enabled=options)
         return core
 
     with construction_lock:
@@ -116,7 +127,7 @@ def _build_layers(Core, layer_params, build_params, verbose, preset=None):
         params = layer_param.get("params", dict())
         if layer_name == "Core":
             params = dict(params)
-            precision_spans = params.pop("precision_spans", None)
+            precision_spans = params.pop("precision_spans", build_params.get("precision_spans"))
             block_backend = params.pop("block_backend", build_params.get("block_backend", "native"))
             if block_backend not in ("native", "recipe"):
                 raise ValueError("block_backend must be native or recipe")
@@ -170,11 +181,4 @@ def _build_layers(Core, layer_params, build_params, verbose, preset=None):
         for unit in ("Hartree_in_E", "Bohr_in_R"):
             if unit in build_params:
                 setattr(core, unit, float(build_params[unit]))
-        if "fuse_layers" in build_params:
-            from .mp.fusion import FusionPolicy, compile_layers
-            options = build_params["fuse_layers"]
-            if isinstance(options, dict):
-                compile_layers(core, policy=FusionPolicy(**options))
-            else:
-                compile_layers(core, enabled=options)
     return core

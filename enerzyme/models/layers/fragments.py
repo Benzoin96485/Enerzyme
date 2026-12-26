@@ -80,7 +80,7 @@ def _cluster_backend():
 
 
 @torch.library.custom_op("enerzyme::fit_fragments", mutates_args=())
-def _fit_fragments(positions: Tensor, n_clusters: int, seed: int, spectral: bool) -> Tuple[Tensor, Tensor]:
+def _fit_fragments(positions: Tensor, n_clusters: int, seed: int, spectral: bool) -> tuple[Tensor, Tensor]:
     """Fit discrete sklearn labels on detached coordinates, outside tensor autodiff."""
     sklearn_version, cluster_backend = _cluster_backend()
     xyz = positions.cpu().numpy()

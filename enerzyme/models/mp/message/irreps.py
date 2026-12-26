@@ -6,10 +6,6 @@ from torch.nn import functional as F
 from ..basis.envelope import polynomial_envelope
 from ..block import Block, BlockState
 from ..core import Embed
-from ..nn.guards import can_inline
-from ..nn.radial_mlp import RadialMLP
-from ..nn.radial_projection import cached_projection, linear_prefix, projected_tail
-from ..ops import scatter_sum
 
 
 def weighted_messages(tp, features, sender, edge_sh, weights):
@@ -23,8 +19,9 @@ def irreps_convolution(tp, radial, features, sender, receiver, edge_sh, rbf, *, 
         return features.new_zeros(features.shape[0], tp.output_mask.numel())
     if weights is None:
         weights = radial(rbf)
-    messages = weighted_messages(tp, features, sender, edge_sh, weights)
-    aggregated = scatter_sum(messages, receiver, features.shape[0])
+    from ..equivariant.product_sum import product_sum
+
+    aggregated = product_sum(tp, features, edge_sh, weights, receiver, features.shape[0], sender)
     return aggregated if denominator is None else aggregated / denominator
 
 
@@ -90,19 +87,6 @@ class ChannelwiseBlock(Block):
         self.interaction = interaction
         self.feedforward = feedforward
 
-    def radial_projection(self):
-        from ...equflash.interaction_v2 import ChannelwiseConv, InteractionBlock, NequIPInteractionBlock
-
-        interaction = self.interaction
-        if type(self) is not ChannelwiseBlock or type(interaction) not in (InteractionBlock, NequIPInteractionBlock):
-            return None
-        conv = interaction.conv
-        if type(conv) is not ChannelwiseConv or type(conv.radial) is not RadialMLP:
-            return None
-        if conv.radial.offset is not None or not all(can_inline(m) for m in (self, interaction, conv, conv.radial)):
-            return None
-        return linear_prefix(conv.radial.net)
-
     def forward(self, state, ctx):
         if hasattr(self, "fn"):
             from ..recipe.bind_equflashv2 import step
@@ -110,11 +94,5 @@ class ChannelwiseBlock(Block):
             update = step(self, state, ctx)
             if update is not None:
                 return update
-        args = state.equi, ctx.receiver, ctx.sender, ctx.rbf, state.edge
-        projected = cached_projection(self, ctx)
-        if projected is None:
-            x = self.interaction(*args)
-        else:
-            weights = projected_tail(self.interaction.conv.radial.net, projected)
-            x = self.interaction(*args, weights)
+        x = self.interaction(state.equi, ctx.receiver, ctx.sender, ctx.rbf, state.edge)
         return BlockState(equi=self.feedforward(x), edge=state.edge)

@@ -14,7 +14,11 @@ from ..layers.electrostatics import ChargeConservationLayer
 from ..layers.reduce import EdgeEnergyReduceLayer, EnergyReduceLayer
 from .calibration import (
     _copy_model,
+    _double_snapshot,
     _force_step,
+    _loss_weights,
+    _split_labels,
+    _targets,
     _snapshot,
     _step_fields,
     _validate_stress_batch,
@@ -23,6 +27,7 @@ from .calibration import (
 from .fusion import _plain, compile_layers
 from .fusion_cost import DEFAULT_MAX_VARIANTS, program_signature, target, variant_limit
 from .precision_regions import affine_sources, bind_affines, unconditional
+from .precision_tables import _control_double
 from .precision_core import BoundaryTrace, boundary_errors, core_regions, order_regions
 
 
@@ -175,10 +180,12 @@ def _install(net, plan):
 class _Probe:
     """A fixed workload with identical RNG for all trials and all repeats."""
 
-    def __init__(self, net, batch, stress, reduction, tolerance):
+    def __init__(self, net, batch, stress, reduction, tolerance, loss_weights):
         self.net = net
-        self.batch = batch
+        self.batch, terms = _split_labels(batch, loss_weights)
         self.device = batch["Ra"].device
+        self.targets = {promote: _targets(terms, self.device, dtype)
+                        for promote, dtype in ((False, torch.float32), (True, torch.float64))}
         self.stress = stress
         self.reduction = reduction
         self.tolerance = tolerance
@@ -203,21 +210,17 @@ class _Probe:
             self.stress,
             self.reduction,
             before_backward=trace.before_backward if trace else None,
+            targets=self.targets[promote],
         )
         if not {"E", "Fa"} <= out.keys():
             raise ValueError("precision calibration needs energy and force outputs")
         layout = {k: (v.shape, v.dtype) for k, v in out.items() if torch.is_tensor(v)}
         snapshot = _snapshot(net, out, extra_outputs=("Ea", "Qa", "Q"))
         gradients = {k: (v.shape, v.dtype) for k, v in snapshot[1].items()}
-        # CPU buffers can be updated in place by a subsequent call.
-        if self.device.type == "cpu":
-            snapshot = tuple(
-                {k: v.clone() for k, v in group.items()} for group in snapshot
-            )
         return snapshot, (layout, gradients)
 
     def reference(self):
-        high = _copy_model(self.net).double()
+        high = _control_double(self.net)[0]
         first, _ = self.step(high, True)
         if any(
             x.dtype != torch.float64
@@ -245,7 +248,7 @@ class _Probe:
                 captured = trace.finish()
             return values, captured
 
-        high, reference = traced(_copy_model(self.net).double(), True)
+        high, reference = traced(_control_double(self.net)[0], True)
         if not _check(gold, high, min(1e-8, self.tolerance))["verified"]:
             return None
         measured, actual = traced(_install(_copy_model(self.net), plan), False)
@@ -279,10 +282,7 @@ class _Probe:
                 repeats.append(_check(first, values, self.tolerance))
             else:
                 first = values
-            promoted = tuple(
-                {k: x.double() if x.is_floating_point() else x for k, x in part.items()}
-                for part in values
-            )
+            promoted = _double_snapshot(values)
             check = _check(gold, promoted, self.tolerance)
             accuracy.append(check)
             if self.hotspot is None and not plan:
@@ -407,6 +407,7 @@ def compile_precision(
     tolerance=1e-4,
     max_variants=DEFAULT_MAX_VARIANTS,
     loss_reduction="mean",
+    loss_weights=None,
     stress=False,
     exhaustive=False,
     search_core=True,
@@ -419,6 +420,8 @@ def compile_precision(
     The caller's parameters, gradients, fusion plan and RNG are untouched.
     Training measures backward of E² and F² with the given reduction. Evaluation
     measures energy and forces. Optional stress adds the squared stress norm.
+    As in calibrate_layers, loss_weights selects mean squared errors on
+    label tensors in model units across calibration and held-out batches.
     Additional calibration_batches participate in selection. Holdouts only veto.
     Set exhaustive=True to record further alternatives within the same budget.
     If reductions alone fail, search_core enables a second, sensitivity-guided
@@ -427,6 +430,9 @@ def compile_precision(
     max_variants = variant_limit(max_variants)
     if loss_reduction not in ("mean", "sum"):
         raise ValueError("loss_reduction must be mean or sum")
+    loss_weights = _loss_weights(loss_weights, model.training, stress)
+    if loss_weights and loss_reduction != "mean":
+        raise ValueError("Supervised loss uses mean reduction.")
     if not 0 < tolerance < float("inf") or isinstance(tolerance, bool):
         raise ValueError("tolerance must be finite and positive")
     if any(type(flag) is not bool for flag in (stress, exhaustive, search_core)):
@@ -472,9 +478,11 @@ def compile_precision(
             candidates=[],
             holdouts=[],
         )
+        if loss_weights:
+            report["training_loss"] = dict(mean_square=loss_weights)
         calibration = _Calibration()
         for index, sample in enumerate(batches):
-            probe = _Probe(net, sample, stress, loss_reduction, tolerance)
+            probe = _Probe(net, sample, stress, loss_reduction, tolerance, loss_weights)
             gold, control = probe.reference()
             if index == 0:
                 report["reference"] = control
@@ -508,7 +516,7 @@ def compile_precision(
             return net, report
         del calibration, gold
         for sample in holdouts:
-            probe = _Probe(net, sample, stress, loss_reduction, tolerance)
+            probe = _Probe(net, sample, stress, loss_reduction, tolerance, loss_weights)
             gold, control = probe.reference()
             entry = dict(reference=control, verified=False)
             report["holdouts"].append(entry)

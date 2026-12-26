@@ -12,8 +12,9 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 from torch.nn import Linear, Module, Parameter, Sequential, SiLU
+from ..mp.backend_precision import full_precision_matmul
 from ..mp.nn.guards import can_inline
-from ..mp.ops import batch_size_from_counts, scatter_sum
+from ..mp.ops import batch_size_from_counts, one_hot, scatter_sum
 
 from . import BaseFFLayer
 
@@ -92,7 +93,7 @@ class ChargeSpinEmbeddingLayer(BaseFFLayer):
                 and self.Wq.bias is None and can_inline(self.Wq)
                 and psi.dtype in (torch.float32, torch.float64)
                 and not torch.is_autocast_enabled(psi.device.type)
-                and (psi.dtype == torch.float64 or torch.get_float32_matmul_precision() == "highest")):
+                and (psi.dtype == torch.float64 or full_precision_matmul())):
             # Each query is exactly one column of Wq. Contract both sign keys
             # against those columns once, retaining the graph for training.
             table = self.Wk @ self.Wq.weight
@@ -113,7 +114,7 @@ class ChargeSpinEmbeddingLayer(BaseFFLayer):
             v = self.Wv[rows]
         else:
             # In autocast the original linear only rounds the query.
-            q = self.Wq(F.one_hot(z_idx, self.num_elements).to(dtype=psi.dtype))
+            q = self.Wq(one_hot(z_idx, self.num_elements, psi.dtype))
             rows = idx[batch_seg]
             y = F.softplus((q * self.Wk[rows]).sum(dim=-1) / self.sqrt_dim)
             v = self.Wv[rows]

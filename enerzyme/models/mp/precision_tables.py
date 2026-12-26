@@ -72,6 +72,13 @@ def _stored_double(model):
     return control, restored
 
 
+def _control_double(model):
+    """Use the same learned coefficients, stored tables and evaluation lookups."""
+    control, restored = _stored_double(model)
+    lookups = _pin_lookups(control, model)
+    return control, restored, lookups
+
+
 def _grids(model):
     from .equivariant.s2.grid import SO3Grid
     from .equivariant.s2.lebedev import S2LebedevProjector, lebedev_tensors
@@ -178,11 +185,36 @@ def _couplings(model):
                            symmetric(*args, torch.float32), symmetric(*args, torch.float64))
 
 
+def _bessel(model):
+    """Treat the fixed roots and their normalizers as a single table."""
+    from .basis.fourier_bessel import (
+        SphericalBesselRadial, SphericalFourierBesselBasis, spherical_bessel_normalizer, spherical_bessel_zeros,
+    )
+    from ..layers.rbf import SphericalBesselRBFLayer
+    from .basis.radial import SphericalBesselBasis
+
+    for prefix, layer in model.named_modules():
+        if type(layer) in (SphericalBesselBasis, SphericalBesselRBFLayer):
+            shape = layer.max_l, layer.num_rbf
+        elif type(layer) in (SphericalFourierBesselBasis, SphericalBesselRadial):
+            shape = layer.num_spherical, layer.num_radial
+        else:
+            continue
+        roots = spherical_bessel_zeros(*shape)
+        pair = ((layer.zeros, torch.from_numpy(roots)),
+                (layer.normalizer, torch.from_numpy(spherical_bessel_normalizer(roots))))
+        # Do not repair just one half of a customized or learned pair.
+        matched = all(not t.requires_grad and (torch.equal(t.cpu(), ref) or torch.equal(t.cpu(), ref.float().double()))
+                      for t, ref in pair)
+        for attr, (current, new) in zip(("zeros", "normalizer"), pair, strict=True):
+            yield "bessel", prefix, attr, current, new.float() if matched else None, new
+
+
 def _restore_tables(model):
     """In-place on a private copy only. Never replace an edited checkpoint tensor."""
     changes, skipped, seen = [], [], set()
     with torch.no_grad(), torch.device("cpu"):
-        for walk in (_grids, _couplings):
+        for walk in (_grids, _couplings, _bessel):
             for kind, owner, attr, current, old, new in walk(model):
                 if id(current) in seen or current.dtype != torch.float64 or current.requires_grad:
                     continue
@@ -191,7 +223,7 @@ def _restore_tables(model):
                 live = current.detach().cpu()
                 if torch.equal(live, new):
                     continue
-                if not (torch.equal(live, old.double()) and new.shape == live.shape
+                if not (old is not None and torch.equal(live, old.double()) and new.shape == live.shape
                         and new.dtype == torch.float64 and torch.isfinite(new).all()):
                     skipped.append(key)
                     continue

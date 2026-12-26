@@ -15,7 +15,7 @@ from ..mp.block import BlockState, Block
 from ..mp.core import FieldEmbed
 
 import torch
-import torch.nn.functional as F
+from ..mp.ops import one_hot
 from torch import Tensor
 
 from ..mp.nn.guards import can_inline
@@ -114,7 +114,7 @@ class ClusterEmbed(FieldEmbed):
 
     def forward(self, inputs, ctx):
         x = self.node_proj(super().forward(inputs, ctx).scalar)
-        attrs = F.one_hot(inputs["Za"], num_classes=self.num_elements).to(x.dtype)
+        attrs = one_hot(inputs["Za"], self.num_elements, x.dtype)
         edge = torch.stack((ctx.sender, ctx.receiver))
         cutoff = ctx.cutoff_values.reshape(-1, 1) if ctx.cutoff_values is not None else None
         edge_embed = self.edge_embed(attrs, ctx.rbf, edge)

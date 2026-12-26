@@ -8,6 +8,15 @@ from enerzyme.models import pipeline
 from enerzyme.models.ff import build_model, get_ff_core
 
 
+@pytest.fixture(scope="module", autouse=True)
+def isolate_fullgraph_compilations():
+    # Earlier tests compile the same BaseFFCore.forward with different
+    # backends. Keep Dynamo's ordinary specialization budget for this suite.
+    torch.compiler.reset()
+    yield
+    torch.compiler.reset()
+
+
 def _mace_models(codegen):
     constructor, defaults, layer_params = get_ff_core("mace")
     params = {**defaults, "dim_embedding": 4, "num_rbf": 3, "max_Za": 8, "cutoff_sr": 2.0}

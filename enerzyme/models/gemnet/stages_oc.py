@@ -18,7 +18,7 @@ from ..mp.block import BlockState
 from ..mp.core import Embed
 from ..mp.message.triplet_graph import check_gemnet_edges
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import List, NamedTuple
 
 import torch
@@ -82,7 +82,12 @@ def _tile_indices(main):
 def _geometry_view(ctx):
     # OC computes role-specific radial bases at different cutoffs. Gathering
     # the root radial tensor can otherwise copy gigabytes for atom-atom edges.
-    return ctx.cached("gemnet_oc_geometry", lambda: replace(ctx, rbf=None, cutoff_values=None, cache={}))
+    # Keep the same graph identity but a fresh cache and no radial fields.
+    # Dynamo on older PyTorch cannot inline dataclasses.replace.
+    return ctx.cached("gemnet_oc_geometry", lambda: GraphContext(
+        ctx.receiver, ctx.sender, ctx.num_nodes, vec=ctx.vec, dist=ctx.dist,
+        batch=ctx.batch, inputs=ctx.inputs, key=ctx.key, _origin=ctx._origin,
+    ))
 
 
 @dataclass(frozen=True)
@@ -379,10 +384,12 @@ class GemNetOCEmbed(Embed):
                              angular_a2e=angular3, a2e_other=empty, a2e_edge=empty)
             else:
                 a2e = mixed_graph_triplets(main, ae, indices.atom_to_edge)
-                extra.update(angular_a2e=y_lm0(a2e.angle, self.num_spherical),
-                             a2e_other=a2e.idx_other, a2e_edge=a2e.idx_edge)
-            extra.update(rbf_a2e=self.mlp_rbf_aeint(raw_ae),
-                         radial_a2e=down(self.mlp_cbf_aeint, rbf_main), a2e_sender=ae.sender)
+                extra["angular_a2e"] = y_lm0(a2e.angle, self.num_spherical)
+                extra["a2e_other"] = a2e.idx_other
+                extra["a2e_edge"] = a2e.idx_edge
+            extra["rbf_a2e"] = self.mlp_rbf_aeint(raw_ae)
+            extra["radial_a2e"] = down(self.mlp_cbf_aeint, rbf_main)
+            extra["a2e_sender"] = ae.sender
         if self.edge_atom_interaction:
             if not self.atom_edge_interaction:
                 raw_ae = self._view_basis(ae, self.cutoff_aeaint, root_basis, indices.atom_edge)
@@ -391,17 +398,21 @@ class GemNetOCEmbed(Embed):
                              angular_e2a=angular3, e2a_other=empty, e2a_edge=empty)
             else:
                 e2a = mixed_graph_triplets(ae, main, indices.edge_to_atom)
-                extra.update(angular_e2a=y_lm0(e2a.angle, self.num_spherical),
-                             e2a_other=e2a.idx_other, e2a_edge=e2a.idx_edge)
-            extra.update(rbf_e2a=self.mlp_rbf_eaint(rbf_main), radial_e2a=down(self.mlp_cbf_eaint, raw_ae),
-                         e2a_receiver=ae.receiver)
+                extra["angular_e2a"] = y_lm0(e2a.angle, self.num_spherical)
+                extra["e2a_other"] = e2a.idx_other
+                extra["e2a_edge"] = e2a.idx_edge
+            extra["rbf_e2a"] = self.mlp_rbf_eaint(rbf_main)
+            extra["radial_e2a"] = down(self.mlp_cbf_eaint, raw_ae)
+            extra["e2a_receiver"] = ae.receiver
         if self.atom_interaction:
             if tiled:
                 extra["a2a_tiles"] = IncomingEdges(a2a)
                 radial = torch.cat([_recompute(self._atom_radial, part) for part in a2a.dist.split(32768)])
             else:
                 radial = self.mlp_rbf_aint(self._view_basis(a2a, self.cutoff_aint, root_basis, indices.atom_atom))
-            extra.update(rbf_a2a=radial, a2a_i=a2a.receiver, a2a_j=a2a.sender)
+            extra["rbf_a2a"] = radial
+            extra["a2a_i"] = a2a.receiver
+            extra["a2a_j"] = a2a.sender
 
         h = inputs["atom_embedding"]
         m = self.edge_emb(h, rbf_main, main_i, main_j)

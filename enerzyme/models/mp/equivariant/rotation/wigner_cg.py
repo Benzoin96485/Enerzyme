@@ -7,6 +7,7 @@ Uses Enerzyme ``tace.cartnn.ICTD`` for the direct path; no ``opt_einsum_fx`` req
 from __future__ import annotations
 
 import torch
+from ...ops import one_hot
 from ..cg import wigner_3j
 from .fused import OrderProjection
 from .wigner_quaternion import quaternion_to_rotation_matrix, quaternion_normalize, safe_norm
@@ -14,7 +15,7 @@ from .wigner_quaternion import quaternion_to_rotation_matrix, quaternion_normali
 
 def polar_frame(unit):
     """Complete a unit edge to a right-handed frame with polar y axis."""
-    helper = torch.nn.functional.one_hot(unit.abs().argmin(-1), 3).to(unit)
+    helper = one_hot(unit.abs().argmin(-1), 3, unit.dtype)
     x = torch.nn.functional.normalize(torch.linalg.cross(unit, helper), dim=-1)
     return torch.stack((x, unit, torch.linalg.cross(x, unit)), 1)
 
@@ -80,14 +81,14 @@ class WignerD(OrderProjection):
         self.wigner_type = wigner_type
 
         if wigner_type == "recursive":
-            for l in range(2, lmax + 1):
-                self.register_buffer(f"CG_{l}", wigner_3j(1, l - 1, l, dtype=dtype), persistent=False)
+            for degree in range(2, lmax + 1):
+                self.register_buffer(f"CG_{degree}", wigner_3j(1, degree - 1, degree, dtype=dtype), persistent=False)
         else:
             from ....tace.cartnn import ICTD
 
-            for l in range(lmax + 1):
-                _, _, C, _ = ICTD(l, l, False)
-                self.register_buffer(f"C_{l}", C[0], persistent=False)
+            for degree in range(lmax + 1):
+                _, _, C, _ = ICTD(degree, degree, False)
+                self.register_buffer(f"C_{degree}", C[0], persistent=False)
 
     def edge_frame(self, edge_vector):
         if self.rotation_type == "polar":
@@ -144,7 +145,7 @@ class WignerD(OrderProjection):
 
     def _rotation_to_wigner_matrix_recursive(self, edge_rot_mat, start_lmax, end_lmax):
         return wigner_from_cg(edge_rot_mat, end_lmax, start_lmax,
-                              coefficients=lambda l: getattr(self, f"CG_{l}"))
+                              coefficients=lambda degree: getattr(self, f"CG_{degree}"))
 
     def extra_repr(self):
         return (
@@ -159,12 +160,12 @@ def wigner_from_cg(frame, lmax, start_lmax=0, coefficients=None):
     blocks = [frame.new_ones(batch, 1, 1)]
     if lmax:
         blocks.append(frame)
-    for l in range(2, lmax + 1):
-        cg = (wigner_3j(1, l - 1, l, dtype=frame.dtype, device=frame.device)
-              if coefficients is None else coefficients(l))
+    for degree in range(2, lmax + 1):
+        cg = (wigner_3j(1, degree - 1, degree, dtype=frame.dtype, device=frame.device)
+              if coefficients is None else coefficients(degree))
         left = torch.einsum("abm,eac->ebmc", cg, frame)
         left = torch.einsum("ebmc,ebd->emcd", left, blocks[-1])
-        blocks.append(torch.einsum("emcd,cdn->emn", left, cg) * (2 * l + 1))
+        blocks.append(torch.einsum("emcd,cdn->emn", left, cg) * (2 * degree + 1))
     size = (lmax + 1) ** 2 - start_lmax ** 2
     wigner = frame.new_zeros(batch, size, size)
     offset = 0

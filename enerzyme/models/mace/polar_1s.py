@@ -7,6 +7,7 @@ from e3nn import o3
 from e3nn.nn import Gate, Activation
 from torch.utils.checkpoint import checkpoint, set_checkpoint_early_stop
 
+from ..mp.ops import one_hot
 from ..layers.gto_electrostatics import (
     GaussianMultipoleEnergy,
     GaussianPotentialFeatures,
@@ -283,7 +284,7 @@ class Polar1(nn.Module):
         ):
             raise ValueError("Element missing from the pretrained species table")
         if not grouped:
-            attrs = F.one_hot(ids, 83).to(pos)
+            attrs = one_hot(ids, 83, pos.dtype)
             x = self.embed(attrs)
         delta = pos[recv] - pos[send]
         dist = delta.norm(dim=-1, keepdim=True)

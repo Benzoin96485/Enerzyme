@@ -6,7 +6,7 @@ from . import BaseFFLayer
 from .molecular_blocks import intramolecular_pairs, sparse_pair_tiles
 from ..mp.nn.md_kernels import md_edge_limit
 from .molecular_coulomb import MolecularChargePotential, MolecularCoulombTail
-from ..mp.ops import batch_size_from_counts, scatter_sum
+from ..mp.ops import batch_size_from_counts, scatter_sum, structure_sum
 from ..mp.ops.attention import sparse_head_dot
 from ..mp.ops.scatter import validate_accumulation_precision
 from ..mp.precision_regions import affine_sources, bind_affines
@@ -110,7 +110,7 @@ class ChargeConservationLayer(BaseFFLayer):
         dtype = self._public_dtype.dtype if hasattr(self, "_public_dtype") else Qa.dtype
         if promote:
             Qa = Qa.double()
-        raw_Q = scatter_sum(Qa, batch_seg, size)
+        raw_Q = structure_sum(Qa, batch_seg, size)
         if Q is None: #assume desired total charge zero if not given
             Q = torch.zeros_like(N_per_batch)
         correction = (Q.view(view_shape) - raw_Q) / N_per_batch.view(view_shape).clamp_min(1)
@@ -973,7 +973,5 @@ class AtomicCharge2DipoleLayer(BaseFFLayer):
         super().__init__(input_fields={"Qa", "Ra", "batch_seg", "N"}, output_fields={"M2"})
 
     def get_M2(self, Qa: Tensor, Ra: Tensor, batch_seg: Optional[Tensor]=None, N=None) -> Tensor:
-        if batch_seg is None:
-            batch_seg = torch.zeros(Qa.shape[0], dtype=torch.long, device=Qa.device)
         Pa = Qa.unsqueeze(1) * Ra.view((-1, 3, 1) if Qa.dim() > 1 else (-1, 3))
-        return scatter_sum(Pa, batch_seg, batch_size_from_counts(N))
+        return structure_sum(Pa, batch_seg, batch_size_from_counts(N))

@@ -7,9 +7,35 @@ import torch
 
 from .guards import can_inline
 
+GATHER_SCHEDULES = ("channels_last", "segmented")
+CUDA_CHANNEL_SCHEDULES = ("joint", "grouped", *GATHER_SCHEDULES, "direct", "polynomial")
+CHANNEL_SCHEDULES = (*CUDA_CHANNEL_SCHEDULES, "bmm")
+
 _nvrtc_unavailable = set()
 _edge_limit = ContextVar("enerzyme_md_edge_limit", default=0)
 _enabled = ContextVar("enerzyme_md_kernels", default=None)
+_products = ContextVar("enerzyme_channel_products", default=False)
+_linears = ContextVar("enerzyme_grouped_irrep_linears", default=None)
+_tables = ContextVar("enerzyme_md_tables", default=None)
+
+
+@contextmanager
+def stage_md_tables():
+    """Keep tables alive while warming and capturing one private, frozen model.
+
+    Keep the returned storage alive during replay. Never edit weights through
+    foreign arrays or .data, which bypass PyTorch version checks.
+    """
+    tables = {}
+    token = _tables.set(tables)
+    try:
+        yield tables
+    finally:
+        _tables.reset(token)
+
+
+def staged_tables():
+    return _tables.get()
 
 
 @contextmanager
@@ -22,6 +48,55 @@ def md_inference_kernels(enabled=True, edge_limit=0):
     finally:
         _edge_limit.reset(budget)
         _enabled.reset(token)
+
+
+@contextmanager
+def channel_product_kernels(schedule="joint"):
+    """Opt in to channel contraction for inference or training, including force losses."""
+    if schedule not in CHANNEL_SCHEDULES:
+        raise ValueError("Select a channel product schedule from " + ", ".join(CHANNEL_SCHEDULES))
+    counts = dict(attempts=0, executed=0, launches=0, reordered=0, segmented=0)
+    token = _products.set((schedule, counts))
+    try:
+        yield counts
+    finally:
+        _products.reset(token)
+
+
+@contextmanager
+def grouped_irrep_linears():
+    """Opt in to shared-input e3nn projections on CPU or CUDA, including force training."""
+    counts = dict(attempts=0, executed=0)
+    token = _linears.set(counts)
+    try:
+        yield counts
+    finally:
+        _linears.reset(token)
+
+
+def linear_trial():
+    active = _linears.get()
+    return active if active is not None and allow_eager_kernels() else None
+
+
+def checkpoint_kernel_call(fn):
+    """Use the forward kernel choice each time a checkpoint recomputes a tile."""
+    # A force loss can trigger recomputation more than once and outside
+    # the original context. Avoid capturing unrelated caller context.
+    enabled, products, linears = _enabled.get(), _products.get(), _linears.get()
+
+    def run(data):
+        mode = _enabled.set(enabled)
+        active = _products.set(products)
+        projections = _linears.set(linears)
+        try:
+            return fn(data)
+        finally:
+            _linears.reset(projections)
+            _products.reset(active)
+            _enabled.reset(mode)
+
+    return run
 
 
 def md_edge_limit(edge_count):
@@ -39,11 +114,57 @@ def allow_eager_kernels():
 
 def md_kernel_settings():
     """Execution context for offline policy checks, including explicit opt-out."""
-    return dict(enabled=_enabled.get(), edge_limit=_edge_limit.get())
+    settings = dict(enabled=_enabled.get(), edge_limit=_edge_limit.get())
+    if _linears.get() is not None:
+        settings["grouped_irrep_linears"] = True
+    if _products.get():
+        settings["channel_products"] = _products.get()[0]
+    return settings
 
 
 def md_cuda_enabled(x):
-    return (_enabled.get() is True and x.is_cuda and torch.version.cuda is not None
+    return _enabled.get() is True and _cuda_enabled(x)
+
+
+def channel_schedule():
+    active = _products.get()
+    return active[0] if active else "joint"
+
+
+def _product_event(launches=None, *, reordered=False, segmented=False, shared_right=False, packed_cg=False,
+                   polynomial=False):
+    active = _products.get()
+    if active:
+        counts = active[1]
+        if launches is None:
+            counts["attempts"] += 1
+            if polynomial:
+                counts["polynomial_attempts"] = counts.get("polynomial_attempts", 0) + 1
+        else:
+            counts["executed"] += 1
+            counts["launches"] += launches
+            counts["reordered"] += int(reordered)
+            counts["segmented"] += int(segmented)
+            if shared_right:
+                counts["shared_right"] = counts.get("shared_right", 0) + 1
+            if packed_cg:
+                counts["packed_cg"] = counts.get("packed_cg", 0) + 1
+            if polynomial:
+                counts["polynomial"] = counts.get("polynomial", 0) + 1
+
+
+def channel_kernel_enabled(x, training, *, planned=False, portable=False):
+    if (planned or _products.get()) and allow_eager_kernels():
+        if portable and x.device.type == "cpu":
+            return (x.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled("cpu")
+                    and getattr(torch.autograd.forward_ad, "_current_level", 0) < 0
+                    and not torch._C._are_functorch_transforms_active())
+        return _cuda_enabled(x)
+    return not portable and not training and md_cuda_enabled(x)
+
+
+def _cuda_enabled(x):
+    return (x.is_cuda and torch.version.cuda is not None
             and x.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled()
             and getattr(torch.autograd.forward_ad, "_current_level", 0) < 0
             and not torch._C._are_functorch_transforms_active())

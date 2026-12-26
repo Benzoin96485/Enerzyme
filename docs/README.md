@@ -5,6 +5,7 @@
 | Goal | Guide |
 | --- | --- |
 | Install the package | [Installation and optional dependencies](getting_started/installation.rst) |
+| Evaluate a proposed network | [Source rules, labels, contacts and timing](user_guide/models/recipe_assessment.rst) |
 | Try a check on CPU | [Compare forces on three water structures](user_guide/models/recipe_certification.rst) |
 | Compare published and converted weights on the same poses | [MACE-POLAR and SO3LR-Tauri](getting_started/pretrained_md.rst#check-rotations-before-a-long-simulation) |
 | Configure a known architecture | [Named models and compiler options](user_guide/models/named_models.rst) |

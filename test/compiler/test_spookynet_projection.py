@@ -98,7 +98,7 @@ def test_spookynet_projection_late_hooks():
     with local.register_forward_pre_hook(shift_rbf), radial.register_forward_hook(shift_p):
         with patch.object(fusion, "project_radial_group", wraps=fusion.project_radial_group) as grouped:
             actual = _train(model)
-        assert len(grouped.call_args.args[1]) == 3
+        grouped.assert_not_called()
         reference = _train(fusion.compile_layers(model, enabled=False))
     assert calls == [local, radial] * 2
     torch.testing.assert_close(actual, reference, rtol=1e-9, atol=1e-9)

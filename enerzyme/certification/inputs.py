@@ -3,6 +3,7 @@
 import pickle
 import random
 from contextlib import contextmanager
+from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 
@@ -27,22 +28,25 @@ def _construction(seed):
 
 
 def _definition(source, ff_id):
-    from ..models.mp.recipe.ir import check_recipe, load_model_document
+    from ..models.mp.recipe.ir import check_recipe, load_model_document, modelhub_entry
     from ..models.presets import get_architecture
 
-    path = Path(source)
-    if path.is_file():
+    if isinstance(source, dict):
+        spec = deepcopy(source)
+        entry = modelhub_entry(spec, ff_id, allow_named=True)
+    else:
+        path = Path(source)
+        if not path.is_file():
+            if path.suffix or path.parent != Path("."):
+                raise FileNotFoundError(path)
+            return get_architecture(str(source)).name, None, None
         spec, entry = load_model_document(path, ff_id)
-        if entry is None:
-            check_recipe(spec)
-            params = dict(recipe=spec, dim_embedding=spec["channels"], num_rbf=spec["num_rbf"],
-                          cutoff_sr=spec["cutoff"], max_Za=94)
-            return "recipe", None, params
+    if entry is not None:
         return entry["architecture"], entry.get("layers"), entry.get("build_params")
-    if path.suffix or path.parent != Path("."):
-        raise FileNotFoundError(path)
-    name = get_architecture(str(source)).name
-    return name, None, None
+    check_recipe(spec)
+    params = dict(recipe=spec, dim_embedding=spec["channels"], num_rbf=spec["num_rbf"],
+                  cutoff_sr=spec["cutoff"], max_Za=94)
+    return "recipe", None, params
 
 
 def _weights(path):
@@ -59,7 +63,9 @@ def _weights(path):
         info = _convert_lightning_state_dict(info)
     if "model_state_dict" not in info:
         state = info.get("state_dict", info.get("state", info))
-        info = dict(model_state_dict=state)
+        if state is info and isinstance(info.get("model"), dict):
+            state = info["model"]
+        info = dict(model_state_dict=state) if state is info else dict(info, model_state_dict=state)
     state = info["model_state_dict"]
     if not isinstance(state, dict) or not all(isinstance(k, str) and torch.is_tensor(v) for k, v in state.items()):
         raise ValueError("Expected a tensor state_dict.")
@@ -125,11 +131,52 @@ def _check_state(model, state):
             raise ValueError(f"Conflicting checkpoint values for a shared tensor ({other}, {name}).")
 
 
-def _load_checkpoint(model, checkpoint, *, weights, dtype):
+def _fit_record(model, info):
+    """Read optional fit metadata once. Frame IDs never become model inputs or weights."""
+    import numpy as np
+    import torch
+
+    fit = {k: info[k] for k in ("seed", "step") if type(info.get(k)) is int and info[k] >= 0}
+    splits = {}
+    for name in ("train", "valid"):
+        ids = info.get(name)
+        if isinstance(ids, (tuple, list)) and all(type(i) is int for i in ids):
+            if not all(-(2**63) <= i < 2**63 for i in ids):
+                raise ValueError(f"{name} IDs must fit in signed 64-bit integers.")
+            ids = torch.tensor(ids, dtype=torch.long)
+        if (not torch.is_tensor(ids) or ids.device.type != "cpu" or ids.layout != torch.strided
+                or ids.ndim != 1 or ids.dtype == torch.bool or ids.is_floating_point() or ids.is_complex()
+                or ids.is_quantized):
+            continue
+        if ids.dtype == torch.uint64 and (ids.numpy() > np.iinfo(np.int64).max).any():
+            raise ValueError(f"{name} IDs must fit in signed 64-bit integers.")
+        ordered = ids.long().sort().values
+        splits[name] = ordered
+        fit[name] = dict(count=len(ids), sha256=tensor_digest([("index", ordered)]))
+    if len(splits) == 2:
+        fit["train_valid_overlap"] = int(np.intersect1d(splits["train"].numpy(), splits["valid"].numpy()).size)
+    if splits:
+        model._certification_splits = splits
+    return fit
+
+
+def _load_checkpoint(model, checkpoint, *, weights, dtype, normalization=None, fit=None):
     """Apply the same strict storage and EMA rules to all offline diagnostics."""
     from ..models.compat import upgrade_checkpoint
 
     info = upgrade_checkpoint(model, _weights(checkpoint))
+    if fit is not None:
+        fit.update(_fit_record(model, info))
+    if normalization is not None:
+        import math
+        import torch
+
+        for key in ("std", "mean"):
+            value = info.get(key)
+            if torch.is_tensor(value) and value.numel() == 1:
+                value = value.item()
+            if type(value) in (int, float) and math.isfinite(value):
+                normalization[key] = float(value)
     state = info["model_state_dict"]
     if dtype is None:
         _match_storage(model, state)
@@ -159,7 +206,7 @@ def _load_checkpoint(model, checkpoint, *, weights, dtype):
 
 def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device="cpu",
                weights="inference", block_backend=None, test_mode=False):
-    """Build an eval model from a preset, Modelhub YAML or standalone recipe.
+    """Build an eval model from a preset, Modelhub or standalone recipe (file or mapping).
 
     Select either a checkpoint or an explicit initialization seed. By default
     keep the checkpoint's floating precision and use EMA when available, as
@@ -170,7 +217,18 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
     block_backend overrides the named preset's execution setting. Set
     test_mode=True for the test_only and test_exclude branches used by
     the predict command. This is distinct from Module.eval().
+
+    Replacing tensors in the returned module invalidates the recorded
+    fit and normalization. Load a new checkpoint here to bind its metadata.
     """
+    model = _load_model(source, checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed, dtype=dtype,
+                        device=device, weights=weights, block_backend=block_backend, test_mode=test_mode)
+    model._certification_tensors_sha256 = model_digest(model)
+    return model
+
+
+def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode):
+    """A fresh private model can go straight into its first assessment."""
     import torch
 
     from ..models.pipeline import build_model
@@ -197,17 +255,27 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
     with _construction(105 if init_seed is None else init_seed):
         model = build_model(name, layers, params, verbose=0)
     label = f"untrained, seed {init_seed}"
+    normalization, fit = {}, {}
     if checkpoint is not None:
-        label = _load_checkpoint(model, checkpoint, weights=weights, dtype=dtype)
+        label = _load_checkpoint(model, checkpoint, weights=weights, dtype=dtype, normalization=normalization, fit=fit)
     model = model.to(device=device, dtype=dtype).eval()
     if test_mode:
         if not hasattr(model, "test_mode"):
             raise ValueError("This model has no prediction test mode.")
         model.test_mode = True
     model._certification_source = dict(architecture=name, weights=label)
+    if fit:
+        model._certification_source["fit"] = fit
+    if normalization:
+        model._certification_source["normalization"] = normalization
     if get_architecture(name).family not in ("recipe", "wrapper"):
         model._certification_source["block_backend"] = "recipe" if hasattr(model, "block_recipe") else "native"
-    if Path(source).is_file():
+    if isinstance(source, dict):
+        import yaml
+
+        payload = yaml.safe_dump(source, sort_keys=True).encode()
+        model._certification_source.update(config_sha256=sha256(payload).hexdigest(), ff_id=ff_id)
+    elif Path(source).is_file():
         model._certification_source.update(config_sha256=sha256(Path(source).read_bytes()).hexdigest(), ff_id=ff_id)
     return model
 
@@ -236,6 +304,57 @@ def _real(value, field):
     return x
 
 
+_ATOM_INPUTS = ("Q_init_a", "S_init_a", "cluster_ids", "hoh_o_mask")
+_GRAPH_INPUTS = ("Q", "S")
+_AUX_INPUTS = (*_ATOM_INPUTS, *_GRAPH_INPUTS)
+
+
+def _npz_inputs(data, frames, atoms, *, fixed=False, source_ids=None):
+    """Separate shared from per-frame network inputs without expanding arrays."""
+    import numpy as np
+
+    if source_ids is not None and "index" in data.files:
+        ids = data["index"]
+        if ids.shape != (frames,) or ids.dtype.kind not in "iu":
+            raise ValueError("Expected one integer source index per NPZ frame.")
+        source_ids["index"] = ids
+
+    # Both NPZ readers rebuild a single graph per frame. Never turn
+    # independent molecules in a packed batch into interacting neighbors.
+    if "N" in data.files:
+        counts = data["N"]
+        if (counts.shape not in ((), (1,), (1, 1), (frames,), (frames, 1))
+                or counts.dtype.kind not in "iu" or not np.all(counts == atoms)):
+            raise ValueError("Expected one molecule per NPZ frame with N equal to the number of atoms.")
+    if "batch_seg" in data.files:
+        segments = data["batch_seg"]
+        if (segments.shape not in ((atoms,), (1, atoms), (frames, atoms))
+                or segments.dtype.kind not in "iu" or np.any(segments)):
+            raise ValueError("Expected one molecule per NPZ frame with zero batch_seg for every atom.")
+
+    shared, columns = {}, {}
+    for name in _AUX_INPUTS:
+        if name not in data.files:
+            continue
+        value = data[name]
+        shape = (atoms,) if name in _ATOM_INPUTS else ()
+        if not shape and value.shape == (frames, 1):
+            value = value[:, 0]
+        if value.shape == shape:
+            shared[name] = value
+        elif value.shape == (1, *shape):
+            shared[name] = value[0]
+        elif value.shape != (frames, *shape):
+            raise ValueError(f"Expected {name} with shape {shape} or {(frames, *shape)}.")
+        elif not fixed:
+            columns[name] = value
+        elif frames and np.all(value == value[0]):
+            shared[name] = value[0]
+        else:
+            raise ValueError(f"Contact and swap probes require fixed {name} throughout the trajectory.")
+    return shared, columns
+
+
 def molecular_graph(data):
     """Normalize one molecule or a fixed graph without modifying its tensors.
 
@@ -246,8 +365,7 @@ def molecular_graph(data):
     """
     import torch
 
-    allowed = {"Ra", "Za", "idx_i", "idx_j", "offsets", "N", "batch_seg", "Q", "S", "hoh_o_mask",
-               "Q_init_a", "S_init_a", "cluster_ids"}
+    allowed = {"Ra", "Za", "idx_i", "idx_j", "offsets", "N", "batch_seg", *_AUX_INPUTS}
     if not isinstance(data, dict) or not {"Ra", "Za"} <= data.keys() or data.keys() - allowed:
         raise ValueError("Expected one graph with Ra, Za and no unsupported input fields.")
     x, z = _real(data["Ra"], "Ra"), _indices(data["Za"], "Za")
@@ -276,6 +394,15 @@ def molecular_graph(data):
     if offsets.shape != (len(i), 3):
         raise ValueError("Expected one Cartesian offset per directed edge.")
     graph = dict(Ra=x, Za=z, N=[n], batch_seg=batch, idx_i=i, idx_j=j, offsets=offsets)
+    graph.update(_aux_inputs(data, z))
+    return graph
+
+
+def _aux_inputs(data, z):
+    """Validate shared fields on graphs and at interpolated contact geometries."""
+    import torch
+
+    graph, n = {}, len(z)
     if "cluster_ids" in data:
         labels = _indices(data["cluster_ids"], "cluster_ids")
         if len(labels) != n or labels.min() < 0:
@@ -293,7 +420,7 @@ def molecular_graph(data):
                 ((roles == 0) | ((roles == 1) & (z == 8))).all()):
             raise ValueError("hoh_o_mask must be binary, match Za and mark only water oxygen atoms.")
         graph["hoh_o_mask"] = roles.bool().clone()
-    for key in ("Q", "S"):
+    for key in _GRAPH_INPUTS:
         if key in data:
             value = _real(data[key], key)
             if value.numel() != 1:
@@ -322,3 +449,31 @@ def tensor_digest(items):
         raw = data.view(torch.uint8)
         h.update(raw.numpy())
     return h.hexdigest()
+
+
+def edge_multiset_digest(graph, *, input_dtype=None):
+    """Check input overlap only. Preserve every directed edge and its image.
+
+    Sort a private view of the normalized CPU graph. Offset bytes break
+    ties between parallel edges. With input_dtype, compare the values
+    after the model input cast and identify both signs of zero. These
+    keys must never select a kernel or replace an ordered input digest.
+    """
+    import numpy as np
+    import torch
+
+    tensors = {k: v for k, v in graph.items() if torch.is_tensor(v)}
+    if input_dtype is not None:
+        for name, tensor in tensors.items():
+            if tensor.is_floating_point():
+                x = tensor.detach().to(dtype=input_dtype)
+                tensors[name] = x.masked_fill(x == 0, 0.)
+    keys = [tensors["idx_j"].numpy(), tensors["idx_i"].numpy()]
+    if "offsets" in tensors:
+        offsets = tensors["offsets"].detach().contiguous()
+        keys.insert(0, offsets.numpy().view(f"V{3 * offsets.element_size()}").reshape(-1))
+    order = torch.from_numpy(np.lexsort(keys))
+    for key in ("idx_i", "idx_j", "offsets"):
+        if key in tensors:
+            tensors[key] = tensors[key].index_select(0, order)
+    return tensor_digest(tensors.items())

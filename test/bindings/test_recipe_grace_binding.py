@@ -87,7 +87,12 @@ def test_joint_replay_keeps_both_radial_slices_and_live_indicator(exchange):
     expected = evaluate(native, batch)
     report = explain_rewrites(model, algebra=True)
     compile_layers(model, policy=FusionPolicy(algebra=True))
-    assert model.layer_plan.recipe_search.describe() == report
+    lowered = model.layer_plan.recipe_search.describe()
+    packed = lowered["candidates"].pop(0)
+    assert packed["operations"] == ["packed_cg"] and packed["sites"]
+    moments = lowered["candidates"].pop(0)
+    assert moments["operations"] == ["receiver_moments_bmm"] and len(moments["sites"]) == 2
+    assert lowered == report
     with trace_fusions() as events:
         evaluate(model, batch)
     row = next(r for r in events if
@@ -103,6 +108,33 @@ def test_joint_replay_keeps_both_radial_slices_and_live_indicator(exchange):
     torch.testing.assert_close(result, expected, atol=1e-10, rtol=1e-10)
     torch.testing.assert_close([p.grad for p in model.parameters()], [p.grad for p in native.parameters()],
                                atol=1e-9, rtol=1e-9)
+
+
+def test_receiver_moments_skip_empty_native_ladder():
+    native, model = _pair("custom-2L")
+    batch = make_batch(random_molecules(43, [4]))
+    compile_layers(model, policy=FusionPolicy(algebra=True))
+    with trace_fusions() as events:
+        evaluate(model, batch)
+    row, = (r for r in events if r["workload"].get("operations") == ["receiver_moments_bmm"])
+    assert row["edge_kernel"] and row["workload"]["moment_degree"] == 3
+    record = dict(row, verified=True, plain_ms=[2.] * 3, candidate_ms=[1.] * 3, first_ms=1.)
+    compile_layers(model, policy=FusionPolicy(dict(format=FORMAT, records=[record], algebra=True)))
+    with trace_fusions() as events:
+        actual = evaluate(model, batch)
+    selected, = (r for r in events if r["selected"])
+    assert selected["workload"] == row["workload"] and selected["backend_workspace_bytes"] > 0
+    torch.testing.assert_close(actual, evaluate(native, batch), atol=1e-10, rtol=1e-10)
+    torch.testing.assert_close([p.grad for p in model.parameters()], [p.grad for p in native.parameters()],
+                               atol=1e-9, rtol=1e-9)
+
+    # Empty graphs run the native ladder before reaching the bound program.
+    isolated = make_batch(random_molecules(43, [1]))
+    with trace_fusions() as events:
+        actual = evaluate(model, isolated)
+    assert not any(r["workload"]["rule"] == "recipe_contractions" for r in events)
+    torch.testing.assert_close(actual, evaluate(native, isolated), atol=1e-10, rtol=1e-10)
+    assert model.blocks[0].atomic.embed.weight.grad is None
 
 
 def test_species_bias_is_invariant_only():

@@ -1,4 +1,4 @@
-"""Calibrated node-only rewrites on unmeasured neighbor counts."""
+"""Transferring node rewrites and measured kernels to other neighbor counts."""
 
 import pytest
 import torch
@@ -49,6 +49,52 @@ def decide(active, destination=None, *, workspace=0):
         workspace,
         node_local=True,
     )
+
+
+def test_angular_transfer_requires_joint_brackets_and_a_fixed_receiver_width():
+    def graph(edges, paths, degree=6):
+        return event(edges, angular_degree=degree, layout=[[edges, paths]] * 2, operations=["angular_bmm"])
+
+    low, high = measured(graph(24, 90)), measured(graph(28, 110))
+    policy = FusionPolicy(dict(format=FORMAT, algebra=True, interpolate_edges=True, records=[low, high]))
+
+    def trial(*args, live=True):
+        return policy.decide(low["target"], graph(*args)["workload"], 0, edge_kernel=live)
+
+    ok, reason, cost = trial(26, 100)
+    assert ok and reason == "between measured edge and triplet counts"
+    assert cost.source_edges == (24, 28) and cost.source_triplets == (90, 110)
+    assert not trial(26, 100, live=False)[0]
+    for outside in ((26, 100, 7), (26, 100, 5), (26, 110), (28, 100), (26, 88), (26, 130)):
+        assert not trial(*outside)[0]
+
+
+def test_edge_kernels_require_live_eligibility_and_confirmed_measurements_on_both_sides():
+    low = measured(event(24), .5)
+    high = measured(event(28))
+
+    def trial(*records, edges=26, live=True, enabled=True, skipped=(), **changes):
+        profile = dict(format=FORMAT, algebra=True, interpolate_edges=enabled, records=list(records),
+                       skipped=list(skipped))
+        active = FusionPolicy(profile)
+        return active.decide(low["target"], event(edges, **changes)["workload"], 0, edge_kernel=live)
+
+    ok, reason, cost = trial(low, high)
+    assert ok and reason == "between measured edge counts"
+    assert cost.source_edges == (24, 28) and cost.saving_ms == .5
+    assert trial(low, high, edges=28)[1] == "measured saving"
+    assert not trial(low, high, enabled=False)[0]
+    assert not trial(low, high, live=False)[0]
+    assert not trial(low, high, edges=22)[0]
+    assert not trial(low, high, edges=29)[0]
+    assert not trial(low, high, nodes=7)[0]
+    assert not trial(low, high, layout=[[26, 1], [26, 0]])[0]
+    assert not trial(low, high, trainable=[False])[0]
+    assert not trial(low, dict(high, verified=False))[0]
+    assert not trial(low, dict(high, target={"device": "other"}))[0]
+    assert not trial(low, high, high)[0]
+    assert not trial(low, high, skipped=[dict(event(27), reason="unstable")])[0]
+    assert not trial(low, dict(high, peak_extra_bytes=2**30))[0]
 
 
 def test_node_replay_requires_strict_guards_and_independent_confirmation():
@@ -174,3 +220,35 @@ def test_actual_training_graph_reuses_only_proven_node_rewrites(
     )
     assert [e["workload"] for e in traces if e["selected"]] == [local["workload"]]
     assert find(traces, node_ops)["reason"] == "exact workload preferred"
+
+
+def test_projection_with_edge_weights_requires_bracketing_and_excludes_mixed_graphs():
+    source = CONFIG / "recipes/weighted_paths.yaml"
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(241)
+        net = build("recipe", *recipe_pipeline(source)).double()
+    # All pairs inside the radius. Each geometry has six nodes.
+    def batch(sizes):
+        data = make_batch(random_molecules(19, sizes), torch.double)
+        data["Ra"] = (data["Ra"].detach() * .25).requires_grad_()
+        return data
+
+    def find(rows):
+        return next(r for r in rows if r["workload"].get("operations") == ["project_uvu"])
+
+    def run(sizes, profile=None):
+        return _step(net, batch(sizes), torch.double, FusionPolicy(profile, algebra=True))
+
+    lo, hi = [run(sizes)[1] for sizes in ([3, 3], [6])]
+    reference, middle = run([2, 4])
+    assert all(find(rows)["edge_kernel"] for rows in (lo, middle, hi))
+    assert [find(rows)["workload"]["shape"][0] for rows in (lo, middle, hi)] == [12, 14, 30]
+    mixed = [r for r in lo if "degree_modulate_sum" in r["workload"].get("operations", ())]
+    assert mixed and all(not r.get("edge_kernel") for r in mixed)
+    endpoints = [measured(find(rows)) for rows in (lo, hi)]
+    profile = dict(format=FORMAT, algebra=True, interpolate_edges=True, records=endpoints, skipped=[])
+    actual, events = run([2, 4], profile)
+    assert find(events)["selected"] and find(events)["source_edges"] == [12, 30]
+    torch.testing.assert_close(actual, reference)
+    profile["records"] = endpoints[:1]
+    assert not find(run([2, 4], profile)[1])["selected"]

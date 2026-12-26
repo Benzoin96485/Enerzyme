@@ -259,3 +259,32 @@ def test_pretrained_rotations_cli_and_saved_pose_comparison(monkeypatch, tmp_pat
         assert not fail.exists()
     with pytest.raises(SystemExit, match="2"):
         command(monkeypatch, *base, "--output", changed)
+
+
+def test_tauri_rotations_require_the_same_long_range_cutoff(monkeypatch, tmp_path, capsys):
+    from ase import Atoms
+    from ase.calculators.lj import LennardJones
+    from ase.io import write
+    from enerzyme.diagnostics import trajectory
+
+    monkeypatch.setattr(trajectory, "calculator", lambda args: LennardJones())
+    src = tmp_path / "molecule.extxyz"
+    write(src, Atoms("HH", positions=[[0, 0, 0], [1.2, 0, 0]]))
+    weights = tmp_path / "example.npz"
+    weights.write_bytes(b"example")
+    base = ("pretrained", "rotations", "--checkpoint", weights, "--model", "so3lr-tauri-s-2606",
+            "--rotations", 2, src)
+    original, other, failed = (tmp_path / name for name in ("a.json", "b.json", "invalid.json"))
+    assert command(monkeypatch, *base, "--output", original, "--cutoff", 12) == 0
+    assert command(monkeypatch, *base, "--reference", original, "--output", other, "--cutoff", 12) == 0
+    result = json.loads(other.read_text())
+    assert result["reference"]["lr_cutoff"] == result["lr_cutoff"] == 12
+    for cutoff in (12, None):
+        record = json.loads(original.read_text())
+        if cutoff is None:
+            record.pop("lr_cutoff")
+            original.write_text(json.dumps(record))
+        with pytest.raises(SystemExit, match="2"):
+            command(monkeypatch, *base, "--reference", original, "--output", failed)
+        assert "same long-range cutoff" in capsys.readouterr().err
+        assert not failed.exists()

@@ -7,7 +7,6 @@ the live tables, including shared grids and fused sampling after concat.
 """
 
 from copy import deepcopy
-from dataclasses import asdict
 
 import torch
 
@@ -50,13 +49,6 @@ def _change(spec, programs, order):
     return updated, changes
 
 
-def _description(program):
-    result = asdict(program)
-    if not program.fixed_inputs:
-        result.pop("fixed_inputs")
-    return result
-
-
 def _sections(model, binding, spec, original, updated):
     """Yield actual modules after checking that only quadrature metadata can change."""
     called = owners(binding, spec) if binding else None
@@ -72,15 +64,16 @@ def _sections(model, binding, spec, original, updated):
             module = model.get_submodule(next(iter(routes)))
         else:
             paths = None
-            module = model.blocks[i].fn
+            block = model.blocks[i]
+            module = block.fn
             plan_info = model.recipe_plan
             options = dict(optimize=plan_info["optimize"], fuse_edges=plan_info["fuse_edges"])
             before, _ = plan(before, **options)
             after, _ = plan(after, **options)
             saved = plan_info["blocks"][key]
-            if saved["program"] != _description(before):
+            if not (saved["program"] == before.describe() == getattr(block, "_recipe_program", None)):
                 raise ValueError(f"Source and compiled grid program differ at {key}.")
-            saved["program"] = _description(after)
+            saved["program"] = block._recipe_program = after.describe()
         for a, b in zip(before.ops, after.ops, strict=True):
             same = (a.outputs, a.kind, a.inputs) == (b.outputs, b.kind, b.inputs)
             if not same or (a.kind not in ("s2_grid", "s2_project") and a.literal != b.literal):

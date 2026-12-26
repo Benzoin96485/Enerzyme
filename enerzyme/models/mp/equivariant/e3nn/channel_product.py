@@ -68,14 +68,17 @@ class WeightedSphericalChannels(nn.Module):
         if basis.shape[0] == 0:
             # The literal zero-edge lift and scatter have no gradient edges.
             return basis.new_zeros((0 if num_nodes is None else num_nodes, self.output_width))
-        scales = weights.reshape(basis.shape[0], self.mul, -1)
+        # One split and one unbind have a single packed pullback each.
+        # Independent slices would zero-fill a full gradient per irrep.
+        components = basis.split([s.stop - s.start for s in self.component_slices], -1)
+        gates = weights.reshape(basis.shape[0], self.mul, -1).unbind(-1)
         pieces = []
-        for index, slc in enumerate(self.component_slices):
-            gate = scales[:, :, index if self.weight_individual_irreps else 0]
+        for index, component in enumerate(components):
+            gate = gates[index if self.weight_individual_irreps else 0]
             if receiver is None:
-                values = (gate.unsqueeze(-1) * basis[:, slc].unsqueeze(1)).flatten(1)
+                values = (gate.unsqueeze(-1) * component.unsqueeze(1)).flatten(1)
             else:
-                values = outer_sum(gate, basis[:, slc], receiver, num_nodes)
+                values = outer_sum(gate, component, receiver, num_nodes)
             pieces.append(values)
         return torch.cat(pieces, dim=-1)
 

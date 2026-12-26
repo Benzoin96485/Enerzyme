@@ -84,14 +84,25 @@ class NativeMolecularCalculator(_MolecularNeighborCalculator):
             atoms.info.get("multiplicity", atoms.info.get("spin", 1))
         ) - 1
 
-    def _store_attention(self, edges):
+    def _can_pair(self, tables, nodes, edges):
+        # Compact graph and feature offsets use signed 32-bit indices.
+        # At most 256 features per node or undirected pair.
+        return (self.paired_attention and tables is not None
+                and MIN_PAIRED_EDGES <= edges < 2**24 and nodes < 2**23)
+
+    def _store_attention(self, edges, *, paired=False):
         if self.attention_mode != "auto":
             return self.attention_mode == "store"
         if self.device.type != "cuda" or (self._store_failed_edges is not None
                                           and edges >= self._store_failed_edges):
             return False
-        # Allow for attention activations, coordinate gradients and the rest of the model.
-        bytes_per_edge = (16 * len(self.model.layers) * self.model.embedding.embedding_dim
+        # Paired execution stores two filter streams per undirected pair
+        # and reduces messages directly into nodes. Reserve four full
+        # feature rows per directed edge per layer for these filters,
+        # their pullbacks and temporaries. This is a scheduling estimate,
+        # so the allocation-failure retry still applies.
+        rows_per_edge = 4 if paired else 16
+        bytes_per_edge = (rows_per_edge * len(self.model.layers) * self.model.embedding.embedding_dim
                           * self.model.embedding.weight.element_size())
         free, _ = torch.cuda.mem_get_info(self.device)
         reusable = torch.cuda.memory_reserved(self.device) - torch.cuda.memory_allocated(self.device)
@@ -144,13 +155,11 @@ class NativeMolecularCalculator(_MolecularNeighborCalculator):
         rows = min(len(self.atoms), self.model.grouped_rows)
         return species <= 8 and rows * max(16 * 65 * species, 16 * 512) < 2**31
 
-    def _energy_forces(self, z, pos, send, recv, store, grouped=False):
+    def _energy_forces(self, z, pos, send, recv, store, grouped=False, *, tables=None):
         kwargs = {} if self.attention_mode is None else {
-            "checkpoint_attention": not store, "attention_tables": self._attention_tables(z)
+            "checkpoint_attention": not store, "attention_tables": tables
         }
-        # The compact graph and Triton pointer offsets use signed 32-bit indices.
-        if (store and self.paired_attention and kwargs.get("attention_tables") is not None
-                and MIN_PAIRED_EDGES <= len(send) < 2**24 and len(z) < 2**24):
+        if store and self._can_pair(tables, len(z), len(send)):
             from ..models.so3krates.tauri_attention import PairLayout
             kwargs["pair_layout"] = PairLayout.from_reciprocal_edges(send, recv, len(z))
         if grouped:
@@ -168,11 +177,13 @@ class NativeMolecularCalculator(_MolecularNeighborCalculator):
         with torch.enable_grad():
             pos = torch.tensor(xyz, device=self.device, dtype=self.position_dtype, requires_grad=True)
             send, recv = self._short_edges(xyz, pos)
-            store = self._store_attention(send.numel())
+            tables = self._attention_tables(z) if self.attention_mode is not None else None
+            paired = self._can_pair(tables, len(z), len(send))
+            store = self._store_attention(len(send), paired=paired)
             grouped = self._use_grouped(send.numel())
             retry = False
             try:
-                energy, q, forces = self._energy_forces(z, pos, send, recv, store, grouped)
+                energy, q, forces = self._energy_forces(z, pos, send, recv, store, grouped, tables=tables)
             except torch.cuda.OutOfMemoryError:
                 if grouped:
                     self._grouped_failed_edges = send.numel()
@@ -183,7 +194,7 @@ class NativeMolecularCalculator(_MolecularNeighborCalculator):
                 retry = True
             if retry:
                 # Leave the exception scope before retrying to release the failed graph.
-                energy, q, forces = self._energy_forces(z, pos, send, recv, False)
+                energy, q, forces = self._energy_forces(z, pos, send, recv, False, tables=tables)
         self.results = dict(
             energy=energy.item(),
             free_energy=energy.item(),

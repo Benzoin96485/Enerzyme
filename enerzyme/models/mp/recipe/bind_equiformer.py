@@ -11,6 +11,10 @@ from .irreps_templates import harmonics, make_spec, radial
 from .lower import lower
 
 
+# The radial offset belongs to the depthwise product even in a split program.
+IMPLICIT_BINDINGS = {"irreps_depthwise": ("offset",)}
+
+
 def _types(tp):
     return list(dict.fromkeys(str(ir) for _, ir in tp.irreps_out))
 
@@ -270,7 +274,8 @@ def step(stage, layer, ctx, edge, *inputs, batch=None):
         return None
     options = {"sh": edge} if stage.recipe_angular else {}
     if getattr(layer, "drop_path", None) is not None:
-        options.update(batch=batch, num_graphs=batch_size_from_counts(ctx.inputs.get("N")))
+        options["batch"] = batch
+        options["num_graphs"] = batch_size_from_counts(ctx.inputs.get("N"))
     (value,) = _fn(stage, ctx)(
         stage,
         extra=inputs,

@@ -29,6 +29,17 @@ def scalar_0e_dim(irreps: Union[str, Irreps, None]) -> Optional[int]:
     return sum(mul for mul, irr in ir if irr.l == 0 and irr.p == 1)
 
 
+@torch.compiler.assume_constant_result
+def _trace_scalar_layout(irreps):
+    """Parse the immutable layout outside Dynamo, including on PyTorch 2.5."""
+    ir = Irreps(irreps)
+    return ir.dim, tuple((s.start, s.stop) for s, (_, rep) in zip(ir.slices(), ir)
+                         if rep.l == 0 and rep.p == 1)
+
+
+_scalar_layout = _trace_scalar_layout
+
+
 def extract_scalar_0e(
     atom_feature: Tensor, irreps: Union[str, Irreps, None]
 ) -> Tensor:
@@ -39,21 +50,14 @@ def extract_scalar_0e(
     """
     if irreps is None:
         return atom_feature
-    ir = Irreps(irreps)
-    if atom_feature.shape[-1] != ir.dim:
+    width, slices = _scalar_layout(irreps)
+    if atom_feature.shape[-1] != width:
         raise ValueError(
-            f"atom_feature last dim {atom_feature.shape[-1]} != irreps.dim {ir.dim}"
+            f"atom_feature last dim {atom_feature.shape[-1]} != irreps.dim {width}"
         )
-    pieces = []
-    offset = 0
-    for mul, irr in ir:
-        width = mul * irr.dim
-        if irr.l == 0 and irr.p == 1:
-            pieces.append(atom_feature[..., offset : offset + width])
-        offset += width
-    if not pieces:
-        raise ValueError(f"No scalar (0e) channels in irreps {ir}")
-    return torch.cat(pieces, dim=-1)
+    if not slices:
+        raise ValueError(f"No scalar (0e) channels in irreps {irreps}")
+    return torch.cat([atom_feature[..., start:stop] for start, stop in slices], dim=-1)
 
 
 def linear_out_irreps(irreps: Irreps, target_irreps: Irreps) -> Irreps:

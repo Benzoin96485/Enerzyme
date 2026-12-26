@@ -79,6 +79,47 @@ def test_vector_distance_keeps_contact_length_and_mixed_derivatives(dtype):
     torch.testing.assert_close(actual, reference)
 
 
+@pytest.mark.parametrize("dtype", [torch.int32, torch.int64])
+def test_repeated_coordinate_rows_have_reproducible_cpu_gradients(dtype):
+    layer = DistanceLayer()
+    layer.with_vector_on()
+    rng = torch.Generator().manual_seed(291)
+    atoms, edges = 545, 19772
+    x = torch.randn(atoms, 3, generator=rng, requires_grad=True)
+    i, j = (torch.randint(atoms, (edges,), generator=rng, dtype=dtype) for _ in range(2))
+    offsets = torch.randn(edges, 3, generator=rng, requires_grad=True)
+    weights = torch.randn(edges, generator=rng), torch.randn(edges, 3, generator=rng)
+    tangent = torch.randn(atoms, 3, generator=rng)
+
+    def pullback():
+        out = layer.get_output(x, i, j, offsets)
+        grad, = torch.autograd.grad((out["Dij"], out["vij"]), x, weights, create_graph=True)
+        return grad.detach(), *torch.autograd.grad(grad, (x, offsets), tangent)
+
+    threads = torch.get_num_threads()
+    try:
+        torch.set_num_threads(1)
+        expected = pullback()
+        torch.set_num_threads(2)
+        for _ in range(3):
+            torch.testing.assert_close(pullback(), expected, rtol=0, atol=0)
+    finally:
+        torch.set_num_threads(threads)
+
+
+def test_cpu_coordinate_rows_preserve_indexing_semantics():
+    layer = DistanceLayer()
+    layer.with_vector_on()
+    x = torch.arange(12, dtype=torch.float64).view(4, 3).requires_grad_()
+    for i in (torch.tensor([-4, 1, -1, -1]), torch.tensor([True, False, True, False])):
+        j = i.flip(0)
+        actual = layer.get_output(x, i, j)["vij"]
+        torch.testing.assert_close(actual, x[j] - x[i], rtol=0, atol=0)
+    for invalid in (-5, 4, 1.5):
+        with pytest.raises(IndexError):
+            layer.get_output(x, torch.tensor([invalid]), torch.tensor([0]))
+
+
 @pytest.mark.parametrize("vectors", [False, True])
 def test_distance_preserves_reverse_edges_and_cutoff_membership(vectors):
     layer = DistanceLayer()

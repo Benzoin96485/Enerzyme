@@ -1,4 +1,7 @@
-import pathlib, importlib, sys, os
+import importlib
+import os
+import pathlib
+import sys
 from typing import Dict, Optional, Any
 from torch.nn import Module
 import numpy as np
@@ -7,6 +10,7 @@ import torch
 from ase.calculators.calculator import Calculator, all_changes
 from ase import units
 from ase.units import Bohr, Hartree
+from ..data.datatype import ase_multiplicity
 from ..data.transform import Transform
 from ..data.neighbor_list import CachedCutoffNeighborList, cutoff_neighbor_list, full_neighbor_list
 from ..models.layers.gradient import molecular_dynamics_output
@@ -61,6 +65,7 @@ class ASECalculator(Calculator):
             self, restart=restart, label=label, atoms=atoms, **params
         )
         self.model = model
+        self._force_replay = None
         self.positions = None
         self._full_input_key = None
         self._full_static_input = {}
@@ -126,6 +131,8 @@ class ASECalculator(Calculator):
             )
 
     def __copy__(self):
+        if self._force_replay is not None:
+            raise TypeError("Capture each trajectory separately from the original calculator.")
         # ASE simulations can share the weights across independent trajectories.
         other = type(self).__new__(type(self))
         other.__dict__ = self.__dict__.copy()
@@ -135,10 +142,52 @@ class ASECalculator(Calculator):
         other._full_static_input = {}
         return other
 
+    def with_force_replay(self, atoms, *, edge_capacity):
+        """Return an independent, frozen CUDA calculator for one species sequence.
+
+        Choose a positive candidate-edge capacity including the neighbor skin.
+        Current pairs and periodic offsets are still rebuilt as usual. Larger
+        lists use eager evaluation on the same snapshot. Use the original
+        calculator for other properties or after changing the weights. Serialize
+        calls and capture each concurrent trajectory independently.
+        """
+        from copy import copy
+        from ..models.mp.replay import RadiusGraphReplay
+
+        if (self.device is None or torch.device(self.device).type != "cuda" or type(edge_capacity) is not int
+                or edge_capacity <= 0 or self.md_edge_limit or self.uncertainty_calculator_config is not None
+                or not self.use_internal_calculator or self.use_external_calculator
+                or (self.transform is not None and type(self.transform) is not Transform)):
+            raise ValueError("Replay needs one CUDA potential, a positive edge capacity and no other MD schedules.")
+        other = copy(self)
+        other.reset()
+        other.use_fused_kernels = False
+        batch = other._prepare_input(atoms)
+        # The masked schedule checks all actual readers before allowing an
+        # energy/force-only snapshot. Charge or topology inputs cannot be lost.
+        inputs = {k: batch[k] for k in ("Ra", "Za", "idx_i", "idx_j", "batch_seg", "N", "offsets") if k in batch}
+        replay = RadiusGraphReplay(self.model, inputs, edge_capacity=edge_capacity)
+        if replay.energy.numel() != 1 or replay.forces.shape != batch["Ra"].shape:
+            raise ValueError("Force replay requires one energy and one Cartesian force per atom.")
+        if (self.neighbor_list_type == "cutoff"
+                and self.neighbor_list_cutoff < self.model.pre_sequence[1].cutoff_sr):
+            raise ValueError("The neighbor list must cover the model's cutoff.")
+        other.model = replay._model
+        other._force_replay = replay
+        other._replay_numbers = atoms.numbers.copy()
+        other.implemented_properties = ["energy", "forces"]
+        return other
+
+    @property
+    def force_replay_counts(self):
+        """Return successful replays and eager retries since capture."""
+        return (self._force_replay.hits, self._force_replay.misses) if self._force_replay is not None else (0, 0)
+
     def freeze_inference_weights(self):
         """Disable parameter gradients for a model owned by a molecular simulation."""
+        policy = getattr(getattr(self.model, "layer_plan", None), "policy", None)
         if self.model is not None and self.uncertainty_calculator_config is None and (
-                self.md_edge_limit or molecular_pair_cutoff(self.model) is not None):
+                self.md_edge_limit or molecular_pair_cutoff(self.model) is not None or getattr(policy, "md_inference", False)):
             self.model.requires_grad_(False)
 
     def _calculate_UDD(self, output: Dict[str, Any], A: float, B: float) -> Dict[str, Any]:
@@ -194,6 +243,14 @@ class ASECalculator(Calculator):
 
     def check_state(self, atoms, tol=1e-15):
         changes = super().check_state(atoms, tol)
+        # ASE does not compare atoms.info. In particular, changing the
+        # electronic state can change both energy and forces at fixed Ra.
+        if self.use_internal_calculator and self.atoms is not None and self.results:
+            old, new = self.atoms.info, atoms.info
+            # Missing charge can mean the sum of Q_init_a, distinct from zero.
+            if (ase_multiplicity(old) != ase_multiplicity(new)
+                    or not np.array_equal(old.get("charge"), new.get("charge"))):
+                changes.append("electronic_state")
         # ASE compares standard arrays only. A different partition can
         # change the energy even at fixed coordinates.
         for field in ("cluster_ids", "hoh_o_mask"):
@@ -217,7 +274,7 @@ class ASECalculator(Calculator):
         charge = atoms.info.get("charge", 0)
         if initial is not None and "charge" not in atoms.info:
             charge = initial.sum(dtype=np.float64)
-        spin = atoms.info.get("spin", 0) - 1
+        spin = ase_multiplicity(atoms.info) - 1
         if (self.neighbor_list_type in ("full", "full_pairs") and not atoms.pbc.any()
                 and np.isscalar(charge) and np.isscalar(spin)):
             net_input = self._molecular_input(atoms, charge, spin)
@@ -327,9 +384,10 @@ class ASECalculator(Calculator):
             inputs["_md_weighted_coulomb"] = True
         return inputs
 
-    def _calculate_internal(self, atoms: ase.Atoms) -> None:
-        results = dict()
-        net_input = self._prepare_input(atoms)
+    def _energy_forces(self, net_input):
+        if self._force_replay is not None:
+            e, f = self._force_replay(net_input["Ra"], net_input["idx_i"], net_input["idx_j"], net_input.get("offsets"))
+            return {"E": e, "Fa": f}
         edge_limit = self.md_edge_limit
         if edge_limit:
             from torch.nn.modules import module
@@ -343,14 +401,20 @@ class ASECalculator(Calculator):
                     or module._global_backward_hooks or module._global_backward_pre_hooks
                     or has_module_hooks(self.model)):
                 edge_limit = 0
-        with md_inference_kernels(edge_limit=edge_limit, enabled=self.use_fused_kernels and not self.model.training
-                                  and net_input["Ra"].is_cuda):
+        # Individual kernels check their supported devices. Disabling the
+        # context on CPU would also veto measured portable contractions.
+        with md_inference_kernels(edge_limit=edge_limit, enabled=self.use_fused_kernels and not self.model.training):
             mean_forces = self.uncertainty_calculator_config is None and (
                 self.transform is None or type(self.transform) is Transform
             )
-            net_output = molecular_dynamics_output(
-                self.model, net_input, mean_forces=mean_forces
-            )
+            return molecular_dynamics_output(self.model, net_input, mean_forces=mean_forces)
+
+    def _calculate_internal(self, atoms: ase.Atoms):
+        if self._force_replay is not None and not np.array_equal(atoms.numbers, self._replay_numbers):
+            raise ValueError("Capture a new calculator after changing species or atom count.")
+        results = dict()
+        net_input = self._prepare_input(atoms)
+        net_output = self._energy_forces(net_input)
         output, _ = _decorate_batch_output(
             output=net_output,
             features=net_input,
@@ -381,9 +445,17 @@ class ASECalculator(Calculator):
 
     def calculate(self, atoms=None, properties=["energy", "forces", "dipole", "charges"], system_changes=all_changes) -> None:
         Calculator.calculate(self, atoms, properties, system_changes)
+        # Direct calculate() calls bypass ASE's get_property invalidation.
+        # Do not retain unrequested properties from the previous state.
+        if system_changes:
+            self.results = {}
         internal_results, biases = dict(), dict()
         if self.use_internal_calculator:
             internal_results, biases = self._calculate_internal(atoms)
+            # ASE copies the info dictionary shallowly. Preserve a mutable
+            # charge value so an in-place edit invalidates the cached result.
+            if "charge" in atoms.info and not np.isscalar(atoms.info["charge"]):
+                self.atoms.info["charge"] = np.copy(atoms.info["charge"])
         # External ASE calculators often only implement energy/forces; do not
         # pass dipole/charges even if the caller requested them.
         external_calculator_properties = [
@@ -399,6 +471,11 @@ class ASECalculator(Calculator):
             for property in external_calculator_properties:
                 external_results[property] = self.external_calculator.results[property]
 
+        if (self.use_internal_calculator and not self.use_external_calculator
+                and ("energy" in properties or "forces" in properties)):
+            # The internal step already produced both. Reading the energy
+            # after a force call (e.g. the MD logger) needs no second step.
+            properties = dict.fromkeys((*properties, "energy", "forces"))
         for property in properties:
             if self.use_external_calculator and property in external_calculator_properties:
                 if self.internal_calculator_weight == 0:
@@ -425,7 +502,7 @@ def get_patched_calculator(calculator_patch_module: object, external_calculator_
         elif hasattr(calculator_patch_module, external_calculator_name):
             external_calculator = getattr(calculator_patch_module, external_calculator_name)
     else:
-        raise ValueError(f"External calculator name not specified!")
+        raise ValueError("External calculator name not specified!")
     return external_calculator
 
 

@@ -468,4 +468,4 @@ class InteractionModule(Module):
             num_batch, mask = molecule_mask(ctx, x.dtype)
             nonlocal_update = self.nonlocal_interaction(x, num_batch, ctx.batch, mask)
         x = self.residual_post(x + local + nonlocal_update)
-        return state._replace(scalar=x).with_aux(y=self.resblock(x))
+        return state.with_scalar(x).with_aux(y=self.resblock(x))

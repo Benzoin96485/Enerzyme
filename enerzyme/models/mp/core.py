@@ -207,6 +207,8 @@ class ComposableCore(BaseFFCore):
         return ctx
 
     def _forward(self, net_input, extra_inputs=None):
+        if getattr(self, "_precision_joined", False):
+            extra_inputs = {**(extra_inputs or {}), "_wide_geometry": net_input.pop("_wide_geometry")}
         state = super()._forward(net_input, extra_inputs)
         # Structured geometry is local to the Core. Do not retain its
         # activations in the caller's dictionary or PyG Data object.
@@ -240,6 +242,11 @@ class ComposableCore(BaseFFCore):
         ctx = self.context(inputs)
         if not torch.compiler.is_compiling() and (plan := getattr(self, "layer_plan", None)) is not None:
             plan.prepare(self, ctx)
+            if ctx.cache.get("_atomic_products"):
+                return plan.run_products(self, inputs, ctx)
+        return self._run_core(inputs, ctx)
+
+    def _run_core(self, inputs, ctx):
         if getattr(self, "_precision_steps", None) is not None:
             from .precision_core import execute_span
             return execute_span(self, inputs, ctx)

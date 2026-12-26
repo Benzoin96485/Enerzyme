@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../enerzyme/config/recipes/recipe.schema.json
+# One scalar update. Both arms of an ordered angle vanish at the cutoff.
+schema: 2
+channels: 32
+num_rbf: 16
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+edge_views:
+  local: {cutoff: 5.0}
+angle_views:
+  wedge: {source: local, target: local, degrees: 4, images: false}
+blocks:
+  angular_update:
+    ops:
+      - [envelope, row_gather, window, local_rows]
+      - [neighbor, row_gather, x, local_sender]
+      - [message, mul, neighbor, envelope]
+      - [radial, basis_projection, local_rbf, {orders: 4, width: 8, shared: true}]
+      - [per_angle, row_gather, message, wedge_source]
+      - [filtered, angular_bilinear, per_angle, wedge_angular, radial, wedge_target, C]
+      - [bond, mul, filtered, envelope]
+      - [pooled, node_sum, bond, local_receiver]
+      - [updated, add, x, pooled]
+    returns: [updated]
+schedule: [angular_update]

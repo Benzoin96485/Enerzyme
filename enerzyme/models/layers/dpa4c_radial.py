@@ -5,7 +5,7 @@ from typing import Optional
 
 import torch
 from torch import Tensor
-from torch.fx.experimental.symbolic_shapes import statically_known_true
+from ..mp.nn.guards import statically_known_true
 
 from ._base_layer import BaseFFLayer
 from .rbf import BaseRBF
@@ -100,5 +100,4 @@ class DPA4CRadialLayer(BaseRBF):
         else:
             shared, modes = self.radial(self.radial_basis(length.reshape(-1)))
             rbf = shared if modes is None else torch.cat((shared, modes), dim=-1)
-        result.update(rbf=rbf, edge_envelope_weight=window)
-        return result
+        return {**result, "rbf": rbf, "edge_envelope_weight": window}

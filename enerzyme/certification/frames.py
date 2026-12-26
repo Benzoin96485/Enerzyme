@@ -2,18 +2,53 @@
 
 from contextlib import contextmanager, nullcontext
 import json
-from numbers import Real
 from os import PathLike
 from pathlib import Path
 
 from .api import _evaluate, _graph_metadata, _resolve, _validate_options, certify
-from .inputs import molecular_graph
+from .inputs import _npz_inputs, molecular_graph
 from .journal import _decode, _digest
 
 
-def _read(path):
+def _npz_graphs(path, sparse, stress=False, source_ids=None):
+    """Read MD17 coordinates or a periodic cell with an explicit graph radius."""
+    import numpy as np
+
+    with np.load(path, allow_pickle=False) as d:
+        if not {"R", "z"} <= set(d.files) or {"cells", "lattice", "offsets", "idx_i", "idx_j"} & set(d.files):
+            raise ValueError("Use R, z and optional cell arrays, or graph JSON with image offsets.")
+        if not sparse and {"cell", "pbc"} & set(d.files):
+            raise ValueError("Specify graph_radius for periodic arrays or supply explicit graphs with offsets.")
+        box = {k: d[k] for k in ("cell", "pbc") if k in d.files}
+        xyz, z = d["R"], d["z"]
+        if xyz.ndim != 3 or xyz.shape[1:] != (z.size, 3) or z.ndim != 1:
+            raise ValueError("Use R[frames, atoms, 3] and z[atoms].")
+        cells = box.get("cell")
+        if cells is not None and cells.shape not in ((3, 3), (len(xyz), 3, 3)):
+            raise ValueError("Use cell[3, 3] or cell[frames, 3, 3] with row lattice vectors.")
+        shared, columns = _npz_inputs(d, len(xyz), len(z), source_ids=source_ids)
+        shapes = [("E", "E", (len(xyz),)), ("F", "Fa", xyz.shape)]
+        if stress:
+            shapes.append(("stress", "stress", (len(xyz), 3, 3)))
+        for key, dest, shape in shapes:
+            if key in d:
+                y = d[key]
+                if key == "E" and y.shape == (len(xyz), 1):
+                    y = y[:, 0]
+                if y.shape != shape:
+                    raise ValueError(f"Expected {key} with shape {shape}.")
+                columns[dest] = y
+        for i, positions in enumerate(xyz):
+            if cells is not None and cells.ndim == 3:
+                box["cell"] = cells[i]
+            yield dict(Ra=positions, Za=z, **box, **shared, **{k: v[i] for k, v in columns.items()})
+
+
+def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None):
     suffix = path.suffix.lower()
-    if suffix == ".json":
+    if suffix == ".npz" and with_labels:
+        yield from _npz_graphs(path, sparse, stress, source_ids)
+    elif suffix == ".json":
         frames = json.loads(path.read_text())
         yield from frames if isinstance(frames, list) else [frames]
     elif suffix == ".jsonl":
@@ -23,22 +58,27 @@ def _read(path):
                     yield json.loads(line)
     elif suffix in (".xyz", ".extxyz"):
         from ase.io import iread
+        from ..data.datatype import ase_multiplicity
 
         for atoms in iread(path, index=":", format="extxyz"):
-            if atoms.pbc.any():
-                raise ValueError("Supply an explicit graph with Cartesian image offsets for periodic inputs.")
             frame = dict(Ra=atoms.positions, Za=atoms.numbers)
+            if atoms.pbc.any():
+                if not sparse:
+                    raise ValueError("Supply an explicit graph with Cartesian image offsets for periodic inputs.")
+                frame.update(cell=atoms.cell.array, pbc=atoms.pbc)
+            if with_labels and atoms.calc is not None:
+                # Only labels already read from the file. Never call a calculator.
+                for name, key in (("energy", "E"), ("forces", "Fa")):
+                    if name in atoms.calc.results:
+                        frame[key] = atoms.calc.results[name]
+                if stress and "stress" in atoms.calc.results:
+                    from ase.stress import voigt_6_to_full_3x3_stress
+                    value = atoms.calc.results["stress"]
+                    frame["stress"] = voigt_6_to_full_3x3_stress(value) if value.shape == (6,) else value
             if "charge" in atoms.info:
                 frame["Q"] = atoms.info["charge"]
-            for key in ("multiplicity", "spin"):
-                if key in atoms.info:
-                    value = atoms.info[key]
-                    if (not isinstance(value, Real) or isinstance(value, bool)
-                            or not float(value).is_integer() or value < 1):
-                        raise ValueError(f"Expected a positive integer multiplicity in {key}.")
-                    if "S" in frame and frame["S"] != value - 1:
-                        raise ValueError("Inconsistent spin and multiplicity metadata.")
-                    frame["S"] = int(value) - 1
+            if "spin" in atoms.info or "multiplicity" in atoms.info:
+                frame["S"] = ase_multiplicity(atoms.info) - 1
             for key in ("hoh_o_mask", "Q_init_a", "S_init_a", "cluster_ids"):
                 if key in atoms.arrays:
                     frame[key] = atoms.arrays[key]
@@ -47,7 +87,31 @@ def _read(path):
         raise ValueError("Use XYZ, extended XYZ, graph JSON or JSON Lines.")
 
 
-def frames(path, selected, all_frames):
+def _radius_graph(frame, radius, allow_images, keep_cell=False):
+    """Build only selected graphs, before casting coordinates or aligning frames."""
+    import numpy as np
+
+    from ..data.neighbor_list import cutoff_neighbor_list
+    from .inputs import _real
+
+    if (not isinstance(frame, dict) or "Ra" not in frame
+            or {"idx_i", "idx_j", "offsets"} & frame.keys()):
+        raise ValueError("Use graph_radius on coordinates without an explicit edge list.")
+    data = dict(frame)
+    cell = _real(data.pop("cell"), "cell").numpy() if "cell" in data else None
+    pbc = np.asarray(data.pop("pbc", cell is not None))
+    if pbc.dtype.kind not in "biu" or not np.isin(pbc, (0, 1)).all():
+        raise ValueError("Expected boolean pbc flags.")
+    if not allow_images and pbc.any():
+        raise ValueError("This model reads the cell or PBC flags. Image offsets alone cannot describe the input.")
+    i, j, offsets = cutoff_neighbor_list(_real(data["Ra"], "Ra").numpy(), radius, cell, pbc)
+    if keep_cell and cell is not None:
+        data.update(cell=cell, pbc=pbc)
+    return dict(data, idx_i=i, idx_j=j, offsets=offsets)
+
+
+def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, allow_images=True, stress=False,
+           source_ids=None, periodic_frames=None, keep_cell=False):
     """Read in dataset order without materializing the trajectory."""
     if path is None:
         raise ValueError("Select --dataset for numerical analysis.")
@@ -60,10 +124,21 @@ def frames(path, selected, all_frames):
     seen = False
     if isinstance(path, dict):
         path = [path]
-    source = _read(Path(path)) if isinstance(path, (str, PathLike)) else path
+    source = (_read(Path(path), with_labels, graph_radius is not None, stress, source_ids)
+              if isinstance(path, (str, PathLike)) else path)
     for index, frame in enumerate(source):
         seen = True
         if all_frames or index in pending:
+            if periodic_frames is not None and not periodic_frames and isinstance(frame, dict):
+                # A cell can contribute no images at this pose. Capture the
+                # periodic intent before reducing the graph to edge offsets.
+                import numpy as np
+
+                if (np.any(np.asarray(frame.get("pbc", frame.get("cell") is not None)))
+                        or np.any(np.asarray(frame.get("offsets", ())))):
+                    periodic_frames.append(index)
+            if graph_radius is not None:
+                frame = _radius_graph(frame, graph_radius, allow_images, stress or keep_cell)
             yield index, frame
             pending.discard(index)
         if not all_frames and not pending:
@@ -103,8 +178,11 @@ def _request(model, method, options):
         from ..models.mp.recipe.roundoff.device import comparison_target
 
         versions["comparison"] = comparison_target(settings.pop("compare_device"), settings.get("compare_repeats"))
-    return _digest(dict(version=1, method=method, options=_option(settings), backend=versions,
-                        model=_identity(model), reference=_identity(reference) if reference is not None else None))
+    options = _option(settings)
+    ref = _identity(reference) if reference is not None else None
+    identity = _identity(model)
+    request = _digest(dict(version=1, method=method, options=options, backend=versions, model=identity, reference=ref))
+    return request, identity["tensors_sha256"]
 
 
 @contextmanager
@@ -177,7 +255,16 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
         control = TraceControl(model, (), _format(model), mode=options.get("fp64_mode", "trace"),
                                split_vjp=options.get("split_vjp", False))
     settings = dict(options, reuse_trace=True) if reuse_trace else options
-    request = _request(model, method, settings) if reuse_trace or (output is not None and not joint) else None
+    request = _request(model, method, settings)[0] if reuse_trace or (output is not None and not joint) else None
+
+    def checked_digest(model):
+        # Recheck after each yield and graph conversion. The same freshly
+        # inspected tensors identify the model in the per-frame report.
+        current, digest = _request(model, method, settings)
+        if current != request:
+            raise ValueError("Model, options or runtime changed during the certification stream.")
+        return digest
+
     with (_journal(output, resume) if output is not None else nullcontext()) as file:
         if joint:
             ids, graphs = zip(*rows)
@@ -190,19 +277,18 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
             return
         reading = resume
         for index, data in rows:
-            if request is not None and _request(model, method, settings) != request:
-                raise ValueError("Model, options or runtime changed during the certification stream.")
             if reading:
                 line = file.readline()
                 if line:
                     graph = _graph_metadata(molecular_graph(data))["graph_sha256"]
+                    checked_digest(model)
                     yield _restore(line, request, index, graph)
                     continue
                 reading = False
-            if control is None:
+            if request is None:
                 report = certify(model, data, method=method, **options)
             else:
-                report = _evaluate(model, data, method, control, **options)
+                report = _evaluate(model, data, method, control, checked_digest=checked_digest, **options)
             report.metadata["frame"] = index
             if file is not None:
                 report.metadata["request_sha256"] = request

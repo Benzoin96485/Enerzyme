@@ -138,6 +138,10 @@ class ExpNormalSmearing(radial.ExpNormalBasis, _RadialLayer):
     pass
 
 
+class SmoothBesselRBFLayer(radial.SmoothBesselBasis, BaseRBF):
+    """Smooth radial features for pair messages."""
+
+
 class SphericalBesselRBFLayer(radial.SphericalBesselBasis, BaseRBF):
     pass
 

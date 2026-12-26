@@ -228,3 +228,41 @@ def test_polar_pro_checks_shared_order_projection_and_weight_tables(backend):
     require_symmetry(analyze_symmetry(model), "E(3)")
     model.blocks[1].transverse[0].weight_type = "w1_w1"
     assert analyze_symmetry(model).get("unsupported")
+
+
+def test_static_native_layer_transfer_does_not_claim_block_ir():
+    from enerzyme import assess
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    core = compile_layers(_model("m3gnet"))
+    plan = core.layer_plan
+    proof = analyze_rewrites(core, layers=plan)
+    assert proof["scope"] == "native_layers" and not proof["blocks"]
+    require_rewrites(proof)
+    report = assess(core, stress=True)
+    assert "unsupported" not in report
+    assert "stress" in report["contracts"]
+    assert proof["layer_transfers"]["projections"][0]["source"] == "rbf"
+    assert "layer_transfers" in report["contracts"]["rewrites"]
+    assert core.layer_plan is plan and not hasattr(core, "block_recipe")
+    for modified in (replace(plan, window_source=999), replace(plan, policy=FusionPolicy()),
+                     replace(plan, projections=(("blocks.0",),)), replace(plan, projection_fields=("different",)),
+                     replace(plan, projections=(tuple(reversed(plan.projections[0])),))):
+        core.layer_plan = modified
+        assert analyze_rewrites(core, layers=modified)["status"] == "unknown"
+    core.layer_plan = plan
+    core.schedule.pop()
+    assert analyze_rewrites(core, layers=plan)["status"] == "unknown"
+
+
+def test_native_grouped_reader_retains_bound_activation_identity():
+    from enerzyme.models.mp.fusion import compile_layers
+
+    core = compile_layers(_model("physnet"))
+    fn = core.blocks[0].interaction.dense_i.activation_fn
+    saved = fn._activation_fn
+    require_rewrites(analyze_rewrites(core, layers=core.layer_plan))
+    assert fn._activation_fn is saved and saved.__self__ is fn
+    fn._activation_fn = core.blocks[1].interaction.dense_i.activation_fn._activation_fn
+    assert analyze_rewrites(core, layers=core.layer_plan)["status"] == "unknown"

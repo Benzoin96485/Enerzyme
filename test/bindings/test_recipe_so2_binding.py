@@ -194,14 +194,23 @@ def test_replay_uses_unmodified_interactions_before_a_policy_is_installed(monkey
     _, model = _pair("equiformer_v2")
     plans = []
 
-    def measure(model, batch, training, repeats):
-        plans.append(model.layer_plan.recipe_search.describe())
-        return 1.0, None, (batch["Ra"], batch["Ra"])
+    timer = calibrate_layers._step_timer
 
-    monkeypatch.setattr(calibrate_layers, "measure_energy_forces", measure)
+    def observe(*args, **kwargs):
+        step = timer(*args, **kwargs)
+
+        def measure(model, *, check=True, promote=False):
+            if check:
+                plans.append(model.layer_plan.recipe_search.describe())
+            return step(model, check=check, promote=promote)
+
+        return measure
+
+    monkeypatch.setattr(calibrate_layers, "_step_timer", observe)
     policy = FusionPolicy(algebra=True, max_variants=2)
-    calibrate_layers._replay(model, _batch(), policy, repeats=3)
-    assert len(plans) == 2 and plans[0] == plans[1]
+    result = calibrate_layers._replay(model, _batch(), policy, repeats=3)
+    assert result["verified"]
+    assert len(plans) == 6 and all(p == plans[0] for p in plans[1:])
     assert len(plans[0]["candidates"]) == 2
 
 

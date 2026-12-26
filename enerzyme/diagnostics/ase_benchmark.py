@@ -11,7 +11,7 @@ from time import perf_counter
 from .._execution import deterministic_argument
 
 
-def benchmark_ase(calculator, trajectory, *, rounds=5):
+def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None):
     """Measure energy and forces from a loaded calculator on consecutive ASE frames.
 
     Pass an Enerzyme ASECalculator and an ASE-readable path, Atoms instance
@@ -22,7 +22,9 @@ def benchmark_ase(calculator, trajectory, *, rounds=5):
 
     The input calculator will hold the last results. CUDA timing synchronizes
     at round boundaries and resets peak memory statistics for its device.
-    The peak includes other allocations in the same process.
+    The peak includes other allocations in the same process. With replay_edges,
+    time capture separately, compare every warmup frame to the original
+    calculator and count replay hits and misses only during timed rounds.
     """
     import numpy as np
     import torch
@@ -59,6 +61,14 @@ def benchmark_ase(calculator, trajectory, *, rounds=5):
     sync()
     if cuda:
         torch.cuda.reset_peak_memory_stats(device)
+    reference = None
+    if replay_edges is not None:
+        reference = calculator
+        start = perf_counter()
+        calculator = calculator.with_force_replay(frames[0], edge_capacity=replay_edges)
+        sync()
+        capture_ms = 1000 * (perf_counter() - start)
+        max_dE, max_dF = 0., 0.
     start = perf_counter()
     step(frames[0])
     sync()
@@ -71,6 +81,15 @@ def benchmark_ase(calculator, trajectory, *, rounds=5):
                 or np.shape(result["forces"]) != (len(atoms), 3)
                 or not np.isfinite(result["energy"]).all() or not np.isfinite(result["forces"]).all()):
             raise ValueError(f"Expected finite energy and one force vector per atom on frame {i}.")
+        if reference is not None:
+            reference.calculate(atoms, properties=["energy", "forces"])
+            de = np.max(np.abs(result["energy"] - reference.results["energy"]))
+            df = np.max(np.abs(result["forces"] - reference.results["forces"]))
+            if not np.isfinite(de) or not np.isfinite(df):
+                raise ValueError(f"Nonfinite comparison on frame {i}.")
+            max_dE, max_dF = max(max_dE, float(de)), max(max_dF, float(df))
+    if reference is not None:
+        hits, misses = calculator.force_replay_counts
     times = []
     for _ in range(rounds):
         sync()
@@ -84,6 +103,11 @@ def benchmark_ase(calculator, trajectory, *, rounds=5):
                   warmup_frames=len(frames), neighbor_list=calculator.neighbor_list_type,
                   cutoff=calculator.neighbor_list_cutoff, skin=calculator.neighbor_list_skin,
                   md_edge_limit=calculator.md_edge_limit, fused_kernels=calculator.use_fused_kernels)
+    if reference is not None:
+        end_hits, end_misses = calculator.force_replay_counts
+        report.update(replay=dict(edge_capacity=replay_edges, capture_ms=capture_ms,
+                                  hits=end_hits - hits, misses=end_misses - misses,
+                                  max_abs_energy_eV=max_dE, max_abs_force_eV_per_angstrom=max_dF))
     if cuda:
         report.update(gpu=torch.cuda.get_device_name(device),
                       peak_allocated_GiB=torch.cuda.max_memory_allocated(device) / 2**30)
@@ -103,6 +127,7 @@ def add_arguments(subparsers):
     parser.add_argument("--cutoff", type=float, help="positive radius in model units for --neighbor-list cutoff")
     parser.add_argument("--skin", type=float, default=0., help="neighbor list skin in model length units")
     parser.add_argument("--md-edge-limit", type=int, default=0)
+    parser.add_argument("--replay-edges", type=int, help="capture a CUDA force step with this candidate capacity")
     parser.add_argument("--no-fused-kernels", action="store_true")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--json", action="store_true", help="print a JSON report")
@@ -127,7 +152,7 @@ def run(args):
                                   neighbor_list_type=args.neighbor_list, neighbor_list_cutoff=args.cutoff,
                                   neighbor_list_skin=args.skin, use_fused_kernels=not args.no_fused_kernels,
                                   md_edge_limit=args.md_edge_limit)
-            result = benchmark_ase(calc, args.trajectory, rounds=args.rounds)
+            result = benchmark_ase(calc, args.trajectory, rounds=args.rounds, replay_edges=args.replay_edges)
         if args.output or args.json:
             text = json.dumps(result, allow_nan=False, indent=2)
             if args.output:
@@ -139,6 +164,10 @@ def run(args):
             print(f"{result['frames']} frames  {result['device']} {result['dtype']}  "
                   f"first call {result['first_frame_ms']:.4g} ms  "
                   f"median {result['median_ms_per_frame']:.4g} ms/frame over {args.rounds} rounds")
+            if "replay" in result:
+                r = result["replay"]
+                print(f"Capture {r['capture_ms']:.4g} ms  {r['hits']} hits  {r['misses']} misses  "
+                      f"max differences {r['max_abs_energy_eV']:.4g} eV  {r['max_abs_force_eV_per_angstrom']:.4g} eV/Å")
             if "peak_allocated_GiB" in result:
                 print(f"Process peak  {result['peak_allocated_GiB']:.4g} GiB allocated")
     except (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError, ImportError, yaml.YAMLError) as exc:

@@ -130,29 +130,21 @@ def test_external_recipe_does_not_need_native_modules_for_inspection():
                      "E(3)", "permutation")
 
 
-@pytest.mark.parametrize("higher,broken", [
-    ("1x1o", set()), ("1x1o+1x1e", {"inversion"}), ("1x1e+1x2e", {"rotation"}),
-    ("1x1o+1x2e", {"rotation", "inversion"}),
-])
-def test_legacy_split_checks_both_factors_independently(higher, broken):
+@pytest.mark.parametrize("higher", ["1x1o", "1x1o+1x1e", "1x1e+1x2e", "1x1o+1x2e"])
+def test_bad_split_rejected_before_contract_propagation(higher):
     options = dict(out=f"1x0e+{higher}", copy_major=False)
     split = [["act", "gate", "left", "right"], "irreps_bilinear_split", "mid", options]
     spec = dict(schema=2, channels=1, num_rbf=4, cutoff=5.0, edge_convention="receiver_i", vectors=False,
                 state=dict(mid=dict(domain="node", irreps=f"2x0e+{higher}+{higher}")),
                 blocks=dict(demo=dict(ops=[split], returns=dict(x="act", mid="mid"))), schedule=["demo"])
-    values = analyze_symmetry(spec)["values"]
-    for key in ("act", "gate", "left", "right"):
-        node = values[f"0.demo.{key}"]
-        failed = {a for a, status in node["checks"].items() if status == "violated"}
-        assert failed == (broken if key in ("left", "right") else set())
-        if failed:
-            assert f"in the {key} factor" in node["issue"]["reason"]
+    with pytest.raises(ValueError, match="copy_major"):
+        analyze_symmetry(spec)
     options["copy_major"] = True
     assert all("issue" not in v for v in analyze_symmetry(spec)["values"].values())
 
 
 @pytest.mark.parametrize("backend", ["native", "recipe"])
-def test_legacy_named_layout_is_a_counterexample_with_a_consistent_gradient(backend):
+def test_omitting_gate_options_keeps_named_layout_and_gradient(backend):
     from enerzyme.models.ff import build_model
     from enerzyme.models.mp.recipe import require_gradient_consistency
     from enerzyme.models.presets import default_params
@@ -165,16 +157,10 @@ def test_legacy_named_layout_is_a_counterexample_with_a_consistent_gradient(back
     for key in ("nonlinear_kwargs", "ff_nonlinear_kwargs"):
         del core[key]
     model = build_model("equflashv2", layers, params, verbose=0)
-    with pytest.warns(UserWarning, match="uses copy_major=False"):
-        current.load_state_dict(model.state_dict(), strict=True)
-    with pytest.warns(UserWarning, match="no layout metadata"):
-        current.load_state_dict(dict(model.state_dict()), strict=True)
-    with pytest.warns(UserWarning, match="uses copy_major=True"):
-        model.load_state_dict(current.state_dict(), strict=True)
+    current.load_state_dict(model.state_dict(), strict=True)
     report = analyze_symmetry(model)
     require_gradient_consistency(report)
-    with pytest.raises(ValueError, match="rotation violated.*copy_major"):
-        require_symmetry(report, "rotation")
+    require_symmetry(report, "E(3)", "permutation")
     require_symmetry(analyze_symmetry(load_recipe(CONFIG / "recipe_equflashv2.yaml")), "E(3)", "permutation")
 
 

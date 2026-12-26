@@ -29,7 +29,6 @@ from enerzyme.diagnostics.harness import (
     clone_batch,
     make_batch,
     random_molecules,
-    recipe_pipeline,
     role_probe_inputs,
     with_core_params,
 )
@@ -329,7 +328,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="enerzyme diagnose", description=__doc__)
     sources = parser.add_mutually_exclusive_group(required=True)
     sources.add_argument("--only", help="named model (recipe backend for isolated rewrites)")
-    sources.add_argument("--recipe", type=Path)
+    sources.add_argument("--recipe", type=Path, help="standalone recipe or the FF01 pipeline in a Modelhub file")
     sources.add_argument("--config", type=Path, help="Modelhub YAML with the model to probe")
     parser.add_argument("--ff", help="force field ID in --config (default FF01)")
     parser.add_argument("--checkpoint", type=Path, help="load a tensor checkpoint")
@@ -380,7 +379,7 @@ def main(argv=None):
 def _run(parser, args):
     from enerzyme.certification.frames import frames
     from enerzyme.certification.inputs import _load_checkpoint, molecular_graph, tensor_digest
-    from enerzyme.diagnostics.calibration import _config_pipeline, _transfer
+    from enerzyme.diagnostics.calibration import _baseline_pipeline, _transfer
     from enerzyme.models.presets import default_params
 
     stress = args.mesh_side is not None
@@ -435,11 +434,8 @@ def _run(parser, args):
             if args.e3nn_codegen:
                 params["e3nn_codegen"] = args.e3nn_codegen
             layers = with_core_params(name, layers, args.core_params)
-        elif args.config:
-            name, layers, params = _config_pipeline(args.config, args.ff or "FF01")
         else:
-            name = "recipe"
-            layers, params = recipe_pipeline(args.recipe)
+            name, layers, params = _baseline_pipeline(args)
     torch.manual_seed(args.model_seed)
     np.random.seed(args.model_seed)
     random.seed(args.model_seed)

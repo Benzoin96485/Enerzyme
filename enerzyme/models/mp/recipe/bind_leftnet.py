@@ -2,6 +2,7 @@
 
 import torch
 
+from ..block import BlockState
 from .bind import _fn, _instrumented, _radial_cache, _sender_indices, _template, bind_interactions, bind_training_backends
 from .lower import lower
 
@@ -45,8 +46,8 @@ def execute(block, state, ctx, weights, direction, node_frame):
     if block.quantum_layer is not None:
         scalar, vector, angle, quantum = outputs
         rope = torch.complex(torch.cos(angle), torch.sin(angle))
-        return state._replace(scalar=scalar, equi=vector, aux={"quantum": quantum, "rope": rope})
-    return state._replace(scalar=outputs[0], equi=outputs[1])
+        return BlockState(scalar, vector, state.edge, {"quantum": quantum, "rope": rope})
+    return BlockState(outputs[0], outputs[1], state.edge, state.aux)
 
 
 def _temporal(core, spec, paths, seed, inputs):

@@ -251,3 +251,197 @@ def test_calibration_and_diagnostics_with_checkpoint(tmp_path, monkeypatch):
                 (*diag, "--out", settings), (*diag, "--frame", 2)]:
         with pytest.raises(SystemExit, match="2"):
             _run(monkeypatch, *bad)
+
+
+def test_fresh_recipe_probes_ignore_previous_hosts_profile(tmp_path, monkeypatch):
+    from enerzyme.diagnostics.harness import recipe_pipeline
+
+    recipe = Path(__file__).parents[2] / "example/compiler/angle_sum.yaml"
+    _, params = recipe_pipeline(recipe)
+    params["fuse_layers"] = {"profile": str(tmp_path / "previous-host.json")}
+    entry = dict(architecture="recipe", build_params=params)
+    src, out, weights = tmp_path / "model.yaml", tmp_path / "result.json", tmp_path / "model.pt"
+    src.write_text(json.dumps(dict(Modelhub=dict(internal_FFs=dict(FF01=entry)))))
+    # Loading the deployed model must still honor its explicit configuration.
+    with pytest.raises(FileNotFoundError, match="previous-host"):
+        load_model(src, init_seed=2)
+    torch.save(load_model(recipe, init_seed=2, dtype=torch.float32).state_dict(), weights)
+    digests = set()
+    for flag in ("--recipe", "--config"):
+        args = (flag, src, "--checkpoint", weights, "--dtype", "float32", "--atoms", 4, "--out", out)
+        for cmd in (("calibrate", "--repeats", 3), ("diagnose", "--conditioning")):
+            assert _run(monkeypatch, *cmd, *args) == 0
+            digests.add(json.loads(out.read_text())["tensors_sha256"])
+    assert len(digests) == 1
+
+
+@pytest.mark.parametrize("size", [1, 2])
+def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_replay(monkeypatch, tmp_path, size):
+    import numpy as np
+    from enerzyme.models.mp import calibration, precision
+
+    data = tmp_path / "molecules.npz"
+    ckpt, path = tmp_path / "model.pt", tmp_path / "profile.json"
+    shift = float(2**36)
+    model = load_model("schnet", init_seed=43, dtype=torch.float32)
+    torch.save(dict(model_state_dict=model.state_dict(), mean=shift, std=3.), ckpt)
+    offsets = np.arange(1., 5 * size + 1)
+    ids = {"index": np.arange(5 * size) + 900} if size > 1 else {}
+    np.savez(data, z=_data()["Za"], R=np.tile(_data()["Ra"], (5 * size, 1, 1)), E=shift + offsets,
+             F=np.broadcast_to(-offsets[:, None, None], (5 * size, 3, 3)), **ids)
+    call = calibration._force_step
+    seen = set()
+
+    def check(net, fields, *args, targets, **kwargs):
+        assert not {"E", "Fa", "stress"} & fields.keys()
+        (e, w1, energy), (f, w2, force) = targets
+        assert (e, w1, f, w2) == ("E", .2, "Fa", 1.)
+        key = round(energy.flatten()[0].item() * 3)
+        dtype = fields["Ra"].dtype
+        assert energy.dtype == force.dtype == dtype
+        expected = (torch.arange(key, key + size, dtype=torch.double) / 3).to(dtype)
+        assert torch.equal(energy.flatten(), expected)
+        assert torch.equal(force, -expected.repeat_interleave(3)[:, None].expand(-1, 3))
+        if size > 1:
+            seg = fields["batch_seg"]
+            assert torch.equal(seg, torch.arange(size).repeat_interleave(3))
+            assert torch.equal(seg[fields["idx_i"]], seg[fields["idx_j"]])
+        seen.add((net.training, key, dtype))
+        return call(net, fields, *args, targets=targets, **kwargs)
+
+    monkeypatch.setattr(calibration, "_force_step", check)
+    monkeypatch.setattr(precision, "_force_step", check)
+    args = ["calibrate", "--only", "schnet", "--checkpoint", ckpt, "--dataset", data,
+            "--out", path, "--repeats", 3, "--mode", "train", "--frame", 2*size, "--edge-frame", 0,
+            "--train-batch-size", size, "--algebra", "--auto-precision", "--calibration-frames", size,
+            "--holdout", 3*size, "--replay", "--test-frames", 4*size,
+            "--tolerance", .005, "--loss", "Fa=1", "--loss", "E=.2",
+            "--energy-scale", "std", "--energy-shift", "mean"]
+    assert _run(monkeypatch, *args) == 0
+    result = json.loads(path.read_text())
+    loss = {"mean_square": {"E": .2, "Fa": 1.}}
+    assert result["training_loss"] == dict(loss, scale=3., shift=shift)
+    assert result["edge_controls"]["training_loss"] == result["precision"]["schnet"]["training_loss"] == loss
+    assert result["precision"]["schnet"]["calibration_frames"] == [2*size, size, 0]
+    if size > 1:
+        assert result["train_batch_size"] == size
+        assert result["frame_batches"] == {str(i): [i, i+1] for i in range(0, 10, 2)}
+    assert result["precision"]["schnet"]["validation_inputs"] == [f"holdout.{3*size}"]
+    test = result["independent_test"]
+    assert test["status"] == "pass" and test["failed"] == [] and test["batches"] == 1
+    # Identical input graphs with different targets are useful numerical
+    # controls. Report the overlap separately from the error budget.
+    checks = result["frame_checks"]
+    assert checks["source_ids"] == ("disjoint" if ids else "unavailable")
+    assert checks["graphs"] == 5 * size
+    assert checks["exact_graph_matches"] == {
+        split: dict(frame=i * size, other_split="calibration", other_frame=2 * size)
+        for i, split in ((3, "holdout"), (4, "test"))
+    }
+    final = test["trials"][str(4*size)]
+    assert test["median_speedup"] == final["plain_ms"] / final["auto_ms"]
+    assert test["settings"]["expected_calls"] == result["expected_calls"]
+    assert test["settings"]["workspace_bytes"] == result["workspace_bytes"] == 32 * 1024**2
+    assert test["active_by_rule"] == {e["rule"]: 1 for e in final["choices"] if e["selected"]}
+    assert test["settings"]["algebra"] is result["algebra"] is True
+    for check in (result["holdout"]["schnet"][str(3*size)], result["replay"]["schnet"], final):
+        assert check["verified"]
+        assert any(e.get("reciprocal") for e in check["choices"])
+        controls = check["float64_controls"]
+        assert controls["float64_repeat"]["tolerance"] == 1e-8
+        for key in ("plain_vs_float64", "candidate_vs_float64"):
+            assert controls[key]["gradients_elementwise"] <= controls[key]["tolerance"] == .005
+    assert seen == {(True, k, t) for k in range(1, 5*size+1, size) for t in [torch.float, torch.double]}
+
+
+def test_calibration_rejects_shared_source_ids_inside_disjoint_batches(monkeypatch, tmp_path, capsys):
+    import numpy as np
+
+    src, out = tmp_path / "data.npz", tmp_path / "profile.json"
+    args = ("calibrate", "--only", "schnet", "--dataset", src, "--out", out, "--mode", "train",
+            "--train-batch-size", 2, "--auto-precision", "--calibration-frames", 2,
+            "--holdout", 4, "--test-frames", 6, "--algebra", "--edge-frame", 8, "--repeats", 3)
+    for a, b in ((1, 4), (3, 7), (5, 6), (9, 7)):
+        ids = np.arange(10) + 900
+        ids[b] = ids[a]
+        np.savez(src, z=_data()["Za"], R=[_data()["Ra"]] * 10, index=ids)
+        with pytest.raises(SystemExit, match="2"):
+            _run(monkeypatch, *args)
+        assert f"Source index {ids[a]} appears in both" in capsys.readouterr().err
+        assert not out.exists()
+
+
+def test_independent_batches_see_final_policy_and_cannot_rescue_it(monkeypatch, tmp_path):
+    from enerzyme.diagnostics import calibration
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    src, out = tmp_path / "molecules.json", tmp_path / "profile.json"
+    src.write_text(json.dumps([_data()] * 5))
+    # One selected rule fails on validation. The policy rebuilt for test
+    # must not select it. An inaccurate fallback must still fail the test.
+    calls = []
+
+    def replay(model, batch, policy, **options):
+        calls.append(policy)
+        if len(calls) == 1:
+            rule = policy.records[0][1]["rule"]
+            return dict(verified=False, choices=[dict(rule=rule, selected=True)])
+        return dict(verified=len(calls) != 3, plain_ms=2., auto_ms=len(calls), choices=[])
+
+    monkeypatch.setattr(calibration, "_replay", replay)
+    assert _run(monkeypatch, "calibrate", "--only", "schnet", "--dataset", src, "--out", out,
+                "--repeats", 3, "--holdout", 1, "--test-frames", 2, 3, 4) == 1
+    report = json.loads(out.read_text())
+    test = report["independent_test"]
+    assert len(calls) == 4 and calls[1] is calls[2] is calls[3] and calls[1] is not calls[0]
+    assert not calls[1].records[0][2]
+    assert report["records"][0]["failed_replays"] == ["holdout.1"]
+    assert test["status"] == "fail" and test["active"] == 0 and test["failed"] == [3]
+    assert test["median_speedup"] == 2/3 and test["batches"] == 3
+    with pytest.raises(ValueError, match="independent test"):
+        FusionPolicy(out)
+
+
+def test_independent_batches_remain_unused_after_a_precision_veto(monkeypatch, tmp_path):
+    from enerzyme.models.mp import precision
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    src, out = tmp_path / "molecules.json", tmp_path / "profile.json"
+    # The test graph cannot be evaluated. Calibration must stop at the veto.
+    src.write_text(json.dumps([_data(), _data(), {}]))
+
+    def reject(model, batch, **kwargs):
+        assert len(kwargs["holdouts"]) == 1
+        return model, dict(status="unresolved", selected=[], verified=False)
+
+    monkeypatch.setattr(precision, "compile_precision", reject)
+    assert _run(monkeypatch, "calibrate", "--only", "schnet", "--dataset", src, "--out", out,
+                "--repeats", 3, "--auto-precision", "--holdout", 1, "--test-frames", 2) == 1
+    report = json.loads(out.read_text())
+    assert not report["records"]
+    test = report["independent_test"]
+    assert test["status"] == "not_run" and test["requested"] == [2] and "trials" not in test
+    assert report["frame_checks"]["graphs"] == 2
+    with pytest.raises(ValueError, match="independent test"):
+        FusionPolicy(report)
+
+
+def test_supervised_calibration_rejects_missing_or_invalid_targets(monkeypatch, tmp_path):
+    src, out = tmp_path / "molecules.json", tmp_path / "profile.json"
+    src.write_text(json.dumps([dict(_data(), E=1.), _data()]))
+    start = ["calibrate", "--only", "schnet", "--out", out, "--repeats", 3]
+    args = [*start, "--mode", "train", "--dataset", src]
+    for bad in [(*start, "--loss", "E=1"), (*start, "--dataset", src, "--loss", "E=1"),
+                (*start, "--test-frames", 1), (*args, "--test-frames", 0),
+                (*args, "--test-frames", 1, "--holdout", 1),
+                (*args, "--train-batch-size", 2, "--test-frames", 1),
+                (*args, "--train-batch-size", 0), (*start, "--mode", "train", "--train-batch-size", 2),
+                (*start, "--dataset", src, "--train-batch-size", 2),
+                (*args, "--train-batch-size", 2, "--holdout", 1), (*args, "--train-batch-size", 3),
+                (*args, "--train-batch-size", 2, "--loss", "E=1"),
+                (*args, "--loss", "Fa=1"), (*args, "--loss", "E=1", "--holdout", 1),
+                (*args, "--loss", "E=1", "--loss", "E=2"), (*args, "--loss", "E=0"),
+                (*args, "--loss", "E=1", "--energy-scale", "std"), (*args, "--energy-shift", 1)]:
+        with pytest.raises(SystemExit, match="2"):
+            _run(monkeypatch, *bad)
+        assert not out.exists()

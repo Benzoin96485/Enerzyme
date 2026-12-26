@@ -128,7 +128,7 @@ def test_late_hooks_keep_original_basis_and_call_signatures(name):
     with owner.register_forward_pre_hook(shift_input), projection.register_forward_hook(shift_output):
         with patch.object(fusion, "project_radial_group", wraps=fusion.project_radial_group) as grouped:
             actual = _train(model)
-        assert len(grouped.call_args.args[1]) == len(paths) - 2
+        grouped.assert_not_called()
         expected = _train(fusion.compile_layers(model, enabled=False))
     assert calls == [owner, projection] * 2
     torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-9)

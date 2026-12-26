@@ -8,7 +8,7 @@ import torch
 
 from enerzyme.models.ff import build_model
 from enerzyme.models.mp.recipe import analyze_roundoff, load_recipe
-from scripts.rotation_orbit.__main__ import build, example
+from scripts.rotation_orbit.__main__ import CONFIG, build_recipe_model, example
 
 FIRST = Path(__file__).resolve().parents[2] / "example/compiler/first_network.yaml"
 
@@ -24,7 +24,7 @@ def _build(name, optimize, dtype):
         elif name == "schnet":
             model = build_model(name, verbose=0)
         else:
-            return build()
+            return build_recipe_model(CONFIG)
         return model.to(dtype).eval()
 
 

@@ -526,6 +526,14 @@ def equflashv2(
         schedule = equflash_schedule(
             dim_embedding, lmax, int(num_layers), is_parity
         )
+        # The released bilinear layout uses the harmonic parity at every
+        # depth. Unrestricted growth would introduce pseudoscalars (0o).
+        bilinear = nonlinear_type == "bilinear_gate" or (
+            feedforward_type == "feedforward" and ff_nonlinear_type == "bilinear_gate"
+        )
+        if bilinear:
+            natural = spherical_harmonics_irreps(lmax, is_parity)
+            schedule = [o3.Irreps([(m, ir) for m, ir in layout if ir in natural]) for layout in schedule]
     scalar = o3.Irreps(f"{dim_embedding}x0e")
     if schedule[0] != scalar:
         raise ValueError(

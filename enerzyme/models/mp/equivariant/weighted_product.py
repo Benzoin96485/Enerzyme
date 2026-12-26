@@ -9,7 +9,7 @@ represent edges, nodes or triplets.
 from math import sqrt
 
 import torch
-from torch.fx.experimental.symbolic_shapes import statically_known_true
+from ..nn.guards import statically_known_true
 
 from ..ops.scatter import scatter_sum
 

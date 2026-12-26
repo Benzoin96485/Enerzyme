@@ -1,6 +1,14 @@
 Check a potential before deployment
 ===================================
 
+For a new architecture, start with :doc:`recipe_assessment`. Come here
+for a particular obligation or for statistical evidence on one checkpoint.
+
+Run ``enerzyme certify --help`` to see the default source checks.
+Use ``enerzyme certify --method risk --help`` to see the controls
+for a rotation risk experiment. The help screen shows options for
+the selected method.
+
 Use this walkthrough to check a named model, a training configuration or a
 recipe. You can start with an installed copy of Enerzyme and an empty
 directory. The commands use three toy water geometries and untrained
@@ -300,8 +308,10 @@ Start with one small graph. A rigorous check can take minutes per frame.
      --method roundoff --bits 192 --elementary-units 4 \
      --adjoint-block-size 32
 
-The orbit interpreter supports specific V2, V3 and EFA programs with
-verified geometry, embedding, interactions and energy heads. A named
+The interpreter checks the operations of a supported recipe, including
+geometry, embedding, interactions and the energy head. New schedules
+can reuse the rules, as in :ref:`verified-control`. Named adapters
+cover EquiformerV2, EquiformerV3 and EFA. A named
 adapter also relies on the registered mapping to the source. The report
 includes its identity-pose numerical control. ``bounded`` gives an
 interval without a budget. ``undetermined`` means the interval or rules
@@ -314,6 +324,16 @@ completes a right-handed frame. These rows specify an exact rotation
 even when the supplied numbers were rounded. The third row only keeps
 the conventional matrix shape. The replay computes fresh intervals.
 ``unsupported`` means a required rule, branch or layout is unavailable.
+
+If a measured rotation already appears to break a budget, add
+``--witness-only`` to either of these two requests. The interpreter
+encloses the selected poses and skips propagation over all rotations.
+A verified violation is decisive on this graph. The other possible
+outcomes are ``undetermined`` and ``unsupported``. No upper bound on
+the diameter was computed, so ``checks.Fa.upper`` is null. Even a
+very small difference cannot earn a pass. Omit ``--witness-only``
+to ask the more expensive question. See :ref:`verified-control`
+for a complete example starting with the observed rotation.
 
 Try a new rotation budget without another proof run.
 
@@ -401,3 +421,30 @@ Read the maximum gap against the real CPU trace first. Compare the gap
 against the actual CPU output and the change since the first repeat.
 For example, identical repeats can still have a large error against the
 real trace. These numbers describe the recorded executions only.
+
+Detailed methods
+----------------
+
+Use the first group to locate a cause and the second to study a
+particular numerical assumption. A local bound, a rotation sample and a
+head-to-head comparison on held-out labels answer different questions.
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Source and execution diagnostics
+
+   recipe_symmetry
+   recipe_preservation
+   recipe_trace
+   recipe_precision_report
+   recipe_rotation_selection
+   recipe_checkpoint_audit
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Numerical assumptions and bounds
+
+   recipe_numerics
+   recipe_spherical_bounds
+   recipe_wigner_bounds
+   recipe_nonpolynomial

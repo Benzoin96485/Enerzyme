@@ -10,6 +10,7 @@ from torch import fx, nn
 
 from ..equivariant.cg import wigner_3j
 from ..dataflow import Dataflow
+from ..nn.guards import statically_known_true
 from ..nn.activation import ShiftedSoftplus, shifted_softplus
 from ..nn.radial_projection import projection_key
 from ..ops import gather_sender, scatter_mean, scatter_sum, segment_softmax
@@ -24,7 +25,6 @@ from . import fragments
 def _incidence_sum(transfer, incoming, outgoing, n):
     # Only the local accumulator is mutated. There is no reverse-edge
     # lookup and no second node buffer. Reassociation is opt-in.
-    from torch.fx.experimental.symbolic_shapes import statically_known_true
 
     delta = scatter_sum(transfer, incoming, n)
     if statically_known_true(incoming.numel() == 0):
@@ -174,12 +174,41 @@ def affine_sums(program):
     }
 
 
+def _product_sums(program):
+    """A private coupling may consume a private endpoint row directly."""
+    from .rules import _private_product
+
+    flow = Dataflow(program.ops, program.returns)
+    products, sources, gates = {}, {}, {}
+    for op in program.ops:
+        if op.kind not in ("sum_receiver", "sum_sender"):
+            continue
+        src, scale = _private_product(op, flow, program, "irreps_tp", "irreps_channelwise")
+        if src is None or len(src.inputs) != 3 or (src.kind == "irreps_channelwise" and src.literal["mode"] != "uvu"):
+            continue
+        if scale is not None:
+            # Keep the product at its original call site. In particular a
+            # gate derived from a later computation cannot move before it.
+            gate = scale.inputs[1]
+            if flow.last.get(gate, -1) >= flow.last[src.name]:
+                continue
+            products[scale.name] = op.kind
+            gates[src.name] = gate
+        products[src.name] = op.kind
+        endpoint = flow.private(src.inputs[0], "sender", "receiver")
+        if endpoint is not None:
+            sources[endpoint.name] = endpoint.kind
+    return products, sources, gates
+
+
 def _affine_sum(layer, x, index, size, cache, source):
     if cache is not None and source is not None:
         return scatter_sum(_project_or_read(layer, x, cache, source), index, size)
     return affine_scatter_sum(layer, x, index, size)
 
 
+# Additional paths consumed by bound operators, including in a subprogram.
+IMPLICIT_BINDINGS = {kind: ("reshape",) for kind in ("irreps_symmetric", "irreps_symmetric_indexed")}
 _LINEAR = ("linear", "linear_no_bias", "zero_linear", "zero_linear_no_bias")
 
 
@@ -230,7 +259,7 @@ def _prune_unused_views(graph):
 def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_edges=True, borrowed=False,
           bindings=None, radial_sources=None, functional_activations=False, emit_bound_module=None,
           return_degrees=False, prune_inputs=False, emit_bound_op=None, mapping_paths=(), prune_views=False,
-          replay_owner=None):
+          replay_owner=None, separate_receiver=False):
     # A preset can lend its own module tree instead of the op_* namespace.
     # Resolve paths on each call so assign=True loads and device moves work.
     used = set()
@@ -251,6 +280,9 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
         auxiliary += molecules
     if any(op.kind == "performer" for op in program.ops):
         auxiliary += (graph.placeholder("molecule_mask"),)
+    # A receiver tile can reduce to local rows while reading the original
+    # node table through both endpoints (including fused rotation gathers).
+    read_i = graph.placeholder("read_i") if separate_receiver else i
     projections = radial_names(program, optimize)
     if radial_sources:
         # The projection cache is keyed by the actual pre-Core field.
@@ -263,13 +295,16 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
     extra_names = tuple(extra_names)
     for idx, name in enumerate(extra_names):
         values[name] = call(operator.getitem, (extra, idx))
-    gathers = {"sender": j, "receiver": i, "incoming": incoming, "outgoing": outgoing}
+    gathers = {"sender": j, "receiver": read_i, "incoming": incoming, "outgoing": outgoing}
     sums = {"sum_sender": (j, n), "sum_receiver": (i, n), "sum_triplets": (outgoing, ne)}
     # Incoming-only triplet paths have no second endpoint gather to protect.
     # The column-wise CPU workaround changes second-derivative accumulation.
     rowwise_paths = not any(op.kind == "outgoing" or (isinstance(op.literal, dict)
                             and op.literal.get("gather") == "outgoing") for op in program.ops)
     reductions = affine_sums(program)
+    channels = optimize and fuse_edges and emit_bound_op is None and emit_bound_module is None
+    local_products = []
+    products, sources, product_gates = _product_sums(program) if channels else ({}, {}, {})
     ports = program.ports
     # Share FX nodes for common prefixes, without caching live modules or
     # tensors across calls. A binding can name a layer, parameter or buffer.
@@ -295,6 +330,9 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
     for op in program.ops:
         kind, literal = op.kind, op.literal
         inputs = tuple(values[k] for k in op.inputs)
+        if op.name in sources or (kind == "irreps_scale" and op.name in products):
+            values[op.name] = inputs[0]
+            continue
         if kind == "axial_product":
             inputs += (values["_axial_frame"],)
         if kind == "species_mlp":
@@ -309,6 +347,39 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
             # Optimizer temporaries start with "_" and keep the source parameter path.
             label = (name or op.name).lstrip("_")
             key = "op_" + label
+            if not attribute and op.name in products:
+                from ..equivariant.product_sum import product_sum
+
+                tp = module(factory, name=name, attribute=True)
+                source = gathers.get(sources.get(op.inputs[0]))
+                python_index = bindings is not None and args[0].irrep.startswith("irreps:")
+                options = {"python_index": python_index}
+                if op.name in product_gates:
+                    options["post_scale"] = values[product_gates[op.name]]
+                return call(product_sum, (tp, *nodes, *sums[products[op.name]], source), options)
+            if (not attribute and channels and (kind == "channel_product" or
+                    kind == "irreps_channelwise" and literal["mode"] == "uuu")):
+                from ..equivariant._grouped_product import shared_right
+                from ..equivariant.product_sum import analytic_paths, channel_product
+                from .products import coupling
+
+                product = coupling(op, ports)
+                simple = analytic_paths(product.left, product.right, product.output, product.paths)
+                shared = (kind == "channel_product" and product.left.lmax >= 2)
+                if simple or len(nodes) == 3 or (shared and borrowed):
+                    tp = module(factory, name=name, attribute=True)
+                    result = call(channel_product, (tp, *nodes))
+                    result.meta["analytic_uuu"] = bool(simple)
+                    result.meta["polynomial_uuu"] = args[0].domain
+                    if shared:
+                        result.meta["packed_cg"] = args[0].domain
+                        result.meta["cg_widths"] = tuple(
+                            sum(ir.dim for _, ir in axis) for axis in (product.left, product.output)
+                        )
+                    elif not simple and shared_right(product.left, product.right, product.output, product.paths):
+                        result.meta["grouped_uuu"] = True
+                    local_products.append(result)
+                    return result
             if borrowed:
                 layer = resolve(key) if bindings is None else native(label)
                 if not attribute and emit_bound_module is not None:
@@ -502,7 +573,8 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
         elif kind in sums:
             components = args[0].irrep == "sphere" or args[0].irrep.startswith("polynomial:")
             reducer = component_sum if components else scatter_sum
-            out = inputs[0] if op.inputs[0] in reductions else call(reducer, (*inputs, *sums[kind]))
+            fused = op.inputs[0] in reductions or op.inputs[0] in products
+            out = inputs[0] if fused else call(reducer, (*inputs, *sums[kind]))
         elif kind in ("factor_sum", "gather_weighted_sum"):
             target, count = sums[literal["reduce"]]
             gather = literal["gather"]
@@ -567,7 +639,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                 args,
                 program.sphere,
                 optimize,
-                i,
+                read_i if kind in ("sparse_head_dot", "gather_degree_rotate") else i,
                 j,
                 n,
                 *auxiliary,
@@ -576,6 +648,8 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
             if len(op.outputs) > 1:
                 values.update(zip(op.outputs, out))
                 continue
+        if kind == "weighted_channels" and out.op == "call_method" and out.target == "__call__":
+            out.meta["weighted_channels"] = True
         values[op.name] = out
     if return_degrees:
         from .ladder import _dimensions, _unpack
@@ -585,6 +659,21 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
         graph.output(tuple(_unpack(graph, values[k], *_dimensions(ports[k])) for k in program.returns))
     else:
         graph.output(tuple(values[key] for key in program.returns))
+    # After wiring all taps, a private right gather can stay inside a
+    # channel product. Keep Python indexing distinct from index_select.
+    for product in local_products:
+        right = product.args[2]
+        if (right.op == "call_function" and right.target in (operator.getitem, gather_sender)
+                # FX counts users, not occurrences. A self-product can
+                # still read this gather as its left operand.
+                and len(right.users) == 1 and sum(arg is right for arg in product.args) == 1
+                and right.args[1] in (read_i, j)):
+            source, rows = right.args
+            product.args = (*product.args[:2], source, *product.args[3:])
+            product.kwargs = dict(right_index=rows, python_index=right.target is operator.getitem)
+            if product.meta.get("packed_cg") == "edge":
+                product.meta["indexed_cg"] = "receiver" if rows is read_i else "sender"
+            graph.erase_node(right)
     if any(op.kind in ("degree_mix", "sparse_cg", "exchange_cg", "shared_cg") for op in program.ops):
         from .ladder import trim_unused_packs
 
@@ -604,11 +693,11 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
     removed = _prune_unused_views(graph) if prune_views else ()
     graph.lint()
     fn = fx.GraphModule(modules, graph)
+    fn.meta["enerzyme_extra_inputs"] = extra_names
     if bindings is not None:
         # Retain the actual typed target and borrowed paths. Re-running plan()
         # on the template can select different rewrites or stage boundaries.
         fn.meta["enerzyme_bound_ir"] = (program, dict(bindings), fn.code)
-        fn.meta["enerzyme_extra_inputs"] = extra_names
         if removed:
             fn.meta["enerzyme_unused_views"] = removed
     return fn

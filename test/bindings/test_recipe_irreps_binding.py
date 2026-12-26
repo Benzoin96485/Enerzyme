@@ -51,22 +51,27 @@ def test_native_layout_and_replay(name):
     batch = _batch()
     expected = evaluate(native, batch)
     report = explain_rewrites(model, algebra=True)
-    compile_layers(model, policy=FusionPolicy(algebra=True))
-    assert model.layer_plan.recipe_search.describe() == report
+    # One lowering-specific CPU schedule plus the default source alternatives.
+    compile_layers(model, policy=FusionPolicy(algebra=True, max_variants=17))
+    lowered = model.layer_plan.recipe_search.describe()
+    assert lowered["candidates"].pop(0)["operations"] == ["bmm_channel_products"]
+    assert lowered == report
     with trace_fusions() as events:
         evaluate(model, batch)
     # Select the fused alternative without relying on timing noise in CI.
     operations = ["scalar_tp_sum"]
     if name == "nequip":
         operations.append("radial_projection")
-    row = next(r for r in events if sorted(r["workload"].get("operations", [])) == sorted(operations))
-    record = dict(row, verified=True, plain_ms=[2.0] * 3, candidate_ms=[1.0] * 3, first_ms=1.0)
-    compile_layers(model, policy=FusionPolicy(dict(format=FORMAT, records=[record], algebra=True)))
-    with trace_fusions() as events:
-        actual = evaluate(model, batch)
-    assert any(r["selected"] and r["workload"] == row["workload"] for r in events)
-    torch.testing.assert_close(actual, expected, atol=1e-9, rtol=1e-9)
-    torch.testing.assert_close([q.grad for _, q in pairs], [p.grad for p, _ in pairs], atol=1e-9, rtol=1e-9)
+    for choice in (operations, ["bmm_channel_products"]):
+        row = next(r for r in events if sorted(r["workload"].get("operations", [])) == sorted(choice))
+        record = dict(row, verified=True, plain_ms=[2.0] * 3, candidate_ms=[1.0] * 3, first_ms=1.0)
+        policy = FusionPolicy(dict(format=FORMAT, records=[record], algebra=True, max_variants=17))
+        compile_layers(model, policy=policy)
+        with trace_fusions() as replay:
+            actual = evaluate(model, batch)
+        assert any(r["selected"] and r["workload"] == row["workload"] for r in replay)
+        torch.testing.assert_close(actual, expected, atol=1e-9, rtol=1e-9)
+        torch.testing.assert_close([q.grad for _, q in pairs], [p.grad for p, _ in pairs], atol=1e-9, rtol=1e-9)
 
     block = model.blocks[0]
     tp = _TP[name]
@@ -311,6 +316,8 @@ def test_scripted_equflash_keeps_rewrites_after_warmup():
     evaluate(bound, batch)
     snapshot = deepcopy(bound.state_dict())
     report = calibrate_layers(bound, batch, repeats=3, algebra=True, reference="float64")
-    assert report["search"]["candidates"][0]["operations"] == ["scalar_tp_sum"]
-    assert report["records"] and report["records"][0]["verified"]
+    first = [["bmm_channel_products"], ["scalar_tp_sum"]]
+    assert [c["operations"] for c in report["search"]["candidates"][:2]] == first
+    assert [r["workload"]["operations"] for r in report["records"][:2]] == first
+    assert all(r["verified"] for r in report["records"][:2])
     torch.testing.assert_close(bound.state_dict(), snapshot, rtol=0, atol=0)

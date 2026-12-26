@@ -333,6 +333,34 @@ def lower_clouds(program, *, fixed=None):
     return fx.GraphModule({}, graph)
 
 
+def support_mismatch(core, spec):
+    """Check the support of the lift, the motion bound and the live radial windows."""
+    from ...tucip.embedding import CloudInitializer, CloudLiftLayer
+    from ...tucip.interaction import CloudBlock
+    from ..basis.hybrid import HybridExpSincRBF
+    from ..nn.guards import can_inline
+
+    p = options(spec)
+    radius = math.sqrt(p.r_max * p.r_max + p.r0 * p.r0) - p.r0
+
+    def radial(rbf):
+        return (type(rbf) is HybridExpSincRBF and can_inline(rbf) and rbf.r0 == p.r0
+                and rbf.r_max == p.r_max and rbf.d_eff_max == radius)
+
+    # The constructor puts the lift last, after user-supplied layers.
+    lift = core.pre_sequence[-1] if core.pre_sequence else None
+    if (type(lift) is not CloudLiftLayer or not can_inline(lift)
+            or core.options != p or lift.options != p or core.embed.options != p
+            or type(lift.initializer) is not CloudInitializer or not can_inline(lift.initializer)
+            or lift.initializer.r_max != p.r_max or lift.initializer.max_shift != p.max_shift
+            or not radial(lift.initializer.rbf) or not radial(lift.edge_init_rbf)):
+        return ("cloud_lift",)
+    for name, block in zip(spec["blocks"], core.blocks, strict=True):
+        if (type(block) is not CloudBlock or block.r_max != p.r_max
+                or block.max_shift != p.max_shift or not radial(block.rbf)):
+            return (name, "cloud")
+
+
 def _attach(core, spec, programs, optimize, fuse_edges):
     from .bind import register_stage
 
@@ -349,12 +377,13 @@ def _attach(core, spec, programs, optimize, fuse_edges):
         block = core.blocks[index]
         planned, changes = plan(program, optimize, fuse_edges=fuse_edges)
         block.fn = lower_clouds(planned)
+        block._recipe_program = planned.describe()
         register_stage(core, name, f"blocks.{index}", name, (), {})
         core.block_recipe["rewrites"].extend(changes)
         diagnostics[name] = dict(
             index=index,
             rewrites=changes,
-            program=asdict(planned),
+            program=block._recipe_program,
             cache_radial=False,
             parameters={k: f"blocks.{index}.{k}" for k, _ in block.named_parameters()},
         )

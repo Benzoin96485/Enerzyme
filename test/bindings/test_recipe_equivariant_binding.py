@@ -26,7 +26,9 @@ def _pair(name, **options):
     native, bound = binding_pair(name, build_params=params, **options)
     # Make stale parameter references visible after strict assign=True loading.
     with torch.no_grad():
-        native.blocks[0].radial_projection().weight.mul_(1.2)
+        layer = native.blocks[0]
+        projection = layer.interaction.conv.radial.net[0] if name == "equflashv2" else layer.radial_projection()
+        projection.weight.mul_(1.2)
     bound.load_state_dict(deepcopy(native.state_dict()), strict=True, assign=True)
     assert all(isinstance(b.fn, torch.fx.GraphModule) and not b.fn.state_dict() for b in bound.blocks)
     return native, bound
@@ -186,6 +188,22 @@ def test_embedding_layout_can_differ_from_head(layout):
     assert calls == ["bound"]
 
 
+@pytest.mark.parametrize("gate", ["bilinear_gate", "symmetric_contraction"])
+def test_channel_trial_on_dynamic_and_shared_node_weights(gate):
+    native, bound = _pair("equflashv2", num_layers=2, lmax=1, nonlinear_type=gate, ff_nonlinear_type=gate)
+    batch = _batch("batch", "cpu")
+    policy = FusionPolicy(algebra=True, max_variants=1)
+    compile_layers(bound, policy=policy)
+    with trace_fusions() as events:
+        evaluate(bound, batch)
+    row, = (r for r in events if r["workload"].get("operations") == ["channel_products"])
+    policy._trial = row["workload"]
+    with trace_fusions() as trial:
+        _check(native, bound, batch)
+    site, = (r for r in trial if r["workload"] == row["workload"])
+    assert site["selected"] and site["backend_workspace_bytes"] > 0
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_equivariant_replay_and_hooks(name):
     native, bound = _pair(name)
@@ -194,11 +212,24 @@ def test_equivariant_replay_and_hooks(name):
     # attention, radial and multi-output projection schedules.
     search = dict(algebra=True, max_variants=32, search_strategy="coverage")
     compile_layers(bound, policy=FusionPolicy(**search))
-    assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, **search)
+    lowered = bound.layer_plan.recipe_search.describe()
+    if name == "equflashv2":
+        # CPU schedules are added after the source rewrite inspection.
+        assert lowered["candidates"].pop(0)["operations"] == ["bmm_channel_products"]
+        grouped = lowered["candidates"].pop(0)
+        assert grouped["operations"] == ["grouped_channel_products"]
+        assert any(".channel_product" in site for site in grouped["sites"])
+        assert any(".product_sum" in site for site in grouped["sites"])
+    assert lowered == explain_rewrites(bound, **search)
     with trace_fusions() as events:
         evaluate(bound, batch)
     operation = "irreps_weighted_sum" if name == "equiformer" else "scalar_tp_sum"
-    for expected in ([operation], [operation, "radial_projection"]):
+    candidates = [[operation]]
+    if name == "equiformer":
+        candidates.append([operation, "radial_projection"])
+    else:
+        candidates.extend([["bmm_channel_products"], ["grouped_channel_products"]])
+    for expected in candidates:
         row = next(r for r in events if sorted(r["workload"].get("operations", [])) == sorted(expected))
         record = dict(row, verified=True, plain_ms=[2.0] * 3, candidate_ms=[1.0] * 3, first_ms=1.0)
         compile_layers(bound, policy=FusionPolicy(dict(format=FORMAT, records=[record], **search)))
@@ -367,3 +398,43 @@ def test_graph_drop_path_in_coordinate_vjp(name):
         _check(native, bound, batch, compiled=True)
     finally:
         torch.compiler.reset()
+
+
+@pytest.mark.parametrize("layout", ["bmm", "grouped"])
+def test_cpu_channel_policy_does_not_mix_unverified_sites(layout):
+    from enerzyme.diagnostics.harness import make_batch, random_molecules
+
+    _, bound = _pair("equflashv2")
+    # Both 6 Å graphs have 12 receivers and 72 directed edges. Unequal
+    # receiver degrees change only the live packing at the guard.
+    ring = make_batch(random_molecules(108, [12]))
+    angle = 2 * torch.pi * torch.arange(12, dtype=torch.double) / 12
+    ring["Ra"] = 3.9 * torch.stack((angle.cos(), angle.sin(), .05 * (3 * angle).sin()), 1)
+    pos = torch.randn(12, 3, dtype=torch.double, generator=torch.Generator().manual_seed(92))
+    distances = torch.pdist(pos).sort().values
+    uneven = dict(ring, Ra=pos * (12 / (distances[35] + distances[36])))
+    search = dict(algebra=True, max_variants=2)
+    policy = FusionPolicy(**search)
+    compile_layers(bound, policy=policy)
+    with trace_fusions() as choices:
+        evaluate(bound, ring)
+    expected = evaluate(bound, uneven)
+    gradients = [p.grad for p in bound.parameters()]
+    choice, = (row for row in choices if row["workload"].get("operations") == [f"{layout}_channel_products"])
+    policy._trial = choice["workload"]
+    with trace_fusions() as trial:
+        evaluate(bound, ring)
+    accepted, = (r for r in trial if r["workload"] == choice["workload"])
+    assert accepted["selected"]
+    limit = accepted["backend_workspace_bytes"]
+    record = dict(accepted, verified=True, plain_ms=[2.] * 3, candidate_ms=[1.] * 3, first_ms=1.)
+    profile = dict(format=FORMAT, records=[record], **search)
+    compile_layers(bound, policy=FusionPolicy(profile, workspace_bytes=limit))
+
+    with trace_fusions() as replay:
+        actual = evaluate(bound, uneven)
+    row, = (r for r in replay if r["workload"] == choice["workload"])
+    assert not row["selected"] and row["reason"] == "backend declined"
+    assert row["backend_workspace_bytes"] > limit
+    torch.testing.assert_close(actual, expected, rtol=0., atol=0.)
+    torch.testing.assert_close([p.grad for p in bound.parameters()], gradients, rtol=0., atol=0.)

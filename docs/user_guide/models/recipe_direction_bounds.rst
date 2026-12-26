@@ -36,23 +36,30 @@ one. The analysis uses actual moment errors, including stored constants.
 Can one nonlocal branch affect the readout?
 --------------------------------------------
 
-Use ``--residual-site`` with ``directions``, ``orientation`` or ``report`` to
-activate just one exit, numbered from zero in order of first use.
-Keep the pose seeds fixed for a comparison across interventions.
-``orientation --replay`` checks the original experiment settings.
-``report --witness`` takes only the seeds and re-evaluates both poses
-with the selected settings.
+Use ``--residual-site`` with ``directions`` to activate just one exit,
+numbered from zero in order of first use. Keep pose seeds fixed when
+comparing interventions. The following example uses one source fixture
+and the public verifier. Each call recomputes the endpoints.
 
-.. code-block:: bash
+.. code-block:: python
 
-   python -m scripts.rotation_orbit.orientation efa --directions 26 > poses.json
-   for n in 6 26 146; do
-       for site in 0 1; do
-           python -m scripts.rotation_orbit.report efa --directions "$n" \
-               --residual .01 --residual-site "$site" --orbit --pairs 0 \
-               --witness poses.json --bits 192 --format text
-       done
-   done
+   from enerzyme import certify
+   from scripts.rotation_orbit.__main__ import build_recipe_model, example
+   from scripts.rotation_orbit.directions import EFA, excite, variant
+
+   def active(n, site=None):
+       model = build_recipe_model(EFA)
+       excite(model, .01, site=site)
+       return variant(model, n)
+
+   inputs = example("molecule")
+   options = dict(method="rigorous", bits=192, observables="Fa", witness_only=True)
+   first = certify(active(26), inputs, search_rotations=2048, **options)
+   poses = first.evidence["witness"]["Fa"]["poses"]
+   for n in (6, 26, 146):
+       for site in (0, 1):
+           row = certify(active(n, site), inputs, witness=poses, **options)
+           print(n, site, row.evidence["witness"]["Fa"]["interval"])
 
 .. list-table:: Verified force differences for this one pair, rounded to three significant digits
    :header-rows: 1

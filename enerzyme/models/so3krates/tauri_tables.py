@@ -1,5 +1,4 @@
 """Hermite tables for the frozen Tauri radial filters and first-layer element-pair attention."""
-import math
 from typing import NamedTuple
 
 import torch
@@ -15,6 +14,7 @@ class TauriAttentionTables(NamedTuple):
     values: torch.Tensor
     spacing: float
     radial: tuple[torch.Tensor, ...]
+    degrees: tuple[int, ...]
 
     def messages(self, radius, send, recv, harmonics, cutoff, layout=None):
         pair = self.types[recv] * len(self.values) + self.types[send]
@@ -25,7 +25,7 @@ class TauriAttentionTables(NamedTuple):
             return WeightedMessages.apply(inv, ev, self.values, self.types[send], recv, harmonics, layout)
         inv = (inv[:, :, None] * self.values[self.types[send]]).flatten(1)
         angular = torch.cat([ev[:, k:k + 1].expand(-1, 2 * degree + 1)
-                             for k, degree in enumerate((1, 2, 3, 4))], dim=-1)
+                             for k, degree in enumerate(self.degrees)], dim=-1)
         size = len(self.types)
         return scatter_sum(inv, recv, dim=0, dim_size=size), scatter_sum(angular * harmonics, recv, dim=0, dim_size=size)
 
@@ -60,29 +60,32 @@ def build_attention_tables(model, z, charge, spin, representatives, types):
     heads = x.view(len(x), block.inv_heads, block.inv_head_dim)
     qi, ki, values, qe, ke = block._get_qkv(heads, heads, ids, ids)
 
-    # The release has r_min < 1.3 Å and a 4.5 Å cutoff; all softened radii
-    # lie inside this interval. Use FP64 for the polynomial coefficients so
-    # that subtracting nearby knot values preserves the radial force.
+    # The caller checks that all softened radii lie inside the grid.
+    # FP64 preserves the radial force when subtracting nearby knot values.
     intervals = 1024
     spacing = model.cutoff / intervals
     grid = torch.arange(intervals + 1, dtype=torch.float64, device=z.device) * spacing
     k = model.k.double()
     t = torch.exp(-0.944863062918464 * grid[:, None])
-    basis = model.log_binomial.double().exp() * t**k * (1 - t)**(31 - k)
-    k30 = k[:-1]
-    choose30 = grid.new_tensor([math.comb(30, j) for j in range(31)])
-    b30 = choose30 * t**k30 * (1 - t)**(30 - k30)
-    derivative = -0.944863062918464 * t * 31 * (F.pad(b30, (1, 0)) - F.pad(b30, (0, 1)))
+    degree = len(k) - 1
+    coefficients = model.log_binomial.double().exp()
+    basis = coefficients * t**k * (1 - t)**(degree - k)
+    # Differentiate the stored coefficients, including their rounding.
+    # Use degree - 1 powers instead of dividing by 1-t at the first knot.
+    lower = t**k[:-1] * (1 - t)**(degree - 1 - k[:-1])
+    derivative = -0.944863062918464 * t * coefficients * (
+        k * F.pad(lower, (1, 0)) - (degree - k) * F.pad(lower, (0, 1))
+    )
 
     samples, slopes = [], []
     for filters, query, key, norm in ((block.filter_net_inv, qi, ki, block.att_norm_inv),
                                       (block.filter_net_ev, qe, ke, block.att_norm_ev)):
         radial, dr = _radial_samples(filters, basis, derivative)
         # ev starts at exactly zero, including its contractions on every edge.
-        radial = radial + filters.mlp_ev(x.new_zeros(1, 4)).double()
+        radial = radial + filters.mlp_ev(x.new_zeros(1, block.ev_heads)).double()
         factor = (query[:, None].double() * key[None, :].double()).flatten(0, 1) / norm
-        samples.append(torch.einsum("phd,ghd->pgh", factor, radial.reshape(len(grid), 4, -1)))
-        slopes.append(torch.einsum("phd,ghd->pgh", factor, dr.reshape(len(grid), 4, -1)))
+        samples.append(torch.einsum("phd,ghd->pgh", factor, radial.reshape(len(grid), query.shape[1], -1)))
+        slopes.append(torch.einsum("phd,ghd->pgh", factor, dr.reshape(len(grid), query.shape[1], -1)))
     pair_table = hermite_coefficients(torch.cat(samples, -1), torch.cat(slopes, -1), spacing, x.dtype)
     radial_tables = []
     for layer in model.layers[1:]:
@@ -92,4 +95,4 @@ def build_attention_tables(model, z, charge, spin, representatives, types):
         radial_tables.append(hermite_coefficients(
             torch.cat((inv, ev), -1), torch.cat((di, de), -1), spacing, x.dtype
         ))
-    return TauriAttentionTables(pair_table, types, values, spacing, tuple(radial_tables))
+    return TauriAttentionTables(pair_table, types, values, spacing, tuple(radial_tables), tuple(block.degrees))

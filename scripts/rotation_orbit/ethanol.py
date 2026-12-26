@@ -199,8 +199,14 @@ def export(path, checkpoint, output, *, family="v3"):
                 # complete graph with zero offsets for each molecule.
                 values = {k: x[k].tolist() for k in ("Za", "Ra")}
                 print(json.dumps(values, allow_nan=False), file=file)
+        # Keep label-free validation graphs for certify. assess also reads
+        # the original total energies and Cartesian forces in physical units.
+        labels = folder / "validation.npz"
+        part = slice(TRAIN, TRAIN + VALIDATION)
+        np.savez(labels, R=data["coords"][part].numpy(), z=data["z"].numpy(),
+                 E=data["energies"][part].numpy(), F=data["forces"][part].numpy())
         info = dict(family=family, checkpoint=digest(checkpoint), tensors=tensors, data=digest(path),
-                    config=digest(model), validation=digest(frames), ids=data["ids"][TRAIN:].tolist(),
+                    config=digest(model), validation=digest(frames), labels=digest(labels), ids=data["ids"][part].tolist(),
                     mean=data["mean"], scale=data["scale"], units=["kcal/mol", "kcal/mol/Å"])
         (folder / "metadata.json").write_text(json.dumps(info, allow_nan=False, indent=2)+"\n", encoding="utf8")
         folder.rename(output)

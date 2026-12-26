@@ -18,6 +18,8 @@ from typing import Tuple
 import torch
 from e3nn import o3
 
+from ...nn.md_kernels import staged_tables
+
 # Borrowed from e3nn @ 0.4.0:
 # https://github.com/e3nn/e3nn/blob/0.4.0/e3nn/o3/_wigner.py#L10
 _Jd = torch.load(
@@ -25,6 +27,16 @@ _Jd = torch.load(
     map_location="cpu",
     weights_only=False,
 )
+
+
+def _matrix(lval, angle):
+    tables = None if torch.compiler.is_compiling() or not angle.is_cuda else staged_tables()
+    if tables is None:
+        return _Jd[lval].to(angle)
+    key = (lval, angle.device, angle.dtype)
+    if key not in tables:
+        tables[key] = _Jd[lval].to(angle)
+    return tables[key]
 
 
 def max_wigner_lmax() -> int:
@@ -63,16 +75,16 @@ def wigner_D(
     _check_lmax(lval)
     alpha, beta, gamma = torch.broadcast_tensors(alpha, beta, gamma)
     if input_swapped is None:
-        return _wigner_block(lval, alpha, beta, gamma)
+        return _wigner_block(lval, torch.stack((alpha, beta, gamma)))
     # D(R A) = D(A R^{-1})^T for the self-inverse chart change A.
-    return _wigner_block(lval, -gamma, -beta, -alpha, input_swapped).transpose(-2, -1)
+    return _wigner_block(lval, torch.stack((-gamma, -beta, -alpha)), input_swapped).transpose(-2, -1)
 
 
-def _wigner_block(lval, alpha, beta, gamma, swapped=None):
-    J = _Jd[lval].to(dtype=alpha.dtype, device=alpha.device)
-    Xa = z_rot_mat(alpha, lval)
-    Xb = z_rot_mat(beta, lval)
-    Xc = z_rot_mat(gamma, lval)
+def _wigner_block(lval, angles, swapped=None):
+    J = _matrix(lval, angles)
+    # Each Euler factor uses the same frequencies and index sets. Keep the
+    # three independent rows together through the trigonometry and scatters.
+    Xa, Xb, Xc = z_rot_mat(angles, lval).unbind(0)
     block = Xa @ J @ Xb @ J @ Xc
     if swapped is not None:
         # The chart change is A = -J_1, an involution. Its degree-l
@@ -125,7 +137,7 @@ def wigner_from_rotation_matrix(
     swapped = edge_rot_mat[:, 1:2, 1:2].abs() > 0.95
     x, y, z = edge_rot_mat.unbind(1)
     frame = torch.where(swapped, torch.stack((y, x, -z), dim=1), edge_rot_mat)
-    alpha, beta, gamma = rotation_matrix_to_euler(frame)
+    angles = torch.stack(rotation_matrix_to_euler(frame))
     size = (end_lmax + 1) ** 2 - start_lmax**2
     # Pad columns only. Concatenating rows avoids repeatedly materializing a
     # full [edges, size, size] matrix for each small degree block.
@@ -133,9 +145,9 @@ def wigner_from_rotation_matrix(
     offset = 0
     for lval in range(start_lmax, end_lmax + 1):
         if lval == 0 and end_lmax:
-            block = edge_rot_mat.new_ones((len(alpha), 1, 1))
+            block = edge_rot_mat.new_ones((len(frame), 1, 1))
         else:
-            block = _wigner_block(lval, alpha, beta, gamma, swapped)
+            block = _wigner_block(lval, angles, swapped)
         sz = block.shape[-1]
         rows.append(torch.nn.functional.pad(block, (offset, size - offset - sz)))
         offset += sz

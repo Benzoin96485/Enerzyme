@@ -317,6 +317,31 @@ Allegro
 
 With :code:`architecture: allegro`, pre-core layers are :code:`RangeSeparation`, :code:`BesselRBF` (``flavor: nequip``), and :code:`PairChemicalRadial`. The pair layer embeds the center species and the neighbor species separately and multiplies them by a linear map of the Bessel basis. The Core returns per-edge :code:`edge_feature`. Energy uses :code:`EdgeReadout` (``head_type: variance_preserving``, output ``Eij``) → :code:`EdgeEnergyReduce` (center-atom sum, ``sqrt(avg_num_neighbors)`` and optional ``sqrt(2)``) → :code:`AtomicAffine` → :code:`EnergyReduce` → :code:`Force`. Set :code:`avg_num_neighbors` on :code:`build_params` so the Core and the edge sum share it. Optional Core :code:`preset` is ``tutorial``. Example: :code:`enerzyme/config/allegro_layers_example.yaml`.
 
+Fixed short-range repulsion
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For the LAMMPS metal ZBL screen used by Allegro-OAM-S 0.2, insert this
+layer after ``AtomicAffine`` and before ``EnergyReduce``. It works with other
+directed pair models too. Include both directions and nonzero periodic
+self-images. Exclude zero-distance pairs.
+
+.. code-block:: yaml
+
+   - name: StandardZBLRepulsionEnergy
+     params:
+       flavor: lammps_metal
+       cutoff_sr: 5.0
+       envelope_p: 8
+
+Use Å and eV. This flavor fixes the Coulomb constant independently of
+``Bohr_in_R`` and ``Hartree_in_E``. The graph radius must cover the chosen
+cutoff :math:`R` (``cutoff_sr``). To match OAM-S, set the Bessel layer's
+``polynomial_p`` to 8 and use ``order: scale_then_shift`` in ``AtomicAffine``.
+The learned scale applies only to the neural energy. See
+:ref:`the ZBL equation <eq-layer-energy>` for the fixed coefficients.
+
+The default ``flavor: orb`` uses the sum of covalent radii for its cutoff.
+
 EquFlashV2
 ----------
 

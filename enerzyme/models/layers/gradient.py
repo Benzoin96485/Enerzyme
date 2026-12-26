@@ -5,6 +5,27 @@ from ._base_layer import BaseFFCore, BaseFFLayer
 from .reduce import ShallowEnsembleReduceLayer
 
 
+def _terminal_force(model, trailing=0):
+    """A canonical force with no observable callback or custom readout."""
+    from ..mp.nn.guards import can_inline
+
+    if (not isinstance(model, BaseFFCore) or not can_inline(model)
+            or getattr(model.forward, "__func__", None) is not BaseFFCore.forward
+            or getattr(model._run_layers, "__func__", None) is not BaseFFCore._run_layers
+            or getattr(model._execute_layers, "__func__", None) is not BaseFFCore._execute_layers
+            or len(model.post_sequence) <= trailing):
+        return None
+    layer = model.post_sequence[-1 - trailing]
+    if (type(layer) is not ForceLayer or not can_inline(layer)
+            or layer.training != model.training or layer.train_only or layer.eval_only
+            or (layer.test_only and not model.test_mode) or (layer.test_exclude and model.test_mode)
+            or any(k != v for k, v in layer._name_mapping.items())
+            or any(k in vars(layer) for k in ("get_output", "get_Fa", "_forward", "_neg_coordinate_grad",
+                                             "_coordinate_vjp", "reduce_mean_force"))):
+        return None
+    return layer
+
+
 def molecular_dynamics_output(model, net_input, *, mean_forces):
     """Compute only the force statistics consumed by an ordinary ASE request.
 
@@ -18,30 +39,25 @@ def molecular_dynamics_output(model, net_input, *, mean_forces):
             output = model.ase_energy_forces(net_input)
             if output is not None:
                 return output
-    if (not mean_forces or not isinstance(model, BaseFFCore) or model.training
-            or getattr(model.forward, "__func__", None) is not BaseFFCore.forward
-            or getattr(model, "_compiled_call_impl", None) is not None
-            or model._forward_hooks or model._forward_pre_hooks
-            or getattr(model._run_layers, "__func__", None) is not BaseFFCore._run_layers
-            or len(model.post_sequence) < 2):
+    if not mean_forces or not isinstance(model, BaseFFCore) or model.training:
         return model(net_input)
-    force, reduce = model.post_sequence[-2], model.post_sequence[-1]
-    if (type(force) is not ForceLayer or type(reduce) is not ShallowEnsembleReduceLayer
-            or "Fa" not in reduce.reduce_mean):
+    force = _terminal_force(model, trailing=1)
+    if force is None:
         return model(net_input)
-    from .compiled_grad import has_force_hooks
-    if has_force_hooks(model):
+    from ..mp.nn.guards import can_inline
+
+    reduce = model.post_sequence[-1]
+    if (type(reduce) is not ShallowEnsembleReduceLayer or "Fa" not in reduce.reduce_mean
+            or not can_inline(reduce) or reduce.training or reduce.train_only
+            or (reduce.test_only and not model.test_mode) or (reduce.test_exclude and model.test_mode)
+            or any(k != v for k, v in reduce._name_mapping.items())
+            or "get_output" in vars(reduce) or "_forward" in vars(reduce)):
         return model(net_input)
-    for layer in (force, reduce):
-        if (layer.training or layer.train_only
-                or (layer.test_only and not model.test_mode)
-                or (layer.test_exclude and model.test_mode)
-                or any(k != v for k, v in layer._name_mapping.items())
-                or "forward" in layer.__dict__ or "get_output" in layer.__dict__
-                or layer._forward_hooks or layer._forward_pre_hooks
-                or layer._backward_hooks or layer._backward_pre_hooks):
-            return model(net_input)
-    return model(net_input, _ase_force=force)
+
+    def mean(data):
+        return force.reduce_mean_force(data, reduce)
+
+    return model(net_input, _readout=(force, len(model.post_sequence) - 2, mean))
 
 
 class ForceLayer(BaseFFLayer):

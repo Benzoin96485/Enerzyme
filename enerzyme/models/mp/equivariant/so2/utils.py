@@ -10,6 +10,7 @@ from typing import Tuple
 
 import torch
 
+from ...backend_precision import full_precision_matmul
 from ...nn.guards import can_inline
 from ...nn.md_kernels import allow_eager_kernels
 
@@ -85,7 +86,7 @@ def can_pack_order_view(x, inputs):
         and x.stride(-3) >= x.shape[-2] * x.shape[-1]
         and not torch.is_autocast_enabled(x.device.type)
         and not torch.are_deterministic_algorithms_enabled()
-        and (x.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest")
+        and (x.dtype != torch.float32 or full_precision_matmul())
         and allow_eager_kernels()
     )
 

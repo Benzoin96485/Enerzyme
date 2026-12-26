@@ -15,7 +15,7 @@ import torch
 from torch import Tensor
 from torch.nn import Embedding
 
-from ..mp.nn.guards import can_inline
+from ..mp.nn.guards import can_inline, needs_device_check
 from ..mp.nn.mlp import VariancePreservingMLP
 from . import BaseFFLayer
 
@@ -25,10 +25,11 @@ class PairChemicalRadialLayer(BaseFFLayer):
 
     ``idx_i_sr`` is the center and ``idx_j_sr`` is the neighbor, matching
     ``vij_sr = R_j - R_i``. ``dim_edge`` must be even so the two species
-    tables have the same width.
+    tables have the same width. An optional `allowed_Za` restricts padded
+    embeddings to species with trained rows, including for isolated atoms.
     """
 
-    def __init__(self, max_Za: int, num_rbf: int, dim_edge: int) -> None:
+    def __init__(self, max_Za: int, num_rbf: int, dim_edge: int, allowed_Za=None) -> None:
         super().__init__(
             input_fields={"Za", "rbf", "idx_i_sr", "idx_j_sr"},
             output_fields={"edge_embedding"},
@@ -41,6 +42,14 @@ class PairChemicalRadialLayer(BaseFFLayer):
         if int(max_Za) < 1:
             raise ValueError(f"max_Za must be >= 1, got {max_Za}")
         self.max_Za = int(max_Za)
+        mask = None
+        if allowed_Za is not None:
+            allowed = tuple(allowed_Za)
+            if not allowed or any(type(z) is not int or not 1 <= z <= self.max_Za for z in allowed):
+                raise ValueError("allowed_Za must contain atomic numbers in 1..max_Za")
+            mask = torch.zeros(self.max_Za + 1, dtype=torch.bool)
+            mask[list(allowed)] = True
+        self.register_buffer("_species_mask", mask, persistent=False)
         self.num_rbf = int(num_rbf)
         self.dim_edge = dim_edge
         half = dim_edge // 2
@@ -72,7 +81,15 @@ class PairChemicalRadialLayer(BaseFFLayer):
                 "rbf and the neighbor index must describe the same edges"
             )
         species = Za.long()
-        if torch.compiler.is_compiling():
+        if self._species_mask is not None:
+            if Za.ndim != 1 or Za.dtype not in (torch.int32, torch.int64) or not Za.numel():
+                raise ValueError("expected a nonempty vector of integer atomic numbers")
+            valid = (species <= self.max_Za) & self._species_mask[species.clamp(0, self.max_Za)]
+            if needs_device_check(species):
+                torch._assert_async(valid.all(), "atomic number outside allowed_Za")
+            elif not valid.all():
+                raise ValueError("atomic number outside allowed_Za")
+        elif needs_device_check(species):
             torch._assert_async((species <= self.max_Za).all(), "atomic number exceeds max_Za")
         elif species.numel() and int(species.max()) > self.max_Za:
             raise ValueError(

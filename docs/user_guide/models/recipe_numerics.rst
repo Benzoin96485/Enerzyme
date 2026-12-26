@@ -30,6 +30,13 @@ For a supported model whose derivative contract is conditional, try
    for site in result["sites"]:
        print(site["kind"], site["force_term"], site["product_envelope"])
 
+The two high-level commands (``assess`` and ``certify --method response``)
+use vector–Jacobian products only. Use ``jacobians=False`` for the same
+fast path in Python. With the default ``jacobians=True`` the low-level
+function also forms the per-site norms for ``product_envelope``. These
+require additional coordinate sweeps and are optional for measuring
+the actual correction.
+
 The diagnostic checks that the instrumented energy and force equal the
 ordinary outputs. It also checks the partial derivative against the
 returned force. The force with the measured response restored is
@@ -287,8 +294,10 @@ An interval for :math:`\operatorname{atan2}(y,x)` may straddle the
 :math:`\pm\pi` cut when :math:`x<0` and :math:`0\in Y`. Both passes
 can then use :math:`\pi+\arctan(y/x)` modulo :math:`2\pi`
 if **every** value consumer is periodic. The check follows singleton
-dimensions and multiplication by an unmodified integer range to sine
-and cosine. For integer :math:`m`, replacing :math:`\theta` by
+dimensions, stacking, concatenation and multiplication by an unmodified
+integer range to sine and cosine. This covers a batch of Euler factors
+in one Wigner rotation. A single nonperiodic reader of the packed angles
+blocks this rule for that input. For integer :math:`m`, replacing :math:`\theta` by
 :math:`\theta+2\pi k` preserves both :math:`\sin(m\theta)` and
 :math:`\cos(m\theta)`. An exposed angle or fractional frequency blocks
 the substitution. See ``real_reference.periodic_angles`` for eligible

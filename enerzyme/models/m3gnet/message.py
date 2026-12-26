@@ -8,7 +8,7 @@ from ..mp.core import Embed
 from ..mp.basis.envelope import polynomial_envelope
 from ..mp.nn.guards import can_inline
 from ..layers.atom_embedding import BaseAtomEmbedding
-from ..layers.rbf import BaseRBF, GaussianRBFLayer
+from ..layers.rbf import BaseRBF, GaussianRBFLayer, SmoothBesselRBFLayer
 from .basis import joint_zonal_basis
 from .geometry import bond_angle
 from .interaction import M3GNetBlock
@@ -17,14 +17,17 @@ from .interaction import M3GNetBlock
 class MaterialEmbed(Embed):
     input_fields = ("atom_embedding",)
 
-    def __init__(self, max_l, num_rbf, dim_edge, threebody_cutoff, envelope_exponent):
+    def __init__(self, max_l, num_rbf, dim_edge, threebody_cutoff, envelope_exponent, *, smooth_pair=False):
         super().__init__()
         self.max_l = max_l
         self.num_rbf = num_rbf
-        self.degree = max_l * num_rbf
+        self.smooth_pair = smooth_pair
+        self.degree = num_rbf if smooth_pair else max_l * num_rbf
+        if smooth_pair:
+            self.input_fields = (*self.input_fields, "recipe_zonal_rbf")
         self.threebody_cutoff = threebody_cutoff
         self.envelope_exponent = envelope_exponent
-        self.edge_embed = nn.Sequential(nn.Linear(self.degree, dim_edge), nn.SiLU())
+        self.edge_embed = nn.Sequential(nn.Linear(self.degree, dim_edge, bias=not smooth_pair), nn.SiLU())
         self.centrality = None
         self.attention_cutoff = None
         self.attention_width = None
@@ -41,7 +44,8 @@ class MaterialEmbed(Embed):
             raise ValueError(f"vij_sr must be (E, 3), got {tuple(ctx.vec.shape)}")
         first, second = ctx.triplets("receiver", cutoff=self.threebody_cutoff)
         angle = bond_angle(ctx.vec, first, second)
-        joint = joint_zonal_basis(ctx.rbf, angle, second, self.max_l, self.num_rbf)
+        angular_rbf = inputs["recipe_zonal_rbf"] if self.smooth_pair else ctx.rbf
+        joint = joint_zonal_basis(angular_rbf, angle, second, self.max_l, self.num_rbf)
         envelope = polynomial_envelope(ctx.dist, self.threebody_cutoff, self.envelope_exponent)
         aux = {"threebody": (first, second, joint, envelope)}
         radial = None
@@ -101,6 +105,11 @@ def build_material_stack(core, built_layers):
         layer for layer in radial if getattr(layer, "flavor", None) == "m3gnet"
     ]
     extra = [layer for layer in radial if layer not in spherical]
+    if core.embed.smooth_pair:
+        pairs = [layer for layer in extra if isinstance(layer, SmoothBesselRBFLayer)]
+        if len(pairs) != 1 or pairs[0].num_rbf != core.num_rbf or pairs[0].cutoff_sr != core.cutoff_sr:
+            raise ValueError("smooth_pair requires one matching SmoothBesselRBF for the pair messages")
+        extra.remove(pairs[0])
     if len(spherical) != 1:
         if len(radial) == 1:
             flavor = getattr(radial[0], "flavor", None)
@@ -130,17 +139,16 @@ def build_material_stack(core, built_layers):
             f"({layer.cutoff_sr}) must equal M3GNet cutoff_sr "
             f"({core.cutoff_sr})"
         )
-    core.radial_basis_function = layer
+    if core.embed.smooth_pair:
+        layer.reset_field_name(rbf="recipe_zonal_rbf")
+        core.radial_basis_function = pairs[0]
+    else:
+        core.radial_basis_function = layer
     for candidate in built_layers:
         if isinstance(candidate, BaseAtomEmbedding):
             core.atom_embedding = candidate
     if not core.uses_graphormer_basis:
         return
-    extra = [
-        layer
-        for layer in built_layers
-        if isinstance(layer, BaseRBF) and getattr(layer, "flavor", None) != "m3gnet"
-    ]
     if len(extra) != 1 or not isinstance(extra[0], GaussianRBFLayer):
         raise ValueError(
             "MatterSimCore requires exactly one GaussianRBF next to "

@@ -165,6 +165,8 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
     _check_frame_sampling(frame_sampling)
     fmt = _format(model)
     ref = _format(reference) if reference is not None else None
+    # Keep both draws in _trials so first poses match runs with rotation limits.
+    rotation = any(k.startswith("rotation_") for k in thresholds)
     check = any(k.startswith("fp64_") for k in thresholds)
     promoted, control = _control(model, graphs, check, fp64_mode, split_vjp=_needs_split(thresholds))
     layout = promoted.layout_groups(graphs) if check and fp64_mode != "model" else None
@@ -184,7 +186,8 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
             hits = [set() for _ in poses]
             for i, frame in work:
                 visits[frame] += 1
-                row, size = _pair(model, graphs[frame], fmt, *poses[i], reference, ref, promoted=promoted)
+                row, size = _pair(model, graphs[frame], fmt, *poses[i], reference, ref, promoted=promoted,
+                                  rotation=rotation)
                 if members is not None and size != members:
                     raise ValueError("The number of ensemble members changed between samples.")
                 members = size
@@ -220,13 +223,16 @@ def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probab
     """Test a joint failure budget on a fixed graph or fixed collection of graphs.
 
     A trial fails if any requested metric on any tested graph exceeds
-    its absolute threshold. By default test two independent Haar rotations
-    on every graph in one trial. With frame_sampling="uniform", each
+    its absolute threshold. Each trial draws two independent Haar rotations
+    and evaluates the second only for rotation limits. By default a trial
+    visits every graph. With frame_sampling="uniform", each
     trial tests one frame drawn uniformly with replacement. This estimates
     mean risk over the supplied frames and can miss a rare bad frame.
     Reference drift and optional fp64_E or fp64_Fa comparisons use the
-    first pose. Each norm of aligned stored differences is rounded up
-    to binary64 so that a strict exceedance cannot round down to a tie.
+    first pose. The pair counts track trials and frame visits. Trace
+    checked_poses counts first-pose comparisons. Each norm of aligned stored
+    differences is rounded up to binary64 so a strict exceedance cannot round
+    down to a tie.
     The promoted copy retains the candidate's stored inputs
     and tensors. These measurements have no exact-arithmetic guarantee.
     Select fp64_mode="trace" for an ATen replay with rounded literals.

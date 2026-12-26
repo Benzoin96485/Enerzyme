@@ -1,7 +1,10 @@
 # Compiling rotation bounds for a fixed geometry
 
-The experiment replays the shipped two-block EquiformerV3 recipe with seed 105.
-Run from the checkout in the development environment with the optional
+Use [design assessment](../../docs/user_guide/models/recipe_assessment.rst)
+for a new interaction or a deployment budget. This directory contains
+developer experiments for a specific question about fixed geometry.
+The interpreter reads a checked recipe and its live tensors. Run from
+the checkout in the development environment with the optional
 [python-flint](https://pypi.org/project/python-flint/) package (tested with 0.9.0).
 
 For a reproducible trained checkpoint, see the
@@ -30,108 +33,66 @@ python -m scripts.rotation_orbit.resolution --fp64-tables --local 24 --world 24 
 python -m scripts.rotation_orbit.directions --directions 146 --residual 0.01
 ```
 
-### Compare a certificate to device measurements
+### Verify a measured rotation
+
+The [assessment example](../../docs/user_guide/models/recipe_devices.rst#verify-one-measured-rotation)
+records the worst measured pair for each field and replays the corresponding
+graph. A verified difference above the limit disproves that budget on the
+graph. If the pair is inconclusive, omit `--witness-only` for a uniform
+upper bound. The full study uses the same source, output units and stored
+constants. Device execution needs a separate measurement.
 
 ```bash
-python -m scripts.rotation_orbit.report efa --orbit --pairs 128 --force-threshold 2e-5 --format text
-python -m scripts.rotation_orbit.report v2 --grid-resolution 16 17 --grid-rotations 64 --pairs 0
+enerzyme certify audit/model.yaml --checkpoint model.pt --dataset audit/validation.jsonl \
+    --method rigorous --search-rotations 64 --witness-only --observables Fa --tolerance Fa=1e-6
+enerzyme certify audit/model.yaml --checkpoint model.pt --dataset audit/validation.jsonl \
+    --method sampled --pairs 128 --observables Fa --tolerance Fa=1e-6
 ```
 
-The first command compares the fixed real branch of the FP64 reference
-with sampled FP32 execution. The second estimates signed contributions
-of individual spherical grids to the output on the same rotations.
-Omit `--format text` for JSON Lines. The
-[precision report guide](../../docs/user_guide/models/recipe_precision_report.rst)
-explains the arithmetic assumptions, per-report confidence limits and
-observations. Choose fixed thresholds in model units before sampling.
+Use [the EFA intervention](../../docs/user_guide/models/recipe_direction_bounds.rst)
+to reproduce the fixed directional examples. For a trained model see
+[the reference comparison](../../docs/user_guide/models/recipe_precision_report.rst).
+The [original checkout](https://github.com/Benzoin96485/Enerzyme/tree/a4045457ebbfb82ae865e6639f7986ec3255bcd3/scripts/rotation_orbit)
+preserves the exact drivers for the historical tables.
 
-### Place a lower bound on the worst rotation difference
+For a new design, compare parameter gradients across devices with
+`enerzyme assess MODEL --dataset DATA --mode train --device cuda --reference-device cpu`.
+On one device, `--dtype float32 --compare-fp64` compares arithmetic at the
+original coordinates. Choosing the same device twice measures repeatability.
+The [original checkpoint study](https://github.com/Benzoin96485/Enerzyme/blob/a4045457ebbfb82ae865e6639f7986ec3255bcd3/docs/user_guide/models/recipe_checkpoint_audit.rst#locate-autocast-sensitivity)
+records the exhaustive two-block autocast and affine readout experiments.
 
-```bash
-python -m scripts.rotation_orbit.orientation v2 --enclose both
-python -m scripts.rotation_orbit.orientation efa --directions 26 > pair.json
-python -m scripts.rotation_orbit.orientation efa --directions 26 --replay pair.json --enclose both --bits 320
-python -m scripts.rotation_orbit.orientation v3 --ethanol ethanol.pt model.pt --batch-size 4 --enclose force
-```
+## Check the compiled program
 
-Keep one JSON record per replay file. The search compares pairs of poses
-and refines the best energy and force pairs independently. Only the
-interval replay certifies a difference. The lower endpoint is a lower
-bound on the orbit diameter. Use the matching whole-orbit analysis for
-an upper bound. For ethanol select an offset with `--validation 17`
-(default zero) and multiply both endpoints by the recorded `scale`
-to compare to the physical units in `validation`. Use the same offset
-for `orientation --replay`.
-
-To decide a force tolerance using the pair saved above, run
-
-```bash
-python -m scripts.rotation_orbit.report efa --orbit --pairs 0 --force-threshold 2e-5 --witness pair.json --format text
-```
-
-To isolate a nonlocal path, add `--residual-site 0` or `--residual-site 1`
-to that report. Keep the same pose seeds and vary `--directions` over
-6, 26 and 146. Omit the site for both paths and set `--residual 0`
-for the closed control. The two single-site controls use fresh weights
-and the same initialization seed. A replay with `orientation --replay`
-requires matching settings, including the site.
-
-The report takes only the two force poses from the file and recomputes
-their enclosures. `real_orbit.force_budget` reports `certified` when
-the uniform upper endpoint meets the tolerance, `violated` when the
-replayed lower endpoint exceeds it and `undetermined` otherwise.
-The real-arithmetic decision uses the reference constants. With
-`--pairs` greater than zero the same threshold also controls a
-separate exceedance count on the candidate device.
-
-To isolate the energy head in the 50-frame training audit, run
-`python -m scripts.rotation_orbit.readout ethanol.pt model.pt`. For CUDA
-append `--device cuda` and set `CUBLAS_WORKSPACE_CONFIG=:4096:8` first.
-
-For the original EquiformerV3 cross-check run
-
-```bash
-python -m scripts.rotation_orbit --case image molecule --table default fp64 --rotations 64 --check-ir
-```
-
-Each JSON line covers one fixed geometry and one set of weights and constants.
-The four-atom case exercises competition between incoming edges. The two-atom
-case rotates image offsets along with the positions. Both keep the neighbor
-list fixed. The two table variants use the same parameters, initialized in FP32
-and promoted to FP64. Only the four S² transforms are regenerated in the
-second variant. The verifier uses Arb ball arithmetic at 160-bit precision.
-The driver checks a reference value and a coordinate directional derivative
-at the seed and four residuals, then checks energy and all force components
-against PyTorch. A mismatch stops the experiment.
-
-## Two ways to run the propagation
-
-With `--check-ir` the driver compares the handwritten schedule against
-`compile_rotation_bounds(model)` on the seed, both attention residuals,
-both feed-forward residuals and the scalar energy. At each row every Arb
-reference value and every Cartesian derivative must overlap. The two radii
-after doubling and rounding upward to binary64 must agree. The schedules
-share local mathematical routines. The separate PyTorch checks exercise
-the actual model. Omitting the flag runs the original handwritten schedule.
-
-To compile a different inline recipe, run
+Choose a supported recipe and a geometry. The first example has one
+block called twice with shared weights, four channels and a fourth-power
+window. The second uses the default EquiformerV3 example.
 
 ```bash
 python -m scripts.rotation_orbit --recipe example/compiler/rotation_bounds.yaml --case molecule --rotations 64
+python -m scripts.rotation_orbit --case image molecule --table default fp64 --rotations 64
 ```
 
-This example has one block called twice with shared weights, four channels
-and a fourth-power window. The `--recipe` path reads FF01 and uses its own
-tables. It uses the IR interpreter directly and needs no handwritten
-schedule. The entries under `bounds` use call index, block and output name.
-An external checkpoint can be loaded in Python before calling
-`scripts.rotation_orbit.compiled.evaluate(model, data)` under
-`flint.ctx.workprec(160)`. Each execution reads the live weights anew.
-Pass `trace=True` and call `scripts.rotation_orbit.__main__.grid_bounds`
-on the returned scalar jet within the same precision context for the
-[spherical output enclosure](../../docs/user_guide/models/recipe_nonpolynomial.rst).
-The compiled CLI performs this step automatically. The handwritten
-schedule and its cross-check compare the original forward radii.
+Both commands compile the live program. Each JSON line covers one set of
+weights and constants on a fixed graph. The four-atom case exercises
+competition between incoming edges. The two-atom case rotates image
+offsets with the coordinates. The interpreter uses 160-bit Arb arithmetic.
+The driver checks the energy and every force component against PyTorch
+before probing rotations. The `bounds` entries use the call index, block
+and output name. See the [spherical output enclosure](../../docs/user_guide/models/recipe_nonpolynomial.rst).
+
+With `--recipe` the supplied coefficients are used by default. Specify
+`--table default fp64` to compare the same weights with S² transforms
+generated in single and double precision. This requires recognized
+coefficients. The setup reads each operator's grid specification and
+leaves other tensors alone. The old `--check-ir` path and the parallel
+handwritten EquiformerV3 implementation have been removed. The regression
+test now compares every Cartesian derivative of the seed and four
+residuals with the actual model. See
+[test_rotation_program.py](../../test/certification/test_rotation_program.py).
+
+Use `enerzyme certify --method rigorous --help` for a trained checkpoint,
+a user graph or an individual witness.
 
 The compiler traces producers from each typed output, including the
 specific zero-order projection slice that feeds each head. It combines

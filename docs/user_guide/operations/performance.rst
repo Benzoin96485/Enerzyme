@@ -209,6 +209,127 @@ optimizer keep their original precision. These choices depend on
 the model and the workload. Check ``evidence["selected"]`` on your target
 before using a measured example. Use FP32 without autocast for replay.
 
+**Keep graph construction separate from a precision decision**
+
+A standalone recipe with self-contained blocks can widen a contiguous
+run of interactions. ``steps.0`` means the first scheduled call, even if
+the same weights appear at later steps. The widened calls share a
+private cache for floating geometry and radial projections. Only declared
+discrete inputs such as atom types enter from the ordinary cache.
+The compiler skips blocks that require a separate frame or triplet
+list, stochastic execution or mutable statistics.
+
+For a supported distance, range and radial basis prefix, one can also
+widen the geometry **after** the usual neighbor selection. For example,
+a model using the default layer list can set the following execution
+option alongside its other ``build_params``. A ``Core`` layer's explicit
+``params.precision_spans`` takes precedence. In a standalone recipe file
+keep these execution options outside the operator definitions. Use
+``compile_precision`` on the resulting model or place the program under
+``build_params.recipe`` in a Modelhub entry.
+
+.. code-block:: yaml
+
+   precision_spans:
+     - [pre_sequence.0.distance, pre_sequence.1.cutoff, pre_sequence.2.rbf]
+     - [steps.0]
+
+Write :math:`p` for model precision and :math:`s_{ij}` for the periodic
+translation. For each edge already selected in precision :math:`p`,
+the first interval computes
+
+.. math::
+
+   v^*_{ij} &= \mathrm{fp64}(R_j)-\mathrm{fp64}(R_i)
+                +\mathrm{fp64}(s_{ij}), \qquad r^*_{ij}=\|v^*_{ij}\|_2, \\
+   h_{ij} &= \mathrm{round}_p\left(v^*_{ij},r^*_{ij},w(r^*_{ij}),b(r^*_{ij})\right).
+
+Here :math:`b` is the configured radial basis, including its own envelope
+when applicable. The optional second interval consumes the rounded
+fields and returns its state in model precision. This cannot restore
+digits lost in the input or recover a pair rejected at the cutoff.
+Use :doc:`../models/recipe_devices` to investigate a changed edge set.
+Receiver tiling and cross-layer projection sharing cannot cross these
+boundaries.
+
+A single interval can instead carry the original FP64 displacement,
+distance, window and basis from the producer to the first interactions.
+
+.. code-block:: yaml
+
+   precision_spans:
+     - [pre_sequence.0.distance, pre_sequence.1.cutoff, pre_sequence.2.rbf, steps.0]
+
+This omits a rounding operation on the private branch. If
+:math:`g^*=(v^*,r^*,w^*,b^*)` and :math:`\Phi` denotes the selected
+interactions, the two arrangements compute
+
+.. math::
+
+   x_{\rm separate}&=\mathrm{round}_p\left(
+      \Phi_{64}(x,\mathrm{fp64}(\mathrm{round}_p(g^*)))\right),\\
+   x_{\rm joined}&=\mathrm{round}_p\left(\Phi_{64}(x,g^*)\right).
+
+The public outputs of the geometry layers, other readers and later
+interactions still receive :math:`\mathrm{round}_p(g^*)`. Both copies
+use the same selected pairs, including periodic translations. Only
+independent atom embeddings may intervene. A changed pair list or
+remapped radial field invalidates this connection. The example uses
+one continuous list. Separate lists retain the earlier rounding.
+
+**Measure accuracy and cost again on unseen inputs**
+
+In a controlled MD17 aspirin check, we forced several policies on
+three trained checkpoints per recipe, with the same normalized labels
+and mean square weights ``E=0.2`` and ``Fa=1``. The table counts repeated
+training steps whose energy, forces and all participating weight
+gradients met the componentwise FP64 comparison. There were eight
+new batches of eight frames per checkpoint. Repeats of the same batch
+are useful for detecting variation and do not add independent samples.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Model and target
+     - Limit
+     - FP32
+     - All interactions wide
+     - Radial prefix and all interactions wide
+     - Full FP64
+   * - ``weighted_paths``, CPU
+     - 1e-4
+     - 96/96
+     - 92/96
+     - 96/96
+     - 96/96
+   * - ``weighted_paths``, V100
+     - 1e-4
+     - 171/192
+     - 192/192
+     - 192/192
+     - 192/192
+   * - EquFlashV2, CPU
+     - 1e-5
+     - 0/96
+     - 4/96
+     - 96/96
+     - 96/96
+   * - EquFlashV2, V100
+     - 1e-5
+     - 0/192
+     - 0/192
+     - 184/192
+     - 192/192
+
+At the tighter limit, the widest local plan passed only 116/192
+``weighted_paths`` steps on V100. Its median time across seed medians
+was 32.3 ms, compared with 30.4 ms in FP32 and 28.8 ms in full FP64.
+The automatic check also has finite coverage. On EquFlashV2 seed 2026,
+the radial and interaction plan passed two calibration batches and
+two veto batches on V100 at ``1e-5``. It passed 56 of 64 new steps,
+with a maximum scaled error of ``1.48e-5``. Check the selected plan on a
+separate test split and compare a full FP64 step before deploying it.
+
 **Set a reduction explicitly**
 
 In an existing layer list, set ``accumulation_precision`` on a reduction
@@ -403,16 +524,234 @@ The forward pass only consults the resulting records.
 The calibration copies the model and inputs, restores the PyTorch random
 state and leaves the caller's gradients intact. It can compile kernels and
 resets CUDA peak memory counters. Evaluation times energy and forces.
-Training also runs backward on the sum of mean squared energies and mean
-squared forces, with no optimizer step. Candidate outputs, selected atomic
+By default training runs backward on the sum of mean squared energies
+and mean squared forces, with no optimizer step. Candidate outputs, selected atomic
 terms, Drude offsets and participating parameter gradients are checked.
-For each tensor the maximum absolute error is divided by one plus the
-largest absolute reference value. The default bounds are ``1e-4`` in FP32
-and ``1e-8`` in FP64. The default reference is the original precision.
+The default bounds are ``1e-4`` in FP32 and ``1e-8`` in FP64. The default
+reference is the original precision. Recipe search, supervised losses,
+stress and FP64 checks bound the error of **each component** by
+:math:`\epsilon(1+|x_\mathrm{ref}|)`. The basic layer check uses
+the largest magnitude in the reference tensor for this scale.
 To investigate cancellation, ``reference="float64"`` checks against the
 unfused model with its weights and inputs promoted to double precision.
 This option checks every entry of both paths against that reference
 and still requires agreement with the original path.
+
+Use the loss you intend to optimize
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A zero target can change which gradients are sensitive to roundoff.
+For labelled molecular frames use the same :doc:`model units and weights
+<../models/recipe_devices>` in assessment and calibration. For example,
+to test a checkpoint with scalar ``mean`` and ``std`` on MD17 arrays
+(``R``, ``z``, ``E`` and ``F``) use
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe my_model.yaml --checkpoint trained.pt \
+       --mode train --device cuda --dataset split.npz --frame 0 \
+       --loss E=0.2 --loss Fa=1 --energy-shift mean --energy-scale std \
+       --algebra --edge-frame 6 --holdout 1 2 3 4 5 --replay \
+       --repeats 12 --expected-calls 10000 --out local.json
+
+Pick two calibration frames bracketing the relevant edge counts. Keep
+holdouts separate. By default each step uses one structure. The two endpoints and
+any ``--calibration-frames`` also participate in ``--auto-precision``
+if enabled. The same weighted mean square loss applies to precision
+selection, timing, gradient validation and holdout checks. The report
+records ``training_loss``. A forward pass cannot inspect a subsequent
+loss or optimizer step. Repeat calibration when you change the objective.
+
+Match the batch you intend to train on
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a molecular dataset, ``--train-batch-size B`` makes **each index a
+batch start**. For example, ``--frame 0 --calibration-frames 8 16
+--holdout 24 32`` with size eight uses five disjoint batches.
+The first three participate in precision selection. The last two can
+veto it. Fusion is timed on the first batch unless a second edge count
+is also requested. The profile records the full frame lists under
+``frame_batches``. Overlapping or incomplete batches are rejected.
+This applies to ``--edge-frame`` as well.
+
+A file can contain two copies of one structure at different row
+numbers. Preserve its source frame number in the optional NPZ
+``index`` array. For a calibration, holdout and test split with
+indices ``[909, 1701, 909]``, the shared source ID invalidates the
+test even though all three row numbers differ. The CLI rejects
+overlap between splits, including inside a batch. Inspect
+``frame_checks.source_ids`` for availability and
+``frame_checks.exact_graph_matches`` for repeated inputs in the same
+edge order. ``frame_checks.edge_multiset_matches`` also detects rows
+reordered together with their image offsets. Each check reports one
+example per affected split and ignores labels. Reusing graphs can
+test numerical replay but supplies no new geometry. A different
+digest alone cannot establish independence.
+
+For training, the requested loss must reach at least one trainable
+parameter. For instance, if only an additive energy bias is trainable,
+a force-only loss can propagate to the coordinates while supplying
+no gradient for the bias. Calibration rejects that trial. A computed
+gradient tensor of zeros remains a valid observation.
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe example/compiler/two_hop_channels.yaml \
+       --checkpoint work/fast.pt --dataset work/aspirin.npz --device cuda \
+       --mode train --dtype float32 --train-batch-size 8 --frame 1206 \
+       --calibration-frames 1214 1222 --holdout 1230 1238 --test-frames 0 8 16 24 \
+       --loss E=.2 --loss Fa=1 \
+       --energy-scale std --energy-shift mean --auto-precision --algebra \
+       --expected-calls 3000 --repeats 5 --replay --out profile.json
+
+This uses the :ref:`paired training example <assessment-training-repeats>`.
+The first five batches are from the validation split. The four test
+batches use frames 0–31. Reserve the test frames before choosing a
+model or its execution settings.
+
+For one model and ``--dataset``, ``--test-frames`` evaluates the final
+policy after all calibration and holdout vetoes. Look in
+``independent_test.trials`` for every batch, including fallbacks.
+``active`` counts batches with a selected optimization. ``active_by_rule``
+counts each rule once per active batch. To distinguish two variants
+of the same rule, inspect the selected ``choices`` in each trial. For
+example, look for ``reciprocal: true`` on a radial projection or
+``operations`` on a recipe graph. A pass with ``active: 0`` covers the
+fallback alone.
+
+The independent test records its dispatch ``settings``. Changing the
+expected number of calls, workspace limit or search options can switch
+which kernels run even on identical data. Loading the profile with
+different settings warns about the change. Retest with the intended
+budget before crediting the new choice. Older profiles can only warn
+about fields they recorded.
+
+``median_speedup`` is the median of the plain time divided by the scheduled
+time over **all** warmed test batches at the selected precision. A
+candidate's ``break_even_calls`` covers only its own startup. To budget
+for the entire fusion search, check ``independent_test.search_payback``.
+
+Let :math:`A` and :math:`B` be the mean plain and scheduled times in
+milliseconds, giving each batch median equal weight, including fallbacks.
+Convert ``fusion_search_seconds`` to milliseconds :math:`C`. Here
+``break_even_calls`` is the first count with net savings,
+:math:`\lfloor C/(A-B)\rfloor+1`.
+For example, a 10 ms search saving 2 ms per call ties after five calls
+and first saves time on call six. At :math:`H` expected calls,
+``speedup_at_expected_calls`` estimates :math:`A/(B+C/H)`.
+
+This estimate assumes the same mix of batches and the same policy.
+It includes search checks and confirmation rounds. It excludes data
+loading, subsequent replay and deployment costs. Both paths share the
+precision plan, whose search time appears separately under
+``precision[model].search_seconds`` with ``--auto-precision``.
+Without test results there is no estimate. Failed checks, known test
+overlap, fallback alone or no mean saving give a ``reason`` instead.
+
+Use ``independent_test.calibration_payback`` for a second estimate
+that charges one offline run to the new policy. Its cost
+:math:`C=1000T` uses ``calibration_seconds`` for :math:`T` and includes input loading,
+model construction, optional precision selection, fusion measurements,
+holdouts and the independent replay. The clock starts after argument
+validation and stops after overlap checks, before writing the report.
+The projected net seconds saved at horizon :math:`H` are
+:math:`(H(A-B)-C)/1000`. For the example above, spending 25 ms in
+total makes the first profitable call number 13. At five calls the
+net saving is :math:`-0.015` s. A short job can be faster using the
+ordinary path. These results do not select a policy. Measure actual
+deployment costs such as process startup, graph construction inside
+each MD step and host-device transfers separately.
+
+Read the counts together. ``batches`` includes every replay.
+``with_choices`` counts batches with a recorded dispatch decision,
+``active`` counts those that selected a rewrite and ``faster_batches``
+counts lower warm medians, including timing noise on fallbacks.
+For example, a dedicated MD kernel can bypass every recipe trial.
+An empty trace can pass numerical checks without supplying any timing
+evidence for the proposed rewrites. A selected operation is identified
+by its rule and, where present, the graph ID. Check both in deployment.
+
+With ``--test-frames``, compare ``execution_tensors_sha256`` across
+runs. This fingerprints parameters and effective buffers after device,
+dtype and precision selection. Different execution environments or
+thread counts can produce different initialized tensors from one seed.
+A saved checkpoint's ``tensors_sha256`` describes an earlier stage.
+Neither digest identifies a dataset or proves that two programs agree.
+
+A frame number alone cannot establish independence. Inspect
+``frame_checks`` for duplicate inputs across fitting, holdout and test
+batches. ``exact_graph_matches`` includes edge order.
+``edge_multiset_matches`` also catches reordered copies and retains
+parallel images. ``input_matches`` repeats the comparison at the
+model input dtype. Two distinct FP64 coordinates can become identical
+in FP32. A match involving the test split suppresses the payback
+estimate. These checks do not establish statistical independence of
+successive frames.
+
+To limit a new search, pass ``--search-fraction F`` with
+``--expected-calls H``. The optional allowance is :math:`F H` ordinary
+calls per model, with :math:`0 < F \leq 1`. In Python use
+``calibrate_layers(..., max_search_calls=F * H)``. Without the option
+there is no elapsed-time limit. With two edge frames each receives
+half the allowance in its own units. Only transferable edge trials need
+timings at the second endpoint. Both frames still get reference checks.
+
+The report records the allowance in ``search_budget.calls`` and the
+average of two warm reference steps in ``search_budget.plain_ms``.
+Before each candidate, the planner charges elapsed search time, reserves
+time for pending confirmations based on their first rounds and requires
+room for the next reference warmup and timing pairs. A candidate already
+started, reference checks and confirmations can exceed the allowance.
+Inspect ``fusion_search_seconds`` for the actual cost. Items marked
+``search budget`` have no timing and cannot win. At the first refusal,
+``search_budget.stop`` records elapsed milliseconds, the reservation
+for pending checks and the number of plain steps required by the next
+screen. The option leaves any precision search unchanged.
+
+With a search budget, an algebraic recipe can stop its first round
+early only on a loss. Omit the budget to collect full timings on
+numerically valid candidates, even for slower graphs.
+With :math:`r` initial pairs and :math:`q` planned confirmation pairs,
+let :math:`L` count losses so far, including ties. An initial majority
+is impossible at :math:`2L \ge r`. Even if every remaining pair wins,
+the smallest possible multiple-comparison adjusted tail for :math:`M`
+planned graphs is
+
+.. math::
+
+   \min\left(1, M\, 2^{-(r+q)}\sum_{i=0}^{L}\binom{r+q}{i}\right).
+
+If either a majority is impossible or this bound exceeds 0.05, the
+``timing screen`` entry retains the checked prefix in ``eliminated``.
+No partial timing qualifies for replay. A promising graph still needs
+both complete rounds. The correction counts the entire planned set,
+including graphs skipped for lack of time or memory.
+
+The test never changes any rule. When a batch fails, ``failed`` gives
+its starting index. A rejected precision plan gives ``status: not_run``.
+In either case the command writes the report, exits with status 1 and
+``FusionPolicy`` refuses to load it. If you use these results to make
+another choice, evaluate that choice on fresh data.
+
+In ``assess``, list the individual frames instead. Its gradient and timing
+checks group the selected controls in dataset order with the same training
+collator, keeping the accuracy measurement per graph. Inspect
+``precision`` before using the profile. An unresolved selection supplies
+no verified plan. Check the chosen settings on new inputs.
+See :ref:`the 15-checkpoint experiment <precision-new-batches>` for the
+effect of a local FP32 cast and the difference between a fixed policy
+and a policy selected from data.
+
+In Python, call ``compile_precision`` and ``calibrate_layers``
+with ``loss_weights={"E": .2, "Fa": 1.}`` and include label tensors
+in every input batch, already in model units. With ``stress=True``
+on a single cell, ``stress`` is also a valid loss field. Only requested
+fields contribute. For each field the mean is over all its entries,
+including all force components across the batch. Targets stay outside
+the network. They transfer to each execution precision before timing.
+
+Validate the measured costs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The first evaluation and two subsequent evaluations on the same input
 are checked separately from timing. Inspect ``reference_controls`` for the
@@ -423,6 +762,37 @@ include the failing count, worst entry and relative L2 difference where
 the tensors are comparable. An unstable or inaccurate trial is excluded
 even if its first comparison passes. The periodic calibration command
 also accepts ``--reference float64``.
+
+After each timed pair the calibrator checks the outputs and active
+gradients against the warmed reference and against each other. Snapshot
+transfer and checks are outside the timer. A single failed pair in the
+screen excludes the candidate. See ``skipped[].failure`` for its
+zero-based pair number, route and errors. A failure during the second
+round marks the record unverified and keeps ``confirmation_failure``.
+These are repeats of the calibration input. Still validate on new frames.
+
+The key includes execution settings, including deterministic mode, the
+selected channel schedule and the e3nn and torch-scatter versions. CPU
+measurements also depend on the instruction set selected by PyTorch,
+the thread count and whether oneDNN is enabled. CUDA keys include Triton,
+cuDNN controls and environment overrides for TF32 and cuBLAS.
+Per-operation precision settings can override the process-wide matrix
+multiplication mode. For example, a oneDNN BF16 matrix product can make
+the legacy PyTorch precision query ambiguous even with FP32 inputs.
+The target records the backend settings in this case. Eager rewrites
+requiring full FP32 multiplication decline when that promise is unclear.
+Ordinary precision settings keep their existing profile keys. Nothing
+in this check changes the caller's arithmetic policy.
+
+Recalibrate profiles missing these fields. Some schedules require
+scratch space even when total memory usage falls. For example, the
+:doc:`channel product <../models/recipe_irreps>` may replace large edge
+arrays with a smaller angular matrix. The memory budget must cover both
+the largest local requirement (``backend_workspace_bytes`` when present)
+and the measured increase in peak memory.
+On CPU, see :ref:`cpu-receiver-contraction` for a case where a live
+layout exceeds the static estimate and larger graphs benefit from
+more workspace. Time the whole step and check process memory separately.
 
 For a reproducible experiment with initialized weights, run the following
 from the checkout. The two holdout frames are timed after selection.
@@ -473,6 +843,200 @@ and ``source_edges`` in the trace to distinguish this case. The device,
 atom count, precision, strides, training and gradient settings still
 have to match.
 
+For an edge reduction, a new edge count can change launch geometry,
+temporary storage and the last bits of an atomic sum. The same evidence
+cannot extend to every size. With ``--algebra``, add ``--edge-frame``
+to measure a second input for channel products or row-wise operations
+on edges. Both inputs must have the same atom count. Use independent
+frames to check the choice.
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe enerzyme/config/recipes/weighted_paths.yaml \
+       --device cuda --mode frozen --algebra --hcg-frame 0 --edge-frame 6 \
+       --holdout 1 2 3 4 5 --workspace-mib 256 --max-variants 6 \
+       --expected-calls 10000 --repeats 12 --out profile.json
+
+The Python equivalent is ``calibrate_layers(net, batch, algebra=True,
+edge_batch=other)``. Choose two representative inputs that **bracket**
+the expected number of edges after filtering. Reuse between those counts
+is available for channel kernels, separately checked dense receiver
+schedules and operations local to edge rows. For the last case, the inputs and outputs of
+**every changed operation on both sides** must be edge rows. Thus
+``project_uvu`` alone can qualify. Adding ``sum_receiver`` to the
+edited region would mix domains and prevent reuse. Both endpoints
+must pass the numerical, timing, confidence,
+startup and memory checks. Use the smaller predicted net saving. Exact
+measurements have priority. A change in hardware, execution mode,
+precision, channel layout or atom count blocks the transfer. Slot and
+triplet domains also block these edge rules. Each invocation checks live kernel
+workspace before allocation. A measured range gives no performance
+or numerical guarantee at intermediate counts.
+
+The optional ``segmented_channel_products`` candidate sums adjacent
+edges with a common destination before writing to the node table.
+Measure on the same ordering as deployment. Reordering edges can affect
+performance and atomic rounding even without a change in edge count.
+See :doc:`the contraction <../models/recipe_irreps>` and the
+:doc:`replay comparison <receiver_execution>`.
+
+Check ``source_edges`` in the trace and look for ``between measured
+edge counts``. The benchmark includes :doc:`changing neighbor counts
+<receiver_execution>` with exact matches, interpolation and declined
+training runs. Neither option changes an edge, cutoff or weight.
+
+.. _polynomial-channels:
+
+Combine a channel product and a receiver sum
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A channel-preserving product has the same channel :math:`u` in all
+three representations. Its nonzero coefficients can be stored as
+tuples :math:`(a,b,p,c,\gamma)`. Here :math:`a,b,c` address angular
+components, :math:`p` identifies a coupling path, and :math:`\gamma`
+includes Clebsch–Gordan and normalization factors. For an edge row
+:math:`e` the corresponding map is
+
+.. math::
+
+   Z_{ecu}=\sum_{(a,b,p,c,\gamma)}
+      \gamma X_{eau}\,Y_{s(e)bu}\,W_{epu}.
+
+:math:`s(e)` may read the same row or gather a node. Shared weights
+use :math:`W_{epu}=W_{pu}`, and a path scalar also drops the :math:`u`
+index. The four slots enter the scalar pairing :math:`\langle G,Z\rangle`
+linearly. Exchanging a slot with the cotangent gives its pullback. For
+example,
+
+.. math::
+
+   \bar Y_{ibu} =
+     \sum_{e:s(e)=i}\sum_{(a,b,p,c,\gamma)}
+       \gamma X_{eau}\,W_{epu}\,G_{ecu}.
+
+Summing over :math:`e` also gives the shared weight derivative.
+The same exchange works when differentiating a force loss.
+``polynomial_channel_products`` specializes this sparse sum from
+the actual coefficient tables. It uses full-precision CUDA FP32,
+bounded program sizes and power-of-two channel counts through 256.
+Tables and generated programs are reused. Weights and edge inputs
+remain live. Deterministic execution replaces the atomic pullback at a
+gathered endpoint with a separate reduction.
+
+A second edit applies when a weighted angular lift feeds only a
+receiver sum. Write :math:`Y_i` for the padded matrix of harmonic
+rows at receiver :math:`i` and :math:`B_i` for the matching gate
+rows. The entries of the desired moment are
+
+.. math::
+
+   M_{i,\ell m,u} = \sum_{e:i(e)=i} Y_{e,\ell m} B_{e,\ell u}
+                  = (Y_i^\mathsf T B_i)_{\ell m,\,\ell u}.
+
+``receiver_moments_bmm`` keeps just the indicated blocks, or uses
+one common gate bank for all degrees. Zero padding does not change
+the sum. The implementation checks padding, operand magnitudes,
+hooks and workspace at run time. It can share packed harmonic rows
+within a call. It may decline on an uneven graph. A refusal at a later
+site discards earlier substitutions in that trial.
+
+Measure these two edits separately **and together**. A faster product
+can leave too little work to justify packing a small neighborhood.
+Pass ``--algebra --max-variants 8`` for the example below.
+Calibration records the combined program only after measuring that
+program. For the receiver matrix, transferring between two edge counts
+also requires the same live maximum receiver degree and a common,
+unrestricted edge layout. The two endpoints do not establish an error
+bound between them.
+
+To try a different angular degree in a standalone program, copy
+:file:`example/compiler/two_hop_channels.yaml`. Change
+``irreps_harmonics, 1`` to ``irreps_harmonics, 2``,
+``num_rbf: 32`` to ``num_rbf: 48``, and ``5C`` to ``9C``.
+This adds one radial bank for degree two and yields three scalar,
+four polar and two axial paths. Save it as :file:`rank_two.yaml`.
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe rank_two.yaml --dataset hcg-frames.npz \
+       --device cuda --dtype float32 --mode train --deterministic \
+       --frame 2 --edge-frame 6 --holdout 0 3 --test-frames 1 4 5 \
+       --algebra --max-variants 8 --workspace-mib 1024 \
+       --expected-calls 500 --repeats 8 --out rank_two.json
+
+For this run, the NPZ contains seven distinct HcgC frames with
+``R`` and ``z``. Use your own endpoint frames after examining their
+neighbor counts. Check ``independent_test.status`` and
+``independent_test.active_by_rule`` before quoting a speedup. A
+correct fallback on every frame establishes no acceleration.
+
+.. _angle-calibration:
+
+Measuring angular sums
+~~~~~~~~~~~~~~~~~~~~~~
+
+For :ref:`the angular update <recipe-angle-example>`, try a different
+identity. A direct gather of source messages followed by an
+``angular_bilinear`` sum on a common incoming view can use
+``angular_bmm``. The packing code verifies each source and target share
+a receiver and that every ordered edge pair has at most one coefficient
+row. Repeated pairs, unsupported layouts, instrumented operations or
+unsafe value ranges can send the call back to the original graph.
+Like the channel-product schedules, this choice is available only after
+lowering. Inspect ``core.layer_plan.recipe_search.describe()`` on a
+compiled model for these schedules. ``explain_rewrites`` lists source
+rewrites alone.
+
+For example, for a seven-frame HcgC trajectory stored as ``R`` and ``z``
+in an NPZ file, fit two endpoints, check the decision on two other
+frames, then report on the remaining three. Repeat with ``--mode train``
+to include force-loss gradients.
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe example/compiler/angle_sum.yaml \
+       --dataset hcg-frames.npz --frame 2 --edge-frame 6 \
+       --holdout 0 3 --test-frames 1 4 5 --device cuda \
+       --dtype float64 --mode frozen --algebra --workspace-mib 1024 \
+       --max-variants 1 --expected-calls 500 --repeats 6 --out angles.json
+
+Here the padded matrix sizes depend on atom count :math:`N` and
+maximum incoming degree :math:`K`. Transfer is restricted to a common,
+unrestricted view covering all input rows, with both sizes fixed. The
+live edge and triplet counts must each lie strictly between the same two
+ordered calibration endpoints. Look for ``source_edges`` and
+``source_triplets`` in the trace. A change in the distribution of degrees
+can still affect runtime or rounding. Check the number of active test
+frames alongside the errors. An exact match has priority and can be used
+without interpolation.
+
+Sharing reciprocal radial rows on CPU
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Several filters reading the same basis can stack their weights and biases
+into :math:`W,b`. If each edge has one distinct reverse and the radial
+rows are bitwise identical and finite, computing :math:`p_e=W x_e+b`
+once per pair is sufficient. The reverse direction can have a different
+loss derivative :math:`g_e=\partial L/\partial p_e`. The backward pass
+uses every directed row,
+
+.. math::
+
+   \frac{\partial L}{\partial x_e}=W^\top g_e,\qquad
+   \frac{\partial L}{\partial W}=\sum_e g_e x_e^\top,\qquad
+   \frac{\partial L}{\partial b}=\sum_e g_e.
+
+This also preserves the paths needed for a force-loss backward pass.
+The measured CPU variant checks the pairing and value bounds on every
+call. Multiple images of one atom pair, unequal rows, overflow risk
+and excess workspace can prevent reuse. Look for
+``reciprocal_projection`` with ``--algebra`` in a recipe profile or
+``reciprocal`` in a native radial-group trial. Measuring the plain
+grouped projection separately isolates the benefit of pairing.
+
+Reading the numerical checks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 For :doc:`recipe programs </user_guide/models/recipe>`, calibration tests
 whole graphs. It divides the absolute error of **each entry** by one plus
 the absolute reference entry. This catches cancellation in small entries
@@ -491,11 +1055,23 @@ see :ref:`the sensitivity probe <conditioning-probe>`.
 Use ``--holdout-seeds`` with synthetic inputs or ``--holdout`` with
 HcgC to check other geometries. Check ``choices`` to see whether the
 candidate ran on each input. A different edge count may exercise only
-the reference. If an active recipe graph fails verification during
-replay or a holdout, the calibration command marks that model's
-recipe records ``verified: false`` and lists the failed checks under
-``failed_replays``. This keeps the timing evidence and avoids selecting
-an unchecked runner-up.
+the reference. On a replay or holdout every timed step uses the same
+random draws. Inspect ``failures.reference`` and ``failures.candidate``
+for variation within a route. ``failures.vs_plain`` tests each scheduled
+step against the first timed reference. These checks include parameter
+gradients in training mode and take place outside the timer.
+With ``--reference float64`` (also used by ``--auto-precision``), a fresh
+FP64 control runs on each replay, holdout and independent test input. The control repeats
+must agree at :math:`\min(\epsilon,10^{-8})`. Both timed paths must match
+the FP64 control at :math:`\epsilon`, even if they agree exactly with
+each other. See ``float64_controls`` for the three comparisons.
+
+If a joint step fails verification, the failing step alone cannot
+isolate the cause. Calibration marks the records of the selected rules
+for that model ``verified: false`` and lists the checks under
+``failed_replays``. It keeps their timings and disables unchecked
+runners-up for the same rules. A holdout on which the ordinary path ran
+provides no verification for an unselected rule.
 
 For :ref:`weighted angular projections <recipe-uvu-projection>`, the
 named architecture and Core parameters can stay in place. Select
@@ -533,6 +1109,67 @@ consistent savings. See ``test/fixtures/validation/fusion_cost.json`` for
 both accepted and rejected measurements. These examples supply no default
 timings for other devices.
 
+.. _calibrate-ase:
+
+Calibrate the calculator used for MD
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``--mode md`` to freeze parameter gradients and enable the ASE
+inference kernels during calibration, vetoes and independent tests.
+Coordinate derivatives remain enabled. ``--mode frozen`` measures a
+direct model call in its ordinary execution context. The two contexts
+can run different kernels. To calibrate a named potential, supply the
+same Modelhub file and checkpoint that the simulator will use.
+
+.. code-block:: bash
+
+   enerzyme calibrate --config model.yaml --ff FF01 --checkpoint weights.pt \
+       --dataset cells.npz --graph-radius 5 --frame 0 --holdout 1 2 \
+       --test-frames 8 9 10 --mode md --device cpu --dtype float32 \
+       --reference float64 --algebra --repeats 5 --expected-calls 3000 \
+       --workspace-mib 512 --out ase.json
+
+Here the first short-range cutoff is at most 5 in model length units.
+The NPZ contains ``R[frame,atom,3]`` and ``z[atom]``. Add row lattice
+vectors ``cell[3,3]`` or ``cell[frame,3,3]`` for a crystal and optional
+``pbc[3]`` flags for partial periodicity. Match the simulation's cutoff
+and neighbor construction. A single frame keeps its cell even for
+energy and forces. An isolated MD cutoff graph carries the same empty
+box as ASE. A model reading lattice or periodicity information cannot
+be tested on image offsets alone.
+
+Add the following to the existing ``build_params`` after a passing test.
+Keep any precision settings used to obtain the measurements.
+
+.. code-block:: yaml
+
+   fuse_layers:
+     profile: ase.json
+     expected_calls: 3000
+     workspace_bytes: 536870912
+
+Simulation-owned calculators freeze the weights of an MD profile.
+For a directly constructed calculator, call
+``calc.freeze_inference_weights()`` on a dedicated evaluation model
+before computing forces. Keep ``fused_kernels: true``. Run the actual
+calculator once with a trace to check what was selected.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.fusion_cost import trace_fusions
+
+   with trace_fusions() as events:
+       calc.calculate(atoms, properties=["forces"])
+   for event in events:
+       print(event["workload"]["rule"], event["selected"], event["reason"])
+
+A skin, an edge limit, a new thread count or a different derivative
+request can change the work. Check a succession of poses with fresh
+lists and include the cost of constructing them. A time measured by
+``calibrate`` excludes ASE, integration and neighbor construction.
+A simulation can reuse a computed energy when logging after a force
+request. Count model evaluations as well as integration steps.
+
 Periodic field selection and stress
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -548,10 +1185,40 @@ raises an error.
 To include stress in the objective, use one fully periodic system with
 one nonsingular cell, Cartesian coordinates and Cartesian edge offsets.
 Calibration takes derivatives under a common affine deformation of the
-positions, lattice and periodic images. Training adds the sum of squared
-stress entries to the energy and force loss. Cell and offset gradients
+positions, lattice and periodic images. Default training adds the sum of
+squared stress entries to the energy and force loss. Cell and offset gradients
 are enabled on private copies. During replay, enable those same gradients
 on the inputs used to compute stress.
+
+With row coordinates :math:`R`, cell :math:`h` and Cartesian image
+offsets :math:`D`, right multiplication by :math:`I+\epsilon` gives
+
+.. math::
+
+   \sigma=\frac{-R^\mathsf{T}F+h^\mathsf{T}\nabla_h E+
+   D^\mathsf{T}\nabla_D E}{|\det h|}.
+
+The sign is positive for tension. Use a full-rank, fully periodic cell,
+one system per batch. Express stress in energy per volume in the same
+units as the model. In the absence of labels the training diagnostic is
+:math:`E^2+\|F\|_F^2/(3N)+\|\sigma\|_F^2`. For a worked example
+with the :ref:`two-environment recipe <indexed-environments>`, run
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe example/compiler/indexed_channels.yaml \
+       --dataset cells.npz --graph-radius 5 --frame 12 --holdout 16 \
+       --test-frames 23 24 --mode train --device cpu --dtype float32 \
+       --stress --reference float64 --algebra --repeats 3 \
+       --workspace-mib 512 --expected-calls 3000 --out stress.json
+
+Add ``--loss stress=0.3`` and ``stress[frame,3,3]`` labels to test
+:math:`0.3\|\sigma-\sigma^*\|_F^2/9` alone. Repeat ``--loss`` for
+other supervised terms. The calibration, veto and test all use the same
+objective. If both paths agree but fail the FP64 comparison, changing
+the schedule alone may leave the error in place. Compare
+``plain_vs_float64`` and ``candidate_vs_float64`` under
+``float64_controls``. Check which choices ran on each input.
 
 .. code-block:: python
 
@@ -695,6 +1362,11 @@ calculator, supply a path or an iterable of ASE structures in Python.
 
    calculator = get_calculator("model_dir", device="cpu")
    print(benchmark_ase(calculator, "frames.extxyz", rounds=5))
+
+For an eligible CUDA recipe, add ``--replay-edges N`` to measure
+:doc:`receiver_execution`. Use the full candidate count, including the
+neighbor skin. This reports setup time, hits, retries and discrepancies
+on the warmup frames. The benchmark uses its own frozen copy.
 
 Paired SpookyNet timings against the unified baseline and the former MD branch,
 periodic PaiNN timings and CUDA operator memory measurements are recorded in

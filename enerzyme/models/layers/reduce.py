@@ -2,8 +2,9 @@ import math
 from typing import Dict, List, Set
 import torch
 from torch import Tensor
+from ..mp.nn.guards import needs_device_check
 from . import BaseFFLayer
-from ..mp.ops import batch_size_from_counts, scatter_sum
+from ..mp.ops import batch_size_from_counts, structure_sum
 from ..mp.ops.scatter import validate_accumulation_precision
 from ..mp.precision_regions import bind_affines
 
@@ -46,12 +47,8 @@ class EnergyReduceLayer(BaseFFLayer):
                 if promote:
                     dtype = torch.promote_types(dtype, v.dtype)
                 Ea = Ea + v
-        if relevant_input["batch_seg"] is not None:
-            batch_seg = relevant_input["batch_seg"]
-        else:
-            batch_seg = torch.zeros_like(relevant_input["Za"])
         size = batch_size_from_counts(relevant_input.get("N"))
-        total = scatter_sum(Ea, batch_seg, size)
+        total = structure_sum(Ea, relevant_input["batch_seg"], size)
         if promote:
             # Round only after summing all atoms, including physical terms.
             return {"E": total.to(dtype), "Ea": Ea.to(dtype)}
@@ -78,7 +75,7 @@ class EdgeEnergyReduceLayer(BaseFFLayer):
         accumulation_precision: str = "native",
     ) -> None:
         super().__init__(
-            input_fields={"Eij", "idx_i_sr", "Za"},
+            input_fields={"Eij", "idx_i_sr", "Za", "Ra"},
             output_fields={"Ea"},
         )
         if float(avg_num_neighbors) <= 0:
@@ -89,7 +86,7 @@ class EdgeEnergyReduceLayer(BaseFFLayer):
         self.pair_symmetry = bool(pair_symmetry)
         self.accumulation_precision = validate_accumulation_precision(accumulation_precision)
 
-    def get_output(self, Eij: Tensor, idx_i_sr: Tensor, Za: Tensor) -> Dict[str, Tensor]:
+    def get_output(self, Eij: Tensor, idx_i_sr: Tensor, Za: Tensor, Ra: Tensor | None = None) -> Dict[str, Tensor]:
         n_atoms = Za.shape[0]
         if Eij.shape[0] != idx_i_sr.shape[0]:
             raise ValueError(
@@ -102,7 +99,7 @@ class EdgeEnergyReduceLayer(BaseFFLayer):
         out = Eij.new_zeros((n_atoms,) + tuple(Eij.shape[1:]))
         if idx_i_sr.numel():
             centers = idx_i_sr.long()
-            if torch.compiler.is_compiling():
+            if needs_device_check(centers):
                 torch._assert_async(((centers >= 0) & (centers < n_atoms)).all(), "idx_i_sr is outside the atom axis")
             elif int(centers.max()) >= n_atoms or int(centers.min()) < 0:
                 raise ValueError(
@@ -110,6 +107,10 @@ class EdgeEnergyReduceLayer(BaseFFLayer):
                     f"got {int(centers.min())}..{int(centers.max())}"
                 )
             out.index_add_(0, centers, Eij)
+        elif Ra is not None:
+            # A frozen atomic reference still needs a coordinate VJP. Reading
+            # no positions gives zero force and keeps unused weights at grad=None.
+            out = out + Ra[:0].sum().to(out.dtype)
         scale = 1.0 / math.sqrt(self.avg_num_neighbors)
         if self.pair_symmetry:
             scale /= math.sqrt(2.0)

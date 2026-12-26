@@ -32,13 +32,14 @@ from ..message import FilterMessage
 from ..nn.activation import ReluLike, ShiftedSoftplus, Swish, TanhLike
 from ..nn.gate import GatedEquivariantBlock
 from ..nn.guards import can_inline
+from ..precision_core import _WideProjection
 from ..nn.mlp import DenseLayer, GatedMLP, ResidualLayer, ResidualMLP, ResidualStack, VariancePreservingMLP
 from ..update import ResidualUpdate
 from .bind import _scalar_source, _ScalarStep, _vector_source, _VectorStep
 from . import neighbors, physical_symmetry, spherical_readout
 from .core import (RecipeBlock, _EdgeOutput, _ElementEmbed, _FeatureOutputs, _FragmentEmbed,
                    _NeighborhoodEmbed, _RecipeEmbed, _ReferenceHead, _SpinBlock, _SpinEmbed,
-                   _RoutedBlock, _BiKNNEmbed)
+                   _RoutedBlock, _BiKNNEmbed, matches_window)
 from .geometry import Geometry, _radial_width
 from .ir import Port
 from .irreps import _FlatLayout, _packed
@@ -115,6 +116,7 @@ _LAYER_RULE = {
     L.DistanceLayer: "distance", L.RangeSeparationLayer: "range",
     L.GaussianRBFLayer: "radial", L.BesselRBFLayer: "radial", PathRadialLayer: "radial",
     SubgraphRadialLayer: "radial",
+    L.SmoothBesselRBFLayer: "radial",
     L.ExpNormalSmearing: "radial", L.CAMPRadialLayer: "pair_radial",
     L.BernsteinRBFLayer: "radial", L.SphericalBesselRBFLayer: "radial", L.SphericalBesselRadialLayer: "radial",
     L.ExponentialGaussianRBFLayer: "radial", L.ExponentialBernsteinRBFLayer: "radial",
@@ -246,7 +248,12 @@ def _pair_contract(layer):
         return (type(layer.switch_off) in (float, int) and math.isfinite(layer.switch_off)
                 and layer.switch_off > 0 and layer._switch is CUTOFF_REGISTER["smooth"])
     if type(layer) in (L.ScreenedZBLRepulsionEnergyLayer, L.StandardZBLRepulsionEnergyLayer):
-        return layer.covalent_radii.ndim == 1 and type(layer.envelope_p) is int and layer.envelope_p >= 2
+        if type(layer.envelope_p) is not int or layer.envelope_p < 2:
+            return False
+        if type(layer) is L.StandardZBLRepulsionEnergyLayer and layer.flavor == "lammps_metal":
+            return (type(layer.cutoff_sr) is float and 0 < layer.cutoff_sr < math.inf
+                    and layer.atomic_numbers.shape == (layer.max_Za,))
+        return layer.covalent_radii.ndim == 1
     if type(layer) is L.RadialWindowLayer:
         return (layer.envelope in ("none", "polynomial") and layer.attenuation in ("none", "covalent")
                 and "exponents" not in vars(layer) and math.isfinite(layer.cutoff_sr) and layer.cutoff_sr > 0)
@@ -295,7 +302,9 @@ def _named_source(core):
                     and type(block.message) is FilterMessage and type(block.aggregate) is Aggregate
                     and block.aggregate.mode == "sum" and block.aggregate.divisor is None and block.body_order is None
                     and type(block.update) is ResidualUpdate and _scalar_maps(block.message.filter)
-                    and type(block.message.pre) is nn.Linear and _scalar_maps(block.update.net)
+                    # The closed precision wrapper casts the same feature-only
+                    # projection to FP64 and back. Both ports are scalar.
+                    and type(block.message.pre) in (nn.Linear, _WideProjection) and _scalar_maps(block.update.net)
                     and type(core.embed.envelope) is Envelope, "Unverified scalar filter or aggregation.")
         spec = _scalar_source(core)
     else:
@@ -312,7 +321,8 @@ def _named_source(core):
 def _core_source(core):
     _expect(type(core) is ComposableCore and core.schedule
             and all(0 <= i < len(core.blocks) for i in core.schedule), "Expected a scheduled ComposableCore.")
-    _expect(getattr(core, "layer_plan", None) is None and not getattr(core, "_precision_steps", None),
+    _expect(getattr(core, "layer_plan", None) is None and not getattr(core, "_precision_steps", None)
+            and not getattr(core, "_precision_radial", False),
             "Layer execution plans and precision spans need separate rules.")
     _expect(_standard(core) and all(_standard(m) for parent in (core.embed, core.blocks, core.head)
                                    for m in parent.modules()), "A Core hook or call override needs its own rule.")
@@ -393,11 +403,12 @@ def _core_source(core):
                 and ("roles" in spec or (
                     (core.embed.window is not None) == (spec.get("sphc", {}).get("init") == "weighted_sum")
                     and core.embed.window_input == spec.get("window_input")
+                    and (core.embed.window is None or matches_window(core.embed, spec))
                     and core.head.source == ("scalar" if source == "x" else source)))
                 and tuple(spec.get("add_embeddings", ())) == core.embed.add_fields
-                and all(block.window_input == spec.get("window_input") and type(block.window) is Envelope
-                        for block in core.blocks),
-                "The actual schedule or head differs from the recipe.")
+                and all(block.cutoff == spec["blocks"][name].get("cutoff") and matches_window(block, spec, block.cutoff)
+                        for name, block in zip(names, core.blocks, strict=True)),
+                "The actual schedule, window or head differs from the recipe.")
     else:
         spec = _named_source(core)
         _expect(type(core.head) in (FeatureHead, ReadoutHead) and core.head.source == "scalar"
@@ -822,6 +833,8 @@ class _Pipeline:
                 if type(layer) is L.ZBLRepulsionEnergyLayer:
                     window = "input" if "cutoff_values_sr" in inputs else "radial"
                     literal = dict(window=window, switch_off=layer.switch_off)
+                elif type(layer) is L.StandardZBLRepulsionEnergyLayer and layer.flavor == "lammps_metal":
+                    literal = dict(window="radial", exponent=layer.envelope_p, cutoff=layer.cutoff_sr)
                 else:
                     literal = dict(window="covalent", exponent=layer.envelope_p)
             key = _record(self.values, f"{location}.{field}", port, dependencies, location,
@@ -1237,10 +1250,9 @@ class _Pipeline:
         for index, (name, program) in enumerate(programs.items()):
             expected = saved["blocks"].get(name)
             lowered, _ = plan(program, saved["optimize"], fuse_edges=saved["fuse_edges"])
-            description = asdict(lowered)
-            if not lowered.fixed_inputs:
-                description.pop("fixed_inputs")
-            _expect(expected is not None and description == expected["program"],
+            description = lowered.describe()
+            _expect(expected is not None and description == expected["program"]
+                    and description == getattr(self.core.blocks[index], "_recipe_program", None),
                     f"Source block {name} differs from the program used to build this Core.")
             try:
                 with torch.device("cpu"):
@@ -1379,7 +1391,8 @@ class _Pipeline:
 def _named_pipeline(core, **options):
     from .named_symmetry import specialize
 
-    _expect(getattr(core, "layer_plan", None) is None and not getattr(core, "_precision_steps", None),
+    _expect(getattr(core, "layer_plan", None) is None and not getattr(core, "_precision_steps", None)
+            and not getattr(core, "_precision_radial", False),
             "Layer execution plans and precision spans need separate rules.")
     _expect(_standard(core) and all(_standard(m) for parent in (core.embed, core.blocks, core.head)
                                    for m in parent.modules()), "A Core hook or call override needs its own rule.")

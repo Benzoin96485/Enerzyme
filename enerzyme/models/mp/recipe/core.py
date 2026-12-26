@@ -35,6 +35,21 @@ def _window(spec, cutoff=None):
     return Envelope(kind, cutoff or spec.get("window_cutoff", spec["cutoff"]), exponent=exponent or 5)
 
 
+def matches_window(owner, spec, cutoff=None):
+    """Verify a live window against the geometry assumed by a source analysis."""
+    window = getattr(owner, "window", None)
+    if (type(window) is not Envelope or not can_inline(window) or "on_graph" in vars(window)
+            or getattr(owner, "window_input", None) != spec.get("window_input")):
+        return False
+    expected = _window(spec, cutoff)
+    if any(getattr(window, key) != getattr(expected, key) for key in ("kind", "cutoff", "cuton", "exponent")):
+        return False
+    if expected.c3 is None:
+        return window.c3 is None
+    return (type(window.c3) is type(expected.c3) and can_inline(window.c3)
+            and window.c3.rcut == expected.c3.rcut and window.c3.p == expected.c3.p)
+
+
 def _window_values(ctx, window, field, parent=None):
     if field == "cutoff_values_sr" and ctx.cutoff_values is not None:
         if ctx.cutoff_values.shape not in ((ctx.num_edges,), (ctx.num_edges, 1)):
@@ -312,6 +327,20 @@ class _ReferenceHead(_FeatureOutputs):
 
 
 class RecipeBlock(Block):
+    precision_cache_inputs = (("recipe_input", "_atomic_numbers"),)
+
+    @property
+    def precision_fields(self):
+        # State enters and leaves through the explicit block result. A
+        # private cache can then safely recompute geometry and radial banks.
+        if (type(self) is not RecipeBlock or not self._precision_local or self.triplets
+                or self.cutoff is not None or self.frame is not None or self.rotation
+                or self.needs_mask or self.needs_positions or self.needs_batch
+                or self.isolated_shift is not None or self.isolated_nodes is not None
+                or any(key != "_atomic_numbers" for key in self.fixed_inputs)):
+            return None
+        return ("dist", "vec", "rbf", "cutoff_values")
+
     def __init__(self, program, state, spec, optimize, shared_name, frame, fuse_edges):
         super().__init__()
         self.vectors = "v" in state
@@ -320,6 +349,8 @@ class RecipeBlock(Block):
         self.window = _window(spec, self.cutoff)
         self.window_input = spec.get("window_input")
         ops = program.ops
+        self._precision_local = not any(op.kind in ("irreps_batch_norm", "dropout", "graph_drop_path")
+                                        or isinstance(op.literal, dict) and op.literal.get("dropout") for op in ops)
         self.needs_positions = any(op.kind == "euclidean_attention" for op in ops)
         self.needs_mask = any(op.kind == "performer" for op in ops)
         self.needs_batch = any(op.kind in ("equilibrate_charge", "graph_softmax", "graph_drop_path") for op in ops)
@@ -414,6 +445,7 @@ class RecipeBlock(Block):
             extra += (value,)
         cache = ctx.cache if not torch.compiler.is_compiling() and "_projection_group" in ctx.cache else None
         incoming, outgoing = triplet_indices(parent, self.request) if self.triplets else (None, None)
+        execution = None
         radial, dynamic = self.radial, self.fn
         if prefix is not None:
             dynamic = partial(prefix, self.fn)
@@ -443,6 +475,8 @@ class RecipeBlock(Block):
                 return radial(ctx.rbf, window, source_z, target_z)
 
             extra += ctx.cached(self.cache_key, project) if self.cache_key else project()
+        if execution is not None and execution.angle_table is not None:
+            extra += (execution.angle_table.prepare(parent, extra, incoming),)
         result = dynamic(
             ctx.rbf,
             window,
@@ -711,9 +745,6 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
     )
     operations = [op for program in programs.values() for op in program.ops]
     kinds = {op.kind for op in operations}
-    legacy_split = any(
-        op.kind == "irreps_bilinear_split" and not op.literal.get("copy_major", True) for op in operations
-    )
     guards = {}
     if "irreps_batch_norm" in kinds:
         # Running statistics are mutable and cannot be captured by a functional VJP.
@@ -823,17 +854,16 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
             guards["_cpu_force_training_option"] = {"pattern_matcher": False}
     diagnostics = {}
     for index, (name, (program, changes)) in enumerate(planned.items()):
-        description = asdict(program)
-        if not program.fixed_inputs:
-            # Preserve signatures of calibration records for earlier recipes.
-            description.pop("fixed_inputs")
+        # Keep a reference to the same description on its actual owner.
+        # A shape-compatible replacement can have different reductions.
+        blocks[index]._recipe_program = program.describe()
         diagnostics[name] = {
             "index": index,
             "rewrites": changes,
             "order_packing_candidates": [
                 op.name for op in program.ops if fuse_edges and op.kind == "so2_linear" and sphere.mmax
             ],
-            "program": description,
+            "program": blocks[index]._recipe_program,
             "cache_radial": blocks[index].cache_key is not None,
             "parameters": {k.split(".op_", 1)[1]: f"blocks.{index}.{k}" for k, _ in blocks[index].named_parameters()},
         }
@@ -914,7 +944,7 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
             spec.get("equivariance_group", "O(3)") == "O(3)"
             and sphere is None
             and "irreps_so3_harmonics" not in kinds
-            and not (legacy_split or directional_slots or component_norm)
+            and not (directional_slots or component_norm)
         ),
         dim_embedding=spec["channels"],
         **({"dim_edge": _width(edge_width, spec["channels"])} if edge_width is not None else {}),

@@ -96,3 +96,46 @@ def test_missing_active_model(tmp_path):
         "Datahub": {"transforms": {}}, "Modelhub": {"internal_FFs": {"FF01": {"active": False}}}}))
     with pytest.raises(ValueError, match="active force field"):
         get_calculator(str(tmp_path), device="cpu")
+
+
+def test_replay_on_cpu_and_invalid_capacity_are_rejected(training_output):
+    folder, _, atoms = training_output
+    calc = get_calculator(str(folder), device="cpu")
+    with pytest.raises(ValueError, match="CUDA potential"):
+        calc.with_force_replay(atoms, edge_capacity=16)
+    with pytest.raises(ValueError, match="capacity"):
+        benchmark_ase(calc, atoms, rounds=1, replay_edges=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
+@pytest.mark.parametrize("periodic", [False, True])
+def test_replay_on_ase_neighbors_and_frozen_weights(periodic):
+    from copy import copy
+    from enerzyme.certification import load_model
+    from enerzyme.tasks.calculator import ASECalculator
+
+    net = load_model("painn", device="cuda", block_backend="recipe", init_seed=45, dtype=torch.float64)
+    cutoff = net.pre_sequence[1].cutoff_sr
+    options = dict(neighbor_list_type="cutoff", neighbor_list_cutoff=cutoff) if periodic else {}
+    calc = ASECalculator(net, device="cuda", dtype=torch.float64, **options)
+
+    def frame(dx):
+        return Atoms("HOH", positions=[[.1, 0., .3], [.9, .1, .2], [dx, .01, .4]], pbc=periodic, cell=[2.2*cutoff]*3)
+
+    xs = [frame(x * cutoff) for x in (1.9, .7, 1.15, 1.9)]
+    rep = benchmark_ase(calc, xs, rounds=2, replay_edges=10)
+    assert rep["replay"]["hits"] == 8 and rep["replay"]["misses"] == 0
+    assert rep["replay"]["max_abs_energy_eV"] < 1.e-8 and rep["replay"]["max_abs_force_eV_per_angstrom"] < 1.e-8
+    assert calc.force_replay_counts == (0, 0)
+    captured = calc.with_force_replay(xs[0], edge_capacity=10)
+    with pytest.raises(TypeError, match="trajectory"):
+        copy(captured)
+    with torch.no_grad():
+        for p in calc.model.parameters():
+            p.zero_()
+    xs[0].calc = captured
+    torch.testing.assert_close(torch.tensor(xs[0].get_forces()), torch.tensor(calc.results["forces"]))
+    changed = xs[0].copy()
+    changed.numbers[0] = 6
+    with pytest.raises(ValueError, match="species"):
+        captured.calculate(changed)

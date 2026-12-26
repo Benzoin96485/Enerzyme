@@ -15,13 +15,13 @@ from enerzyme.diagnostics.harness import build, make_batch, random_molecules, re
     "name,count",
     [
         ("mace", 16),
-        ("allegro", 3),
+        ("allegro", 5),
         ("cace", 3),
         ("cace_ethanol", 3),
         ("reann", 3),
         ("equireann", 3),
-        ("grace", 7),
-        ("grace_fs", 7),
+        ("grace", 8),
+        ("grace_fs", 8),
         ("camp", 1),
         ("dpa4c", 3),
         ("spinconv", 3),
@@ -60,15 +60,23 @@ def test_periodic_moment_rewrites(name, count, device):
 
     # Full-length FFT filters have a fixed workspace even on a tiny graph.
     budget = 512 if name == "spinconv" else 32
-    report = calibrate_layers(model, fields, repeats=3, stress=True, algebra=True, workspace_bytes=budget << 20)
+    # Keep all original algebraic alternatives alongside a CPU lowering.
+    cpu_rule = {"mace": "bmm_channel_products", "grace": "packed_cg", "grace_fs": "packed_cg"}.get(name)
+    schedule = cpu_rule if device == "cpu" else None
+    count += int(schedule is not None)
+    report = calibrate_layers(model, fields, repeats=3, stress=True, algebra=True,
+                              max_variants=max(16, count), workspace_bytes=budget << 20)
     assert report["reference_repeat_verified"] and not report["skipped"]
     assert len(report["records"]) == len(report["search"]["candidates"]) == count
     families = {
         "mace": {"indexed_contraction", "scalar_tp_sum", "project_uvw", "project_uvu", "factor_uvu", "reduce_product"},
-        "allegro": {"weighted_channels_sum", "parallel_linear"},
-        "grace": {"degree_modulate_sum", "exchange_cg", "shared_cg"},
+        "allegro": {"weighted_channels_sum", "parallel_linear", "channel_products", "receiver_moments_bmm"},
+        "grace": {"degree_modulate_sum", "exchange_cg", "shared_cg", "receiver_moments_bmm"},
     }
     family = "grace" if name == "grace_fs" else name
+    if schedule:
+        families[family].add(schedule)
+        assert sum(r["workload"]["operations"] == [schedule] for r in report["records"]) == 1
     if family in families:
         assert {op for r in report["records"] for op in r["workload"]["operations"]} == families[family]
     if name in ("dpa4c", "spinconv"):

@@ -37,8 +37,11 @@ Shared Simulation keys
   the cell or periodic axes rebuild the periodic candidates. A positive skin
   reuses candidate pairs until an atom moves at least half the skin. The
   default of zero rebuilds a radius graph each frame when one is in use.
-- :code:`fused_kernels` — enables supported CUDA inference operators in the ASE
-  calculator (default ``true``). Set it to ``false`` for the native PyTorch path.
+- :code:`fused_kernels` — enables supported inference operators in the ASE
+  calculator (default ``true``). This includes measured CPU contractions
+  when a compatible profile is installed. Set it to ``false`` to disable
+  the MD kernels. For the ordinary control also omit ``fuse_layers``
+  and explicit layer-specific optimizations.
 - :code:`idx_start_from` — 1 (1-based) or 0 (0-based) for constraints and scans
 - :code:`Hartree_in_E` — optional override for one Hartree in the energy unit
   after inverse transforms (1 for Hartree, about 27.211386 for eV).
@@ -66,8 +69,21 @@ Without a bond list, ``water_oxygen_mask(atoms)`` estimates connectivity
 using ASE van der Waals radii and the periodic cell. Inspect the assignment
 once and keep it fixed throughout MD. Recomputing it at every step can
 introduce energy jumps. Use a cutoff list covering at least 5 Å for Flash
-or 6 Å for Standard with the default presets. Set ``atoms.info["spin"]``
-to the multiplicity when calling the ASE calculator directly.
+or 6 Å for Standard with the default presets.
+
+When calling ``ASECalculator`` directly, set ``atoms.info["spin"]`` or
+``atoms.info["multiplicity"]`` to the positive integer multiplicity
+:math:`M`. If both are present, their values must agree. The default
+is 1. A triplet therefore uses ``atoms.info["multiplicity"] = 3`` and
+the internal graph has ``S=2``. Earlier versions used ``S=-1`` when
+``spin`` was absent. Recheck spin-sensitive results obtained with
+that default. The simulation configuration supplies the multiplicity
+and charge of the starting structures.
+
+With one internal calculator, a force request also caches the energy
+for the same pose. Changing the charge or multiplicity invalidates
+the cached prediction even when no atom moved. For a measured policy,
+see :ref:`calibrate-ase`.
 
 For ViSNet-LSRM or E2Former-LSR trained with ``fragment_mode: precomputed``,
 supply one integer fragment label per atom in the ASE array ``cluster_ids``
@@ -218,7 +234,7 @@ cutoff on every call. Set the skin to zero to search at each step.
 :code:`attention_mode: auto` retains activations when CUDA memory permits
 and retries by recomputing them on allocation failure. Choose :code:`store`
 for retained activations or :code:`recompute` for the lower-memory path.
-Tauri-S/M CUDA inference with frozen FP32 or mixed-precision weights uses cubic Hermite
+CUDA inference with frozen FP32 or mixed-precision Tauri-S, M or L weights uses cubic Hermite
 tables for at least 256 atoms and at most 16 species. The first layer stores
 attention by element pair. The remaining layers tabulate their radial networks
 and evaluate their environment-dependent angular filters from the current
@@ -228,10 +244,36 @@ atom ordering, molecular charge, spin or checkpoint invalidates the table.
 Set :code:`attention_tables: false` to evaluate the radial networks directly.
 With tables and retained activations, :code:`paired_attention` shares the
 later layers' radial and angular filters between the two directions of each
-neighbor pair on large graphs (at least 190,000 directed edges). Distances
+neighbor pair with 190,000 to :math:`2^{24}-1` directed edges and fewer
+than :math:`2^{23}` atoms. Distances
 and repulsion are evaluated once per pair. Reversing a spherical harmonic
 uses its degree parity. Queries, keys and messages keep their direction. GPU kernels sum messages and their first derivatives by atom.
 Set :code:`paired_attention: false` to use the directed tabulated path.
+
+The tables approximate a smooth radial function :math:`f` on 1,024 intervals
+with spacing :math:`h`. At radius :math:`r=r_i+th` the value and slope are
+
+.. math::
+
+   H(t) &= (2t^3-3t^2+1)f_i + (t^3-2t^2+t)h f'_i\\
+        &\quad+(-2t^3+3t^2)f_{i+1}+(t^3-t^2)h f'_{i+1},\\
+   \frac{dH}{dr}&=\frac{1}{h}\frac{dH}{dt}.
+
+The knots and slopes use the checkpoint's stored Bernstein coefficients.
+Sharing a pair uses :math:`Y_{\ell m}(-\hat r)=(-1)^\ell Y_{\ell m}(\hat r)`.
+For each :math:`\ell=1,\dots,4`, Tauri-L keeps two independent scores and
+Tauri-S and M keep one. Sharing leaves those scores separate.
+For a numerical control, compare the same coordinates with both options
+off, then with tables alone and finally with both options on.
+
+On a V100 with a 23,558-atom nonperiodic DHFR water box, the medians over
+24 moving frames with Tauri-L were 1,243, 676 and 182 ms respectively
+on PyTorch 2.13, and 1,197, 644 and 189 ms on 2.5. The latter two stages
+measure different changes. The first adds interpolation and the second
+also changes the activation storage decision. These are warm calculator
+calls in mixed precision with a **12 Å long-range cutoff** and a 0.4 Å skin.
+Keep the cutoff fixed when comparing results. The short run does not
+establish long-term energy conservation or performance at 100 Å.
 
 The Tauri long-range cutoff is in Å. Mixed precision forms displacements from
 double-precision coordinates. GPU inference tiles the long-range pair sum
@@ -244,7 +286,6 @@ MACE-M/L use directional tensor products and four Gaussian sites per nucleus
 by default. For an isotropic field set :code:`electrostatics_backend: analytic`
 under :code:`Simulation.pretrained`. This changes checkpoint predictions and
 uses the direct pair kernel. See :ref:`polar-rotation-control`.
-Tauri-L uses its eight-head short-range filters and the shared GPU long-range kernel.
 
 The same presets can be attached to ASE directly::
 
@@ -299,7 +340,7 @@ Use ``upstream`` for the CPU comparison. The publisher's
 .. code-block:: bash
 
    name=so3lr-tauri-m-2606
-   args=(--model "$name" --precision float64 --device cpu --steps 0 sample.extxyz)
+   args=(--model "$name" --precision float64 --device cpu --cutoff 100 --steps 0 sample.extxyz)
    JAX_PLATFORMS=cpu enerzyme pretrained --reader .tauri-reader/bin/python record \
      --backend upstream --checkpoint "$name" --output tauri-publisher "${args[@]}"
    enerzyme pretrained record --backend enerzyme --checkpoint weights/tauri.npz \
@@ -330,8 +371,106 @@ budgets here are for small double precision controls. Each case lists
 the two backends, precisions and field choices. When upgrading from the
 older comparison script, record both sides again to capture this metadata.
 
+.. _tauri-cutoff:
+
+Match the Tauri potential before comparing kernels
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``--cutoff`` on both sides. Enerzyme defaults to 100 Å. The
+`Flash calculator <https://github.com/general-molecular-simulations/so3lr/blob/fde6adb21e596b213fa5cd6f0a67216d4ccb164b/so3lr/flash/calculator.py>`_
+at this revision defaults to 12 Å when called directly. The two
+calculations can use exactly the same pairs and produce different
+forces. For :math:`r < r_c` the electrostatic kernel is
+
+.. math::
+
+   v(r) &= \operatorname{erf}(r/\sigma)/r,\qquad \sigma=4\,\mathrm{Å},\\
+   \phi(r) &= v(r)-v(r_c)
+     -[1-S(r;0.45r_c,r_c)]\,v'(r_c)(r-r_c).
+
+The switch :math:`S` falls smoothly from one to zero over the indicated
+interval. For :math:`r\ge r_c` the kernel is zero. The slope correction
+changes forces inside the cutoff. Even the constant shift can affect
+forces through the learned charges :math:`q_i(X)q_j(X)`. Dispersion
+has a separate switch over the last 2 Å.
+
+On the 16-atom anion below, every separation was at most 8.10 Å.
+We varied only :math:`r_c` in Enerzyme FP64 and measured the change in
+energy and in every Cartesian force component.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Tauri 2606
+     - Energy at 100 Å minus energy at 12 Å (eV)
+     - Maximum absolute component difference (eV/Å)
+   * - S
+     - -0.09496
+     - 0.26767
+   * - M
+     - -0.06508
+     - 0.33493
+   * - L
+     - -0.03499
+     - 0.32421
+
+**Check against the Flash equations.** We also ran the
+`publisher engine <https://github.com/general-molecular-simulations/so3lr/blob/fde6adb21e596b213fa5cd6f0a67216d4ccb164b/so3lr/flash/engine.py>`_
+on CPU with the three checked releases in float64 mode. This was an
+adapted numerical control. We interpreted Pallas with JAX 0.6.2,
+translated its memory operations and executed only active writes
+when compacting neighbors. The older interpreter could overwrite an
+active lane with a masked one. We checked the first neighbor list
+against direct distances. This comparison excludes periodic systems
+and provides no evidence about the compiled GPU kernels or their speed.
+
+* At 12 Å the two molecules below gave ten matched geometries per
+  release and molecule, including eight frames from the Enerzyme
+  trajectory. Five more rotations of the anion per release brought
+  the total to 75. Maximum absolute differences were
+  :math:`9.87\times10^{-11}` eV and :math:`3.68\times10^{-8}` eV/Å
+  per force component, rounded up. At 100 Å the initial anion alone
+  agreed within :math:`1.91\times10^{-8}` eV/Å across releases.
+* With both paths integrating independently at 12 Å, eight steps of
+  0.25 fs gave at most :math:`5.75\times10^{-11}` Å difference in any
+  coordinate. This checks a short trajectory only.
+* Within Enerzyme on CPU, compare ``mixed`` and ``float32`` separately
+  to ``float64``. For two fixed poses and those eight independent steps
+  we used 0.1 meV/atom, maximum and RMS force component limits of
+  :math:`10^{-4}` and :math:`10^{-5}` eV/Å, and a position limit of
+  :math:`10^{-5}` Å. Mixed precision passed all six cases. FP32 passed
+  five. On M the two fixed anion poses reached a maximum of
+  :math:`1.0234\times10^{-4}` and RMS of :math:`1.5363\times10^{-5}`
+  eV/Å, although the trajectory alone passed.
+
+.. _polar-md-pair:
+
+Check a converted field on a charged molecule
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 On converted MACE-POLAR M and L, use
 ``--electrostatics-backend analytic`` with the Enerzyme backend to
 measure the effect of changing the electrostatic field. This can
 move predictions relative to the release. The default keeps the
 published displaced-charge evaluation.
+
+We used the original MD17 aspirin frame 0 and the charge −1, spin
+doublet fixture in ``test/fixtures/pretrained_doublet.json``. In each
+case draw velocities from the 300 K Maxwell distribution
+(NumPy ``default_rng(8295)``, restarted for each system), subtract the
+center-of-mass velocity and save one extended XYZ file. Keep the same
+momenta for both implementations. The ``record`` command checks the
+input and one Gaussian displacement (seed 77, 0.003 Å standard deviation
+per coordinate), restores the input geometry, then integrates eight
+velocity Verlet steps with ``--dt 0.25 --steps 8``.
+
+All six default S, M and L comparisons passed on CPU in FP64. The
+largest Cartesian force differences were :math:`1.98\times 10^{-12}`
+eV/Å for the two fixed geometries per molecule and
+:math:`4.09\times 10^{-12}` eV/Å across the trajectories. With the
+analytic field all four M and L comparisons failed the same release
+limits. Individual fixed-geometry force components changed by up to
+:math:`6.11\times 10^{-3}` eV/Å. The :ref:`rotation control
+<polar-rotation-control>` improved at the same time. Test force quality
+against independent labels before selecting a different field. These
+short traces establish neither label accuracy nor long-time stability.

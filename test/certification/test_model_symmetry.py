@@ -34,6 +34,23 @@ def _model(name="painn", backend="inline", **options):
     return build_model(preset, layers, params, verbose=0).double()
 
 
+def test_local_precision_preserves_scalar_projection_contract():
+    from enerzyme.models.mp.precision_core import _WideProjection, core_regions
+
+    net = _model("schnet", "native").float().eval()
+    span = next(r for r in core_regions(net) if r.projection and r.projection.endswith("message.pre"))
+    span.install(net)
+    require_symmetry(analyze_symmetry(net), "E(3)", "permutation")
+
+    class OtherProjection(_WideProjection):
+        def forward(self, x):
+            return super().forward(x).roll(1, 0)
+
+    net.set_submodule(span.projection, OtherProjection(net.get_submodule(span.projection)))
+    with pytest.raises(ValueError, match="Unverified scalar filter"):
+        require_symmetry(analyze_symmetry(net), "permutation")
+
+
 def _batch():
     pos = torch.tensor([[.14, .67, .25], [1.41, .25, .17], [.25, 1.52, .5], [.15, .2, 1.44],
                         [1.44, 1.0, .3], [2.3, .45, .62]], dtype=torch.float64)
@@ -197,6 +214,8 @@ def test_tied_and_ablated_schedule(backend):
 
 
 def test_source_violation_reaches_the_energy_and_force():
+    from enerzyme.diagnostics import assess
+
     spec = _entry("painn")["build_params"]["recipe"]
     blocks = spec["blocks"]
     spec["schema"] = 2
@@ -212,6 +231,12 @@ def test_source_violation_reaches_the_energy_and_force():
             require_symmetry(report, "SO(3)", output=field)
         trace = report["outputs"][field]["diagnostics"][0]["trace"]
         assert trace[0] == "1.layer1.length" and trace[-1].endswith("." + field)
+    assessment = assess(model)
+    for field in ("E", "Fa"):
+        issue, = assessment["contracts"][field]["issues"]
+        assert issue["operation"] == "norm" and issue["actions"] == ["rotation"]
+        assert issue["trace"][0] == "1.layer1.length" and issue["trace"][-1].endswith("." + field)
+        assert issue["occurrences"] == 1
     data = _batch()
     rotation = data["Ra"].new_tensor([[2, -1, 2], [2, 2, -1], [-1, 2, 2]]) / 3
     rotated = dict(data, Ra=data["Ra"] @ rotation, offsets=data["offsets"] @ rotation)

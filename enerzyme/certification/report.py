@@ -80,12 +80,15 @@ def budget(upper, threshold, pair=None):
 
 
 def _orbit_budget(lower, upper, threshold):
-    if not 0 <= lower <= upper or not math.isfinite(upper):
-        raise ArithmeticError("The replayed lower bound contradicts the orbit enclosure.")
-    if threshold is None:
-        status = "bounded"
-    elif not math.isfinite(threshold) or threshold < 0:
+    if threshold is not None and (not math.isfinite(threshold) or threshold < 0):
         raise ValueError("A tolerance must be finite and nonnegative.")
+    if upper is None:
+        _gap(lower)
+        status = "violated" if threshold is not None and lower > threshold else "undetermined"
+    elif not 0 <= lower <= upper or not math.isfinite(upper):
+        raise ArithmeticError("The replayed lower bound contradicts the orbit enclosure.")
+    elif threshold is None:
+        status = "bounded"
     else:
         status = "certified" if upper <= threshold else "violated" if lower > threshold else "undetermined"
     return dict(status=status, threshold=threshold, lower=lower, upper=upper)
@@ -176,7 +179,8 @@ class CertificationReport:
                 outcome = "unavailable"
             elif key in self.checks:
                 item = self.checks[key]
-                lo, hi = _gap(item["lower"]), _gap(item["upper"])
+                lo = _gap(item["lower"])
+                hi = None if item["upper"] is None else _gap(item["upper"])
                 outcome = _orbit_budget(lo, hi, threshold)["status"]
             else:
                 raise ValueError(f"The report does not include {key}.")
@@ -211,7 +215,9 @@ class CertificationReport:
                 # JSON carries the exact floating endpoints. Use round-trip decimals here too.
                 limit = item.get("threshold")
                 comparison = "" if limit is None else f"  tolerance {limit}"
-                lines.append(f"{key}  [{item['lower']}, {item['upper']}]  {item['status']}{comparison}")
+                interval = (f"lower bound {item['lower']}" if item["upper"] is None
+                            else f"[{item['lower']}, {item['upper']}]")
+                lines.append(f"{key}  {interval}  {item['status']}{comparison}")
             lines.extend(self.assumptions)
         elif self.method == "sampled" and self.checks:
             lines.append(f"{self.evidence['pairs']} independent pairs, "

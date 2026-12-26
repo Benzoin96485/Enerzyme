@@ -305,53 +305,227 @@ Each output has ``C`` channels. The radial MLP supplies ``3C`` weights.
 
 .. code-block:: yaml
 
-   - [message, irreps_channelwise, src, sh, weights, {out: Cx0e + Cx1o + Cx2e, mode: uvu}]
+   - [weights, radial_mlp, rbf, {widths: [32, 32, 3C], style: e3nn}]
+   - [message, irreps_channelwise, src, sh, weights, {out: Cx0e + Cx1o + Cx2e, mode: uvu, merge: false}]
    - [pooled, sum_receiver, message]
    - [conv, divide, pooled, 1.0]
-   - [mid, irreps_linear, conv, 6Cx0e + Cx1o + Cx2e + Cx1o + Cx2e]
+   - [mid, irreps_linear, conv, 8Cx0e + Cx1o + Cx2e + Cx1o + Cx2e]
    - [[raw, gates, left, right], irreps_bilinear_split, mid, {out: Cx0e + Cx1o + Cx2e, copy_major: true}]
    - [act, silu, raw]
    - [coeff, silu, gates]
-   - [higher, irreps_channelwise, left, right, coeff, {out: Cx1o + Cx2e, mode: uuu, min_dim: true}]
+   - [higher, irreps_channelwise, left, right, coeff, {out: Cx0e + Cx1o + Cx2e, mode: uuu, min_dim: true, merge: false}]
    - [joint, irreps_pack, act, higher]
 
-* ``uvu`` preserves the left channel and sums over the right channels.
-  ``uuu`` combines matching channels of the two inputs. Both sum paths
-  directly into the declared output terms. The compiler checks the path
-  multiplicities and the required weight count. In ``uuu`` mode,
-  ``min_dim: true`` keeps only paths with left degree at least the right
-  degree. This example needs five scalar gates per channel.
+For each allowed path :math:`p=(\ell_1,\ell_2,L)`, the channel-aligned
+product ``uuu`` computes, up to the tensor product normalization,
+
+.. math::
+
+   y^{p}_{uM}=w^p_u\sum_{m,n}
+       C^{LM}_{\ell_1m,\ell_2n}\,a_{um} b_{un}.
+
+For ``uvu`` replace :math:`w^p_u b_{un}` by
+:math:`\sum_v w^p_{uv} b_{vn}`. By default paths sharing an output
+are summed. With ``merge: false`` they occupy independent slots in
+increasing degree order, so a later linear layer can mix them freely.
+The weight order follows these slots for ``uvu`` and the input-pair
+order for ``uuu``.
+
+* ``min_dim: true`` keeps paths with :math:`\ell_1\geq\ell_2` in
+  ``uuu``. Here seven gates per channel include the two scalar paths
+  :math:`1\otimes1\to0` and :math:`2\otimes2\to0`. The remaining
+  scalar channel supplies ``raw``.
 * ``irreps_bilinear_split`` reads the gate weights first, then the scalar
   activation inputs and two copies of the higher degrees. It returns the
   activation inputs, gate weights and two factors. The right factor starts
   with unit scalars. The activation and the product remain separate.
+  The current named model and recipe use complete copies. Loading the
+  GGNN release permutes the projection columns to match this order.
+  See :doc:`recipe_public_variants` for the weight conversion.
 * ``irreps_rms_norm`` centers even scalars and balances the contribution
   of each degree to a shared RMS. ``irreps_embed`` copies terms of equal
   multiplicity and type, drops unused terms and zero-fills new ones.
   ``irreps_unpack`` gives one output per packed term, with the magnetic
   axis before channels for nonzero degrees.
 
+Contract into the receiver
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a channel-preserving path :math:`p` with a separate radial weight
+per edge, first contract the second operand with its coupling table.
+Include the path normalization in :math:`C^p`. With :math:`s(e)` and
+:math:`t(e)` the two endpoint indices, the same sum can be evaluated as
+
+.. math::
+
+   H^p_{evmM} &= \sum_n b^p_{evn}\, C^p_{mnM},\\
+   z^p_{iuM} &= \sum_{e:t(e)=i}\sum_{m,v}
+       a^p_{s(e)um}\,w^p_{euv}\,H^p_{evmM}.
+
+A single matrix multiplication can compute all the :math:`H^p`
+blocks. The second contraction writes into the final receiver. It
+can omit both the repeated sender features and the per-edge output.
+For a row-local ``uuu`` gate, use only :math:`v=u`, with no endpoint
+reduction. Independent paths stay independent, also when their degrees
+coincide. The implementation caches layout indices and reads the current
+coupling buffers on every call.
+
+For an upstream gradient :math:`g^p_{iuM}`, the radial derivative is
+
+.. math::
+
+   \bar w^p_{euv}=\sum_{m,M}g^p_{t(e)uM}\,a^p_{s(e)um}\,H^p_{evmM}.
+
+Differentiating this expression and the analogous contractions for
+:math:`\bar a` and :math:`\bar H` gives the mixed derivatives needed
+when training on forces. The backward pass recomputes :math:`H` to
+reduce saved activations. A differentiable PyTorch path handles
+higher derivatives.
+
+The recipe compiler recognizes a private tensor product followed by
+an endpoint sum. A gather can move into it only when no other use needs
+the gathered values. An externally weighted path can also start from
+edge features. The same runtime supports native convolutions and gates.
+A developer can check dispatch on a specific call.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
+
+   with channel_product_kernels("grouped") as counts:
+       out = net(batch)
+   print(counts["executed"], counts["attempts"], counts["launches"])
+
+The counters describe forward sites and contraction launches.
+``joint`` launches all paths together. ``grouped`` groups paths with
+similar widths to reduce padding at the cost of extra launches.
+``channels_last`` also changes the order of the input and output
+components when the kernel can gather directly from nodes. Within a slot
+of multiplicity :math:`U` and degree :math:`\ell`, it uses
+
+.. math::
+
+   a'_{i,m U+u}=a_{i,u(2\ell+1)+m},\qquad 0\le m\le 2\ell .
+
+Adjacent channels now have adjacent addresses inside the contraction.
+The permutation and its inverse act once per node. Weights and angular
+coefficients keep their original layout. This can pay off with many
+neighbors and broad slots. For edge inputs the same request runs the
+grouped schedule. Inspect ``counts["reordered"]`` to tell how many
+forward sites actually changed layout.
+
+``segmented`` uses the same layout for a gathered product. Let
+:math:`b_e` be one path's weighted contribution and :math:`t(e)`
+its destination. Within each tile of four consecutive edges, split
+the rows into maximal runs :math:`S` of equal destination. The resulting
+sets :math:`\mathcal S` partition the edges, so in real arithmetic
+
+.. math::
+
+   \sum_{e:\,t(e)=i} b_e =
+   \sum_{S\in\mathcal S:\,t(S)=i} \left(\sum_{e\in S} b_e\right).
+
+The inner sum stays in registers. Only the outer sum needs atomic adds.
+A run ends at each change of destination or tile boundary, including the
+last partial tile. This needs no sort, stored run lengths or assumption
+about edge order. Each edge still receives the same output adjoint
+during the reverse pass. The extra comparisons and register pressure
+can outweigh the reduction in writes. Check ``counts["segmented"]``
+for actual uses of this schedule.
+
+The ordinary route is always a candidate.
+Use ``calibrate_layers(..., algebra=True)`` for a recipe on a
+representative CUDA FP32 batch. Repeat for changes of size, device
+or training mode. The schedule must execute at the proposed sites and
+pass the value and gradient checks to receive timing credit.
+See :doc:`../operations/receiver_execution` for MD and replay.
+
+This optimization requires full FP32 matmul precision, standard products
+and supported shapes. Deterministic algorithms, autocast, hooks on the
+product, functional transforms or an unavailable backend keep the
+original contraction. Atomics can change reduction order. Check
+:doc:`training gradients <recipe_devices>` on held-out data before
+using a measured schedule.
+
+.. _short-channel-products:
+
+Scalar legs and vector cross products
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Try :download:`two_hop_channels.yaml <../../../example/compiler/two_hop_channels.yaml>`.
+It sums gated scalar and vector features into each atom's local
+environment. A second edge mixes the two endpoint environments. Its
+five radial gates control two scalar paths, two polar paths and one
+axial path. The following operation works with no architecture preset.
+
+.. code-block:: yaml
+
+   - [source, sender, environment]
+   - [target, receiver, environment]
+   - [radial, radial_mlp, rbf, [C, 5C]]
+   - [weights, mul, radial, window]
+   - [messages, irreps_channelwise, source, target, weights,
+      {out: Cx0e + Cx1o + Cx1e, mode: uuu}]
+
+Consider one channel with inputs :math:`(s,\mathbf x)` and
+:math:`(t,\mathbf y)`. Absorb the path normalization into the five
+weights :math:`w_p`, keeping the real Wigner coefficients explicit.
+Numbering the paths by their terms here, the three outputs are
+
+.. math::
+
+   h_{0e} &= w_1 s t + w_2 \mathbf x^\top\mathbf y / \sqrt{3},\\
+   \mathbf h_{1o} &= (w_3 s \mathbf y + w_4 t \mathbf x) / \sqrt{3},\\
+   \mathbf h_{1e} &= w_5 (\mathbf x \times \mathbf y) / \sqrt{6}.
+
+The compiler uses the ordered paths in the actual product. It preserves
+parity, normalization and every independent weight. The scalar rules
+also apply at arbitrary degree :math:`\ell` with divisor
+:math:`\sqrt{2\ell+1}`. The same rules handle the shared parameters in
+``channel_product``. On CPU the compiler can evaluate this form directly
+in PyTorch for FP32 and FP64 inputs.
+
+For a short product the CUDA ``direct`` schedule expands the terms
+once. For a test tensor :math:`G`, write its pairing with the output as
+
+.. math::
+
+   \Phi(X,Y,W,G) =
+   \sum_{e,u,t} c_t X_{e,i_t,u} Y_{j(e),k_t,u}
+   W_{b(e),p_t,u} G_{e,o_t,u} .
+
+Here :math:`u` indexes channels and :math:`t` selects a signed product
+of components. :math:`j(e)` is either the edge or a private endpoint
+read. :math:`b(e)` is the edge for radial weights and one common row for
+shared weights. Writing :math:`\partial_G\Phi` gives the output.
+Writing :math:`\partial_X\Phi`, :math:`\partial_Y\Phi` or
+:math:`\partial_W\Phi` gives a pullback with the same coefficients.
+Applying the rule again differentiates a force loss. An endpoint
+pullback adds contributions to the owning atom. A shared weight
+pullback reduces partial sums over blocks of edges.
+
+To inspect a single compiled step, use
+``channel_product_kernels("direct")`` in the example above. Only a
+whole product made of these paths qualifies. The current CUDA FP32
+kernel allows up to 32 terms and one common power-of-two channel count
+through 256. Other products can still use the schedules above. Inspect
+the counters and compare with the ordinary step. For the automatic
+choice and a held-out example see :ref:`channel-holdout`.
+
 .. _equflashv2-gate-witness:
 
 EquFlashV2 layouts and checkpoints
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Keep ``copy_major: true`` for new networks. It reads one complete copy
-of the higher degrees at a time. The EquFlashV2 preset enables this in
-both ``nonlinear_kwargs`` and ``ff_nonlinear_kwargs``.
+For example, with ``copy_major: true``, two copies of
+:math:`1o \oplus 2e` have the order :math:`(1o,2e,1o,2e)`.
+Splitting this array as :math:`(1o,1o,2e,2e)` can cut through an
+irrep and break rotation equivariance. Both EquFlashV2 gates require
+complete copies, including when the gate options are omitted.
 
-.. warning::
-
-   The historical split mixes components across degrees and can change
-   the energy under rotation. To reproduce old weights, use the settings
-   from training. A custom Core with these options omitted uses the
-   historical split. Select ``copy_major: false`` in the shared ``&split``
-   mapping for the corresponding inline recipe. A named gate spanning
-   multiple higher degrees warns on missing or mismatched layout metadata.
-   Loading weights uses the configured split. Recheck energies and forces
-   when switching layouts.
-
-Compare the two factorizations with a single-degree control
+See :doc:`recipe_public_variants` for the conversion of public GGNN weights.
+The following test injects the invalid split on an isolated gate and
+uses a single angular degree as a control.
 
 .. code-block:: console
 
@@ -368,21 +542,10 @@ splits recover both input factors exactly. The test records them at the
 tensor product and measures each gate's relative equivariance residual
 using its own output representation. The product output widths can differ.
 
-With two channels each of ``0e``, ``1o`` and ``2e``, the relative rotation
-residual was :math:`1.04` for the historical Enerzyme split and below
-:math:`2\times10^{-15}` for the official CPU reference gate and the
-corrected split in double precision. Removing ``2e`` makes both layouts
-agree. This experiment tests the gate in isolation.
-
-The checker traces each output separately. For higher blocks of
-flattened widths :math:`w_j`, write :math:`s_j=\sum_{i<j}w_i` and
-:math:`W=\sum_i w_i`. After removing scalars, factor
-:math:`k\in\{0,1\}` starts block :math:`j` at
-:math:`kW+s_j` in copy-major order. The legacy start is
-:math:`2s_j+kw_j`. A change in degree or magnetic index violates the
-rotation rule. A parity mismatch violates inversion. The leading scalar
-outputs are independent of this choice. Switching layouts can change
-predictions even with identical parameter tensors.
+With two channels each of ``0e``, ``1o`` and ``2e`` the two layouts
+have identical flat widths but different component order. A single
+higher degree alone hides this error. This experiment checks the
+gate in isolation.
 
 Spherical cluster expansions
 -----------------------------
@@ -446,3 +609,59 @@ learned weight per path and channel. Its output follows the requested
 type order. A single ``0e`` output can feed a scalar map directly.
 Use ``{out: [0e, 1o], path_channel_coupling: false}`` in place of the
 list to share each path weight across its channels.
+
+.. _indexed-environments:
+
+Build a message from both endpoint environments
+------------------------------------------------
+
+A bond can see the surroundings of both of its atoms. The following
+standalone program needs no named Core. It uses one set of edge features
+twice, first to describe the local environment and then to pass a message.
+
+.. literalinclude:: ../../../example/compiler/indexed_channels.yaml
+   :language: yaml
+
+Write :math:`e=(i,j)` for a directed edge with receiver :math:`i` and
+sender :math:`j`. The embedding supplies atom channels :math:`x` and
+radial features :math:`b`. The radial MLP produces three coefficients
+per channel, one for each degree :math:`\ell=0,1,2`. With the window
+:math:`w` and harmonics :math:`Y`, the first five rows compute
+
+.. math::
+
+   X_{ij,u}^{\ell m}
+   =w(r_{ij})\,\mathrm{MLP}(b_{ij})_{u\ell}\,x_{ju}\,
+     Y_{\ell m}(\hat r_{ij}), \qquad
+   D_{iu}^{\ell m} = \tfrac14\sum_j X_{ij,u}^{\ell m} .
+
+The sum and scaling produce one environment :math:`D_i` per atom.
+The fixed quarter here is a design choice. No division by the changing
+neighbor count is required. The two ``channel_product`` rows have
+independent learned coefficients :math:`\theta^{(q)}_{p,u}` per coupling
+path :math:`p` and channel :math:`u`. For each allowed output degree,
+write the contraction as
+
+.. math::
+
+   \mathcal C_q(A,B)_{u}^{LM} =
+   \sum_{p=(\ell_1,\ell_2,L)}
+   \theta^{(q)}_{p,u}\,s_p\sum_{m,n}
+   C^{LM}_{\ell_1m,\ell_2n} A_u^{\ell_1m} B_u^{\ell_2n} .
+
+Here :math:`s_p` includes path normalization. The first product
+retains ``0e``, ``1o`` and ``2e``. The second returns an even scalar.
+
+.. math::
+
+   U_{ij} = \mathcal C_1(X_{ij},D_j),\qquad
+   m_{ij} = \mathcal C_2(U_{ij},D_i)^{00},\qquad
+   x'_i=x_i+W\sum_j m_{ij}.
+
+To make a controlled change, remove the sender coupling and feed
+``edge`` directly into the remaining product. Remove the unused
+``source`` row as well. This preserves the output type and changes
+the information transmitted by each edge. It also changes the parameter
+set, so compare new fits. To test an implementation change at fixed
+weights, leave the source untouched and compare the
+:ref:`two contraction orders <shared-endpoint-cg>`.

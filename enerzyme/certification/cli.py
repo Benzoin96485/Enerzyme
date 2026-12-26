@@ -1,11 +1,12 @@
 """Command-line front end for single-graph reports."""
 
+import argparse
 import json
 from pathlib import Path
 
 from .._execution import deterministic_argument
 from .api import METHODS, METHOD_OPTIONS, certify
-from .inputs import load_model
+from .inputs import _load_model as load_model
 from .frames import certify_frames, frames
 
 
@@ -23,7 +24,7 @@ def _source_arguments(parser):
     model_arguments(parser)
 
 
-def model_arguments(parser):
+def model_arguments(parser, *, dataset_help="XYZ, extended XYZ, graph JSON or JSON Lines"):
     deterministic_argument(parser)
     parser.add_argument("source", help="preset name, Modelhub config or standalone recipe")
     parser.add_argument("--ff", default="FF01", help="Modelhub force field ID")
@@ -39,20 +40,56 @@ def model_arguments(parser):
                         help="match the test_only and test_exclude branches of enerzyme predict")
     parser.add_argument("--dtype", choices=("float32", "float64"), help="cast weights before evaluation")
     parser.add_argument("--device", default="cpu", help="sampling device, e.g. cpu or cuda")
-    parser.add_argument("--dataset", type=Path, help="XYZ, extended XYZ, graph JSON or JSON Lines")
+    parser.add_argument("--dataset", type=Path, help=dataset_help)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--frames", type=int, nargs="+", help="zero-based frame indices (default 0)")
     selection.add_argument("--all-frames", action="store_true", help="explicitly evaluate every frame")
 
 
+class _MethodHelp(argparse.Action):
+    """Use the API's method table to keep unrelated options out of the help screen."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        from copy import deepcopy
+
+        # Notebook and test clients may reuse a parser after displaying help.
+        parser = deepcopy(parser)
+        method = namespace.method
+        hidden = set().union(*METHOD_OPTIONS.values()) - set(METHOD_OPTIONS[method])
+        if method == "static":
+            hidden.update(("dataset", "frames", "all_frames", "resume"))
+        if method not in ("static", "rigorous"):
+            hidden.add("require_pass")
+        if method != "risk":
+            hidden.update(("joint_frames", "require_statistical_pass"))
+        if method != "trace":
+            hidden.add("reuse_trace")
+        if method not in ("sampled", "risk"):
+            hidden.add("reference_dtype")
+        if method not in ("static", "sampled"):
+            hidden.add("symmetry")
+        if method not in ("sampled", "risk", "rigorous"):
+            hidden.add("tolerance")
+        if method not in ("sampled", "risk", "trace"):
+            hidden.add("device")
+        for action in parser._actions:
+            if action.dest in hidden:
+                action.help = argparse.SUPPRESS
+        parser.description = (f"Options for {method}. Use 'enerzyme certify --method METHOD --help' for another "
+                              "method. Start with 'enerzyme assess' for a fixed design and measured budgets.")
+        parser.print_help()
+        parser.exit()
+
+
 def add_arguments(subparsers):
-    parser = subparsers.add_parser("certify", help="check model symmetry or evaluate offline error reports")
+    parser = subparsers.add_parser("certify", add_help=False, help="investigate a specific verification question")
+    parser.add_argument("-h", "--help", action=_MethodHelp, nargs=0, help="show options for the selected method")
     _source_arguments(parser)
     parser.add_argument("--method", choices=METHODS, default="static")
     parser.add_argument("--compare-fp64", action="store_true",
                         help="compare a promoted copy on the same stored inputs (sampled or roundoff)")
-    parser.add_argument("--observables", nargs="+", choices=("E", "Fa"),
-                        help="E and Fa by default. Use only Fa for vjp")
+    parser.add_argument("--observables", nargs="+", choices=("E", "Fa", "stress"),
+                        help="E and Fa by default. Stress is static only. Use only Fa for vjp")
     gate = parser.add_mutually_exclusive_group()
     gate.add_argument("--require-pass", action="store_true",
                       help="exit 1 unless every selected static check or rigorous budget is certified")
@@ -101,6 +138,8 @@ def add_arguments(subparsers):
     pair = group.add_mutually_exclusive_group()
     pair.add_argument("--witness", type=Path, help="JSON array with two 3 by 3 rotation seed matrices")
     pair.add_argument("--search-rotations", type=int, help="search for witnesses and enclose both poses")
+    group.add_argument("--witness-only", action="store_true",
+                       help="verify just the pose pair. A pair can disprove a limit but cannot certify it")
     group.add_argument("--max-response", action="store_true", help="also bound detached maximum responses")
     group.add_argument("--elementary-units", type=int, help="conditional CPU elementary-function error budget")
     group.add_argument("--max-reference-bits", type=int, help="real reference retry limit (default twice --bits)")

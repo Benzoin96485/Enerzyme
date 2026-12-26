@@ -11,6 +11,7 @@ import json
 import math
 import platform
 import statistics
+import warnings
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -21,12 +22,15 @@ from pathlib import Path
 
 import torch
 
+from .backend_precision import matmul_precision
+
 
 FORMAT = 1
 DEFAULT_MAX_VARIANTS = 16
 SEARCH_STRATEGIES = ("breadth_first", "coverage")
 MAX_ADJUSTED_TAIL = 0.05
 _AUDIT = ContextVar("enerzyme_fusion_audit", default=None)
+_ENUMERATE = ContextVar("enerzyme_fusion_enumerate", default=False)
 _KERNEL = ContextVar("enerzyme_layer_kernel", default=None)
 _CELL_GRAD = ContextVar("enerzyme_periodic_derivatives", default=None)
 
@@ -79,24 +83,42 @@ def run_kernel(rule, layer, state, *, choose=None):
 
 
 @contextmanager
-def trace_fusions():
-    """Record choices on the caller's actual pass. No tensors are retained."""
+def trace_fusions(*, include_unmeasured=True):
+    """Record choices without keeping tensors.
+
+    Calibration needs to enumerate all candidates. For a deployment probe
+    retain the usual shortlist with ``include_unmeasured=False``.
+    """
     rows = []
     token = _AUDIT.set(rows)
+    enumerate_token = _ENUMERATE.set(include_unmeasured)
     try:
         yield rows
     finally:
+        _ENUMERATE.reset(enumerate_token)
         _AUDIT.reset(token)
 
 
-def declined(rule):
-    """A backend guard won after selection. Never attribute that time to fusion."""
+def _active_trial(rule):
     rows = _AUDIT.get()
     if rows is not None:
         for row in reversed(rows):
             if row["workload"]["rule"] == rule and row["selected"]:
-                row.update(selected=False, reason="backend declined")
-                break
+                return row
+
+
+def backend_workspace(rule, size):
+    """Record the strictest live scratch requirement across all selected sites."""
+    row = _active_trial(rule)
+    if row is not None:
+        row["backend_workspace_bytes"] = max(size, row.get("backend_workspace_bytes", 0))
+
+
+def declined(rule):
+    """A backend guard won after selection. Never attribute that time to fusion."""
+    row = _active_trial(rule)
+    if row is not None:
+        row.update(selected=False, reason="backend declined")
 
 
 @lru_cache(maxsize=1)
@@ -110,15 +132,14 @@ def _cpu():
     return name or platform.machine()
 
 
-def target(device):
-    """Performance identity shared by equivalent devices, independent of CUDA ordinal."""
+def _hardware(device):
     device = torch.device(device)
     info = dict(
         device=device.type,
         torch=str(torch.__version__),
         cpu=_cpu(),
         threads=torch.get_num_threads(),
-        precision=torch.get_float32_matmul_precision(),
+        precision=matmul_precision(),
         deterministic=torch.are_deterministic_algorithms_enabled(),
     )
     if device.type == "cuda":
@@ -134,6 +155,15 @@ def target(device):
     return info
 
 
+def target(device):
+    """Keep timing records local to the measured arithmetic and backend."""
+    from .precision_identity import backend_controls
+
+    info = _hardware(device)
+    info.update(backend_controls(info["device"]))
+    return info
+
+
 def program_signature(model):
     """Separate model layouts and schedules, without depending on learned values."""
     signature = dict(
@@ -142,6 +172,9 @@ def program_signature(model):
         schedule=getattr(model, "schedule", ()),
         recipe=getattr(model, "recipe_plan", None),
     )
+    partitions = [name for name, m in model.named_modules() if getattr(m, "_partitioned_linear", False)]
+    if partitions:
+        signature["linear_partitions"] = partitions
     if getattr(model, "precision_spans", None):
         signature["precision_spans"] = model.precision_spans
     precision = [(path, m.accumulation_precision, getattr(m, "include_readout", False))
@@ -201,6 +234,7 @@ class Estimate:
     peak_extra_bytes: int
     adjusted_tail: float | None = None
     source_edges: tuple[int, ...] = ()
+    source_triplets: tuple[int, ...] = ()
 
 
 def _paired_cost(row, first):
@@ -226,20 +260,31 @@ def _paired_cost(row, first):
     return saving, startup, peak
 
 
+def _loss_tail(pairs, losses, comparisons):
+    """Bonferroni-adjusted probability of at most this many losses under a fair coin."""
+    tail = sum(math.comb(pairs, i) for i in range(losses + 1)) / (1 << pairs)
+    return min(1.0, variant_limit(comparisons) * tail)
+
+
 def _win_tail(first, second, comparisons):
     """One-sided sign-test screen. Count ties as losses and include every graph tried."""
     wins = pairs = 0
     for sample in (first, second):
         pairs += len(sample["plain_ms"])
         wins += sum(a > b for a, b in zip(sample["plain_ms"], sample["candidate_ms"]))
-    tail = sum(math.comb(pairs, i) for i in range(wins, pairs + 1)) / (1 << pairs)
-    return min(1.0, variant_limit(comparisons) * tail)
+    return _loss_tail(pairs, pairs - wins, comparisons)
 
 
 def estimate(row, *, comparisons=None):
     """For a retested graph both rounds must pay off within the horizon."""
     first = row.get("first_ms")
     saving, startup, peak = _paired_cost(row, first)
+    # A smaller total peak than the baseline can still need substantial
+    # scratch at one site. Reject a partial implementation before dispatch.
+    scratch = row.get("backend_workspace_bytes", 0)
+    if type(scratch) is not int or scratch < 0:
+        raise ValueError("Invalid backend workspace")
+    peak = max(peak, scratch)
     count = row.get("comparisons") if comparisons is None else comparisons
     adjusted_tail = None
     if "confirmation" in row:
@@ -265,12 +310,12 @@ def estimate(row, *, comparisons=None):
     return Estimate(saving, startup, calls, peak, adjusted_tail)
 
 
-def _node_workload(key):
-    """Remove only the common positive row count of a plain edge layout.
+def _row_workload(key):
+    """Normalize a single edge layout, keeping any dense receiver width fixed.
 
-    The caller must independently establish that *all* changes are local
-    to nodes. Keep the node count, strides, feature sizes, stage count,
-    model, graph, gradient modes and every other workload field intact.
+    The caller checks the live rewrite. Keep the node count, strides,
+    feature sizes, stage count, model, graph, gradient modes and every
+    other workload field intact.
     """
     shape, layout = key.get("shape"), key.get("layout")
     if (
@@ -282,10 +327,30 @@ def _node_workload(key):
         or not isinstance(shape, list) or len(shape) < 2
         or type(shape[0]) is not int or shape[0] <= 0
         or not isinstance(layout, list) or not layout
-        or any(row != [shape[0], 0] for row in layout)
     ):
         return None
-    return dict(key, shape=shape[1:], layout=len(layout))
+    paths = 0
+    if "moment_degree" in key:
+        width = key["moment_degree"]
+        if type(width) is not int or not 0 < width <= shape[0] <= key["nodes"] * width:
+            return None
+    if "angular_degree" in key:
+        degree = key["angular_degree"]
+        if (type(degree) is not int or not 0 < degree <= shape[0] <= key["nodes"] * degree
+                or not isinstance(layout[0], list) or len(layout[0]) != 2):
+            return None
+        paths = layout[0][1]
+        if type(paths) is not int or not 0 < paths <= shape[0] * degree:
+            return None
+    if any(row != [shape[0], paths] for row in layout):
+        return None
+    normalized = dict(key, shape=shape[1:], layout=len(layout))
+    if key.get("operations") == ["indexed_cg"] and key.get("indexed_layout"):
+        # Exact records include the histogram. Between two independently
+        # confirmed edge counts require identical matrix dimensions,
+        # splitting, input grouping and unpadded fast path at every site.
+        normalized.pop("indexed_histograms", None)
+    return normalized
 
 
 class FusionPolicy:
@@ -293,8 +358,17 @@ class FusionPolicy:
 
     def __init__(
         self, profile=None, *, expected_calls=1, workspace_bytes=32 * 1024**2, max_variants=None,
-        algebra=None, search_strategy=None,
+        algebra=None, search_strategy=None, receiver_tile_edges=None, retain_regions=(),
     ):
+        self.receiver_tile_edges = receiver_tile_edges
+        if receiver_tile_edges is not None:
+            _positive(receiver_tile_edges, "receiver_tile_edges")
+            if profile is not None or max_variants is not None or algebra or search_strategy:
+                raise ValueError("A receiver schedule and a measured fusion search are separate plans.")
+        if (not isinstance(retain_regions, (list, tuple)) or any(type(k) is not int or k < 0 for k in retain_regions)
+                or len(set(retain_regions)) != len(retain_regions) or (retain_regions and receiver_tile_edges is None)):
+            raise ValueError("Use distinct nonnegative retain_regions with receiver_tile_edges.")
+        self.retain_regions = tuple(retain_regions)
         self.expected_calls = _positive(expected_calls, "expected_calls")
         self.workspace_bytes = _positive(workspace_bytes, "workspace_bytes")
         if isinstance(profile, (str, Path)):
@@ -316,7 +390,22 @@ class FusionPolicy:
             max_variants = profile.get("max_variants", DEFAULT_MAX_VARIANTS)
         self.max_variants = variant_limit(max_variants)
         self.algebra = profile.get("algebra", False) if algebra is None else algebra
+        self.md_inference = profile.get("mode") == "md"
+        self.interpolate_edges = self.algebra and profile.get("interpolate_edges") is True
+        self.indexed_padding = self.interpolate_edges and profile.get("indexed_padding") is True
         self.search_strategy = resolve_search_strategy(search_strategy, self.algebra)
+        if "independent_test" in profile:
+            test = profile["independent_test"]
+            if not isinstance(test, dict) or test.get("status") != "pass":
+                raise ValueError("Fusion profile did not pass its independent test.")
+            # Old reports only recorded some of these settings at the top level.
+            tested = test.get("settings", profile)
+            if not isinstance(tested, dict):
+                raise ValueError("Invalid independent test settings.")
+            changed = [k for k, v in self.replay_settings().items() if k in tested and tested[k] != v]
+            if changed:
+                warnings.warn(f"Fusion settings differ from the independent test ({', '.join(changed)}). "
+                              "Retest before relying on these results.", stacklevel=2)
         self.records = []
         self.rejections = []
         skipped = profile.get("skipped", [])
@@ -376,13 +465,29 @@ class FusionPolicy:
                 self._graph_rejections.setdefault(graph, []).append(row)
         self._trial = None
 
+    def replay_settings(self):
+        """Dispatch settings that can change which rewrites run on the same test inputs."""
+        return dict(expected_calls=self.expected_calls, workspace_bytes=self.workspace_bytes,
+                    max_variants=self.max_variants, algebra=self.algebra, search_strategy=self.search_strategy,
+                    interpolate_edges=self.interpolate_edges, indexed_padding=self.indexed_padding)
+
+    def recorded_operations(self, signature):
+        """Keep every old measured graph reachable at its original search cap."""
+        operations = None
+        for _, key, *_ in (*self.records, *self.rejections):
+            if key.get("program") == signature and key.get("rule") == "recipe_contractions":
+                if operations is None:
+                    operations = set()
+                operations.update(key.get("operations", ()))
+        return operations
+
     def recipe_graph_ids(self, signature):
         """Return a shortlist for workspace estimation, or None for a full trace.
 
         Admission still goes through decide() with the live target, workload,
         workspace, skipped records and all duplicates. Never cache a winner.
         """
-        if _AUDIT.get() is not None:
+        if _ENUMERATE.get():
             return None
         if self._trial is not None:
             if self._trial.get("rule") != "recipe_contractions":
@@ -397,7 +502,7 @@ class FusionPolicy:
 
     def considering(self, rule):
         """Avoid creating temporary inputs for a rule with no calibration."""
-        if _AUDIT.get() is not None:
+        if _ENUMERATE.get():
             return True
         if self._trial is not None:
             return self._trial["rule"] == rule
@@ -410,7 +515,7 @@ class FusionPolicy:
             for _, w, verified, cost in self.records
         )
 
-    def decide(self, device, workload, workspace, *, node_local=False):
+    def decide(self, device, workload, workspace, *, node_local=False, edge_kernel=False):
         if workspace > self.workspace_bytes:
             return False, "workspace budget", None
         if self._trial is not None:
@@ -429,24 +534,24 @@ class FusionPolicy:
             here = device in self._targets if indexed else any(r[0] == device for r in self.records)
             if not here:
                 return False, "target mismatch", None
-            if node_local:
-                key = _node_workload(workload)
+            if node_local or (edge_kernel and self.interpolate_edges):
+                key = _row_workload(workload)
                 if key is not None:
-                    return self._transfer_nodes(device, key, records, rejected)
+                    return self._transfer(device, key, records, rejected, None if node_local else workload)
             return False, "unmeasured workload", None
         if len(matches) > 1:
             return False, "ambiguous measurements", None
         return self._admit(*matches[0][2:])
 
-    def _transfer_nodes(self, device, key, records, rejected):
+    def _transfer(self, device, key, records, rejected, destination):
         # Never cherry-pick a geometry. Every matching measurement must
         # survive independent confirmation, budgets and the search screen.
         for hardware, source, reason in rejected:
-            if hardware == device and _node_workload(source) == key:
+            if hardware == device and _row_workload(source) == key:
                 return False, reason, None
-        costs = {}
+        costs, paths = {}, {}
         for hardware, source, verified, cost in records:
-            if hardware != device or _node_workload(source) != key:
+            if hardware != device or _row_workload(source) != key:
                 continue
             edges = source["shape"][0]
             if edges in costs:
@@ -455,12 +560,25 @@ class FusionPolicy:
             if not apply:
                 return False, reason, cost
             if cost.adjusted_tail is None:
-                return False, "unconfirmed node saving", cost
+                return False, "unconfirmed node saving" if destination is None else "unconfirmed edge saving", cost
             costs[edges] = cost
+            if "angular_degree" in key:
+                paths[edges] = source["layout"][0][1]
         if not costs:
             return False, "unmeasured workload", None
+        if destination is not None and not min(costs) < destination["shape"][0] < max(costs):
+            return False, "outside measured edge range", None
         worst = min(costs.values(), key=lambda c: c.saving_ms - c.startup_ms / self.expected_calls)
-        return True, "measured node saving", replace(worst, source_edges=tuple(sorted(costs)))
+        reason = "measured node saving" if destination is None else "between measured edge counts"
+        if paths:
+            # Both sparse input dimensions must lie between the SAME two
+            # measurements. The dense N x K x K layout stays unchanged.
+            if destination is None or len(paths) != 2 or not (
+                paths[min(costs)] < destination["layout"][0][1] < paths[max(costs)]
+            ):
+                return False, "outside measured triplet range", None
+            reason = "between measured edge and triplet counts"
+        return True, reason, replace(worst, source_edges=tuple(sorted(costs)), source_triplets=tuple(sorted(paths.values())))
 
     def _admit(self, verified, cost):
         if not verified:
@@ -481,13 +599,13 @@ class FusionPolicy:
             self.select(model, rule, x, [(True, {}, workspace)], traffic=traffic, flops=flops, **features) is True
         )
 
-    def select(self, model, rule, x, variants, *, traffic=0, flops=0, node_graphs=(), **features):
+    def select(self, model, rule, x, variants, *, traffic=0, flops=0, node_graphs=(), edge_kernels=(), **features):
         """Select one measured variant by net savings over the requested horizon.
 
         Each entry supplies a return value, workload fields and workspace.
         Never compose independent measurements into an unverified variant.
         """
-        if not self.records and self._trial is None and _AUDIT.get() is None:
+        if not self.records and self._trial is None and not _ENUMERATE.get():
             return None
         hardware = target(x.device)
         periodic = _CELL_GRAD.get()
@@ -518,7 +636,8 @@ class FusionPolicy:
             key = {**base, **extra}
             # This proof comes from the live compiler, never from the profile.
             node_local = key.get("graph_id") in node_graphs
-            apply, reason, cost = self.decide(hardware, key, workspace, node_local=node_local)
+            edge_kernel = key.get("graph_id") in edge_kernels
+            apply, reason, cost = self.decide(hardware, key, workspace, node_local=node_local, edge_kernel=edge_kernel)
             entry = None
             if rows is not None:
                 entry = dict(
@@ -533,8 +652,12 @@ class FusionPolicy:
                 )
                 if rule == "recipe_contractions":
                     entry["node_local"] = node_local
+                    if edge_kernel:
+                        entry["edge_kernel"] = True
                 if cost and cost.source_edges:
                     entry["source_edges"] = list(cost.source_edges)
+                    if cost.source_triplets:
+                        entry["source_triplets"] = list(cost.source_triplets)
                 rows.append(entry)
             if apply:
                 # An exact measurement outranks extrapolated savings.

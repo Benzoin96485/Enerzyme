@@ -8,6 +8,45 @@ import torch
 from numpy.testing import assert_allclose
 
 
+def test_smooth_pair_recurrence_and_two_derivatives():
+    from enerzyme.models.mp.basis.radial import SmoothBesselBasis
+
+    c = 5.0
+    r = torch.tensor([.3, 1.2, 2.5, 3.3, 4.37, 4.99], dtype=torch.double, requires_grad=True)
+    actual = SmoothBesselBasis(4, c)(r)
+    # Direct recurrence, independently of the reflected and folded implementation.
+    ref, d = [], 1.0
+    for n in range(4):
+        a, b = n + 1, n + 2
+        norm = (-1) ** n * math.pi * a * b * math.sqrt(2 / (c**3 * (a * a + b * b)))
+        row = norm * (torch.sinc(a * r / c) + torch.sinc(b * r / c))
+        if n:
+            ratio = n**2 * b**2 / (4 * a**4 + 1) / d
+            d = 1 - ratio
+            row = (row + math.sqrt(ratio) * ref[-1]) / math.sqrt(d)
+        ref.append(row)
+    expected = torch.stack(ref, 1)
+    for _ in range(3):
+        torch.testing.assert_close(actual, expected, atol=2e-12, rtol=2e-12)
+        actual, = torch.autograd.grad(actual.sum(), r, create_graph=True)
+        expected, = torch.autograd.grad(expected.sum(), r, create_graph=True)
+
+
+def test_smooth_pair_contact_including_reduced_precision():
+    from enerzyme.models.mp.basis.radial import SmoothBesselBasis
+
+    for dtype in (torch.float16, torch.float32, torch.float64):
+        r = torch.tensor([0., 1., 4.9, 5., 5.1], dtype=dtype, requires_grad=True)
+        y = SmoothBesselBasis(12, 5.)(r)
+        for _ in range(3):
+            assert torch.isfinite(y).all()
+            assert torch.count_nonzero(y[-2:]) == 0
+            y, = torch.autograd.grad(y.sum(), r, create_graph=True)
+    r = torch.tensor([5 - 1e-3, 5 - 1e-4], dtype=torch.float32)
+    ratio = SmoothBesselBasis(4, 5.)(r)
+    torch.testing.assert_close(ratio[0] / ratio[1], torch.full((4,), 1000.), atol=0, rtol=.01)
+
+
 def test_l0_matches_sinc_bessel_and_vanishes_at_cutoff():
     from enerzyme.models.m3gnet.basis import SphericalBesselRBFLayer
 
@@ -69,7 +108,6 @@ def test_receiver_triplets_count_images_and_cutoff():
     from enerzyme.models.m3gnet.geometry import bond_angle, receiver_triplets
 
     idx_i = torch.tensor([0, 0, 1, 1, 2, 2])
-    idx_j = torch.tensor([1, 2, 0, 2, 0, 1])
     dist = torch.ones(6)
     pairs = receiver_triplets(idx_i, dist, num_nodes=3, threebody_cutoff=4.0)
     assert pairs.idx_ij.numel() == 6

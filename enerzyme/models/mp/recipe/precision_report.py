@@ -9,7 +9,7 @@ import torch
 
 from ....certification._dyadic import DISTANCE_RULE, distance_upper
 from ..precision_identity import numerical_target
-from ..precision_tables import _pin_lookups, _stored_double, _widen
+from ..precision_tables import _control_double, _widen
 from .roundoff import analyze_roundoff
 
 
@@ -63,7 +63,7 @@ def _prepare(data, device, dtype, q):
     prepared = {}
     for k, x in data.items():
         if torch.is_tensor(x):
-            if q is not None and k in ("Ra", "offsets"):
+            if q is not None and k in ("Ra", "offsets", "cell"):
                 x = x.detach().cpu().double() @ q
             prepared[k] = x.to(device=device, dtype=dtype if x.is_floating_point() else x.dtype)
         else:
@@ -102,8 +102,7 @@ def _aligned(out, positions, q, *, require_double=False):
 
 def _promoted(model):
     """Promote the stored model without improving any quadrature tables."""
-    control, restored = _stored_double(model)
-    lookups = _pin_lookups(control, model)
+    control, restored, lookups = _control_double(model)
     if _format(control) != (_format(model)[0], torch.float64):
         raise ValueError("Cannot promote this candidate on the original device.")
     info = dict(mode="model", restored=restored, fixed_lookups=lookups,
@@ -294,6 +293,10 @@ def _validate_graph(data):
         raise ValueError("Expected one fixed graph with gradients enabled and no unhandled geometry.")
 
 
+class MutableExecution(ValueError):
+    """A stochastic or stateful evaluation cannot serve as a fixed control."""
+
+
 @contextmanager
 def _fixed_execution(*formats, models=()):
     from ....certification.inputs import model_digest
@@ -305,26 +308,27 @@ def _fixed_execution(*formats, models=()):
         py, numpy = random.getstate(), np.random.get_state(legacy=False)
         try:
             fingerprints = [(m, model_digest(m)) for m in models if isinstance(m, torch.nn.Module)]
-            yield
+            yield tuple(digest for _, digest in fingerprints)
             if any(model_digest(m) != digest for m, digest in fingerprints):
-                raise ValueError("Model tensors changed during a fixed execution.")
+                raise MutableExecution("Model tensors changed during a fixed execution.")
             try:
                 np.testing.assert_equal(numpy, np.random.get_state(legacy=False))
             except AssertionError:
-                raise ValueError("The evaluated program consumes NumPy random numbers.") from None
+                raise MutableExecution("The evaluated program consumes NumPy random numbers.") from None
             if (py != random.getstate() or not torch.equal(cpu, torch.get_rng_state())
                     or any(not torch.equal(state, torch.cuda.get_rng_state(d)) for d, state in states.items())):
-                raise ValueError("The evaluated program consumes random numbers.")
+                raise MutableExecution("The evaluated program consumes random numbers.")
         finally:
             random.setstate(py)
             np.random.set_state(numpy)
 
 
-def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None, *, promoted=None):
-    e, f, control = _first_pose(model, data, fmt, q1, promoted, autocast_dtype)
-    e2, f2 = _run(model, data, fmt, q2, autocast_dtype)
-    energy, forces = _distance(e, f, e2, f2)
-    result = dict(rotation_E=energy, rotation_Fa=forces, **control)
+def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None, *, promoted=None, rotation=True):
+    e, f, result = _first_pose(model, data, fmt, q1, promoted, autocast_dtype)
+    if rotation:
+        e2, f2 = _run(model, data, fmt, q2, autocast_dtype)
+        energy, forces = _distance(e, f, e2, f2)
+        result.update(rotation_E=energy, rotation_Fa=forces)
     if ref:
         er, fr = _run(reference, data, ref, q1)
         energy, forces = _distance(e, f, er, fr)

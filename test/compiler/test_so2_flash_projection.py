@@ -1,4 +1,4 @@
-"""Group the two radial basis reads in spherical and channelwise convolutions."""
+"""Check radial projection eligibility for spherical and channelwise convolutions."""
 
 from functools import partial
 from unittest.mock import patch
@@ -15,7 +15,7 @@ from enerzyme.models.presets import default_params
 
 _PREFIXES = {
     "escn": "module.message_block.edge_block.fc1_dist",
-    "equflashv2": "interaction.conv.radial.net.0",
+    "equflashv2": "interaction.conv.radial",
 }
 
 
@@ -60,12 +60,21 @@ def _evaluate(model, n=4):
         ),
     ],
 )
-def test_grouped_convolution_preserves_force_training(name, options, device):
+def test_projection_planning_preserves_force_training(name, options, device):
     model = _model(name, **options).to(device)
     checkpoint = model.state_dict()
     reference, isolated = _evaluate(model), _evaluate(model, 1)
     fusion.compile_layers(model)
     model.load_state_dict(checkpoint, strict=True)
+    if name == "equflashv2":
+        # The e3nn radial net includes its own normalization, so a plain
+        # nn.Linear group cannot replace the first layer.
+        assert not model.layer_plan.projections
+        with patch.object(fusion, "project_radial_group", wraps=fusion.project_radial_group) as grouped:
+            torch.testing.assert_close(_evaluate(model), reference, rtol=1e-9, atol=1e-9)
+            torch.testing.assert_close(_evaluate(model, 1), isolated, rtol=1e-9, atol=1e-9)
+        grouped.assert_not_called()
+        return
     paths = tuple(f"blocks.{i}.{_PREFIXES[name]}" for i in range(2))
     assert model.layer_plan.projections == (paths,)
     layers = [model.get_submodule(path) for path in paths]

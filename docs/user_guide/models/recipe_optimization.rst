@@ -132,9 +132,15 @@ collect measurements for the filter, run the following command.
        --hcg-frame 0 --holdout 3 6 --mode train --expected-calls 10000 \
        --repeats 6 --replay --out local.json
 
-The CLI uses initialized weights and the declared Modelhub layers when
-present. Standalone recipes use the default layer stack. Use
-``calibrate_layers(model, batch, max_variants=24)`` for trained weights.
+The CLI initializes weights with seed 241 by default. Pass
+``--checkpoint trained.pt`` to measure a fitted model. A standalone recipe
+uses the default layer stack. A Modelhub file supplies its own layers.
+Both ``calibrate`` and ``diagnose`` ignore the previous ``fuse_layers`` plan
+when building a fresh baseline with ``--recipe`` or ``--config``. To assess
+predictions with the configured plan, run ``enerzyme assess`` on that YAML.
+For a model already loaded in Python, use
+``calibrate_layers(model, batch, max_variants=24)``.
+
 One decision covers the complete recipe, including eligible grouped
 RBF projections across blocks. The policy uses the search limit recorded
 in the profile. An empty policy executes the original expressions with
@@ -143,6 +149,64 @@ the optimized recipe still runs the static plan. The ``replay`` section
 measures the calibration geometry. The ``holdout`` section reports decisions
 on separate frames. Changing the edge or triplet count of even one block
 can trigger fallback.
+
+How much search is worth paying for?
+-------------------------------------
+
+Three settings answer different questions. ``--max-variants`` limits
+the number of alternative graphs. ``--expected-calls`` sets the number
+of repeated calls over which each kernel can recover its startup cost.
+To limit the time spent finding kernels as well, give a fraction of
+the projected unoptimized workload.
+
+.. code-block:: bash
+
+   enerzyme calibrate --only schnet --block-backend recipe --algebra \
+       --mode train --atoms 32 --repeats 8 --max-variants 8 \
+       --expected-calls 500 --search-fraction 0.1 --out limited.json
+
+The soft limit here is the cost of 50 ordinary training steps. See
+:doc:`../operations/performance` for the stopping rule and a check of
+whether **all** calibration costs pay back on separate examples.
+
+When deterministic algorithms are required, a kernel that always
+declines that mode no longer consumes a graph slot. A CUDA program
+with external row weights and higher angular degrees can therefore
+try a polynomial contraction with just one slot. The live checks on
+device, dtype, graph, workspace and numerical agreement still apply.
+Use the same execution settings to build and replay the profile.
+
+For one small example, a SchNet training workload used four sets
+of MD17 aspirin frames on a single Xeon Platinum 8260 thread with
+PyTorch 2.5.1 and 2.13.0. At 500 planned steps, the first candidate
+fit a 10% allowance in all eight runs. The search actually consumed
+10.85–11.38% of the projected work including controls and confirmation.
+Independent test timings put the break-even point at 279–304 steps.
+A search over all eight candidates took 1,410–1,577 steps to break
+even. This is an example of a short horizon. Re-estimate on the
+target workload, especially after changing the batch size.
+
+When the last edge disappears
+-------------------------------
+
+For force training on changing neighbor lists, use ordinary
+``torch.compile(model)`` if you use TorchDynamo. It can specialize
+outside the coordinate derivative. Suppose one step in an AdamW
+run has no active short-range pairs. A parameter used only by
+messages then has ``grad=None`` in the original program. A zero tensor
+in its place would allow weight decay or old momentum to move that
+parameter even with identical energies and forces.
+
+A single ``fullgraph=True`` training graph cannot in general switch
+between those gradient structures. For short-range recipes with a
+standard distance and range prefix, joint full-graph training
+requires at least one selected edge. Switch to ordinary compilation
+if a batch can be empty. An explicit check inside the neighbor
+selection keeps this guard active even with backends that discard
+standalone shape assertions. The check covers only the primary
+short-range list. Additional filters or
+triplet paths may empty independently. Include those cases in your
+training checks, including which parameters received a gradient.
 
 .. _recipe-neighbor-replay:
 
@@ -197,6 +261,31 @@ Pass ``--algebra`` to both inspection and calibration to include additional
 rules. In Python use ``explain_rewrites(core, algebra=True)``
 or ``calibrate_layers(model, batch, algebra=True)``. The profile remembers
 this choice. Static optimization and parameter names stay unchanged.
+
+The typed source and the execution plan answer different questions.
+``explain_rewrites`` lists changes to the source graph. A lowered plan
+also knows the device and the available tensor layouts. To see which
+additional schedules will compete for measurements, inspect the plan
+after placing the model on its target.
+
+.. code-block:: python
+
+   from enerzyme.certification import load_model
+   from enerzyme.models.mp.fusion import plan_layers
+   from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+   net = load_model("enerzyme/config/recipes/weighted_paths.yaml", init_seed=7)
+   plan = plan_layers(net, policy=FusionPolicy(algebra=True, max_variants=8))
+   for candidate in plan.recipe_search.describe()["candidates"]:
+       print(candidate["operations"])
+
+For example, a :ref:`channel product followed by a receiver sum
+<cpu-receiver-contraction>` can add ``bmm_channel_products`` on CPU.
+Schedules are considered before the remaining graph alternatives and
+count towards the same ``max_variants``. Listing one guarantees neither
+its eligibility for every input shape nor a speedup. Verification
+compares observations under the specified error tolerance. It does
+not prove floating-point equality.
 
 With ``--algebra``, the default search order is ``coverage``. It tries
 one rule across compatible sites before spending the remaining budget

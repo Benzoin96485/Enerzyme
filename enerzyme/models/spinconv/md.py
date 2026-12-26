@@ -3,6 +3,7 @@ import torch
 from torch import nn
 from torch.utils.checkpoint import checkpoint
 
+from ..mp.backend_precision import full_precision_matmul
 from ..mp.nn.activation import Swish
 from ..mp.nn.md_kernels import plain_md_tree
 from .geometry import splat_sphere
@@ -66,7 +67,7 @@ def tiled_spin(spin, messages, projection, *, workspace_bytes=32 << 20, save_byt
     boundaries = torch.searchsorted(query, cuts).tolist() + [source.numel()]
     # Respect a caller who gave cuDNN and matrix products different FP32
     # precision policies. The native convolution can be tiled as well.
-    frequency_domain = messages.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest"
+    frequency_domain = messages.dtype != torch.float32 or full_precision_matmul()
     spectrum = _longitude_filter(spin.conv) if frequency_domain else None
 
     # The FFT is linear, but SiLU retains one full longitude scan per

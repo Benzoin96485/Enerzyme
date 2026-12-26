@@ -136,7 +136,7 @@ def _wrapped(state, value):
     x = state.equi
     result = SO3_Embedding(0, x.lmax_list.copy(), x.num_channels, x.device, x.dtype)
     result.set_embedding(value)
-    return state._replace(equi=result)
+    return state.with_equi(result)
 
 
 def channel_step(block, state, ctx):
@@ -189,24 +189,29 @@ class _SphereStep(FnBlock):
             return super().forward(state, ctx)
         elif self.architecture == "equiformer_v2":
             wigner = _orders(self, state, ctx)
-            args.update(inverse=_inverse(self, state, ctx, wigner), rbf=ctx.rbf)
+            args["inverse"] = _inverse(self, state, ctx, wigner)
+            args["rbf"] = ctx.rbf
             extra = (state.equi.embedding,)
             if self.endpoints:
-                args.update(source_z=aux["Za"][ctx.sender], target_z=aux["Za"][ctx.receiver])
+                args["source_z"] = aux["Za"][ctx.sender]
+                args["target_z"] = aux["Za"][ctx.receiver]
         else:
             if not self.envelope and aux["window"] is not None:
                 return super().forward(state, ctx)
             extra = (state.equi,)
             rotation = aux["rotation"]
             wigner = rotation.wigner
-            args.update(inverse=rotation.wigner_inv, rbf=ctx.rbf)
+            args["inverse"] = rotation.wigner_inv
+            args["rbf"] = ctx.rbf
             if self.envelope:
                 args["window"] = aux["window"]
             if self.endpoints:
-                args.update(source_z=aux["source_z"], target_z=aux["target_z"])
+                args["source_z"] = aux["source_z"]
+                args["target_z"] = aux["target_z"]
         if getattr(layer, "drop_path", None) is not None:
-            args.update(batch=aux["batch"], num_graphs=batch_size_from_counts(ctx.inputs.get("N")))
+            args["batch"] = aux["batch"]
+            args["num_graphs"] = batch_size_from_counts(ctx.inputs.get("N"))
         (value,) = _fn(self, ctx)(
             self, extra=extra, j=ctx.sender, i=ctx.receiver, n=ctx.num_nodes, wigner=wigner, **args
         )
-        return _wrapped(state, value) if self.architecture == "equiformer_v2" else state._replace(equi=value)
+        return _wrapped(state, value) if self.architecture == "equiformer_v2" else state.with_equi(value)

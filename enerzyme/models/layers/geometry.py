@@ -1,9 +1,15 @@
 import math
+from contextvars import ContextVar
 from typing import Optional, Dict, Literal
 import torch
 from torch import Tensor
 from . import BaseFFLayer
 from ..mp.basis.envelope import CUTOFF_KEY_TYPE, CUTOFF_REGISTER, Envelope
+
+
+# Bind only the private snapshot during CUDA capture. Replacing an
+# instance method would invalidate direct-range and precision checks.
+_CAPTURE_ROWS = ContextVar("captured_short_range_rows", default=None)
 
 
 def radial_distance(displacement: Tensor) -> Tensor:
@@ -14,6 +20,18 @@ def radial_distance(displacement: Tensor) -> Tensor:
     """
     work = displacement.float() if displacement.dtype in (torch.float16, torch.bfloat16) else displacement
     return (work.square().sum(dim=-1) + 3e-30).sqrt().to(displacement.dtype)
+
+
+def _cpu_coordinate_rows(positions: Tensor, index: Tensor) -> Tensor:
+    # Parallel advanced-index backward can accumulate repeated atoms in a
+    # different order on each call. Keep the existing graph for CPU Inductor,
+    # which can fuse the two index_select pullbacks incorrectly.
+    if (torch.compiler.is_compiling() or torch.jit.is_tracing() or torch.jit.is_scripting()
+            or not isinstance(index, Tensor) or index.ndim != 1 or index.dtype not in (torch.int32, torch.int64)):
+        return positions[index]
+    # Wrap once so indices below -N still fail the bounds check.
+    rows = torch.where(index < 0, index + positions.size(0), index)
+    return positions.index_select(0, rows)
 
 
 class DistanceLayer(BaseFFLayer):
@@ -46,20 +64,26 @@ class DistanceLayer(BaseFFLayer):
 
         Dij: Float tensor of distances, shape [N_pair * batch_size]
         '''
-        if Ra.device.type == "cpu":  # indexing is faster on CPUs
-            Ri = Ra[idx_i]
-            Rj = Ra[idx_j]
+        if Ra.device.type == "cpu":
+            Ri = _cpu_coordinate_rows(Ra, idx_i)
+            Rj = _cpu_coordinate_rows(Ra, idx_j)
         else:
             Ri = Ra.gather(0, idx_i.view(-1, 1).expand(-1, 3))
             Rj = Ra.gather(0, idx_j.view(-1, 1).expand(-1, 3))
+        # Match the neighbor builder. Reversing a pair now negates both
+        # addends exactly, even for unwrapped coordinates far from zero.
+        # Shifting a single endpoint first can admit just one direction
+        # at a strict cutoff. Keep any wider input precision.
+        if offsets is not None and offsets.dtype != Ri.dtype:
+            dtype = torch.promote_types(Ri.dtype, offsets.dtype)
+            Ri, Rj = Ri.to(dtype), Rj.to(dtype)
+        vij = Rj - Ri
         if offsets is not None:
-            Rj_ = Rj + offsets
-        else:
-            Rj_ = Rj
-        vij = Rj_ - Ri
-        # CUDA autocast promotes pairwise distances before the subtraction.
+            vij = vij + offsets
+        # Promote both operands before a CUDA autocast subtraction.
         if vij.dtype in (torch.float16, torch.bfloat16) and vij.is_cuda and torch.is_autocast_enabled():
-            distance = radial_distance(Rj_.float() - Ri.float())
+            work = Rj.float() - Ri.float()
+            distance = radial_distance(work if offsets is None else work + offsets.float())
         else:
             distance = radial_distance(vij)
         return {"Dij": distance, "vij": vij} if self._with_vector else {"Dij": distance}
@@ -96,6 +120,10 @@ class RangeSeparationLayer(BaseFFLayer):
         self._name_mapping.update(Ra="Ra", idx_added_self_sr="idx_added_self_sr")
 
     def _edge_indices(self, Dij_lr, idx_i_lr, idx_j_lr, vij_lr, Ra):
+        if not torch.compiler.is_compiling():
+            capture = _CAPTURE_ROWS.get()
+            if capture is not None and capture[0] is self:
+                return capture[1](Dij_lr)
         # Search once for all fields. Self membership is also discrete and
         # can be prepared before differentiating continuous coordinates.
         edges = (Dij_lr < self.cutoff_sr).nonzero(as_tuple=True)[0]

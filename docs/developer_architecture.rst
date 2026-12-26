@@ -45,11 +45,12 @@ implementations, including controls that activate the affected paths.
 The EquFlashV2 preset and recipe select the copy-major order explicitly. In a
 seeded FP64 check, rotating the same ten atoms changed the historical
 model's energy by up to 0.00937. With both gates in copy-major order the
-maximum difference was below 9 × 10⁻¹². Both recipe layouts reproduce
-their corresponding native outputs and derivatives. Keep the layout
-with the weights when comparing checkpoints. See
-:file:`test/fixtures/validation/recipe_so2_flash.json` for the rotation,
-reflection and force checks.
+maximum difference was below 9 × 10⁻¹². The two layouts in
+:file:`test/fixtures/validation/recipe_so2_flash.json` describe a
+historical comparison. The current native and recipe models use
+copy-major order only. Follow the
+:doc:`GGNN weight conversion <user_guide/models/recipe_public_variants>`
+to repack a published checkpoint before comparing forces.
 
 The paired GPU measurements in :code:`test/fixtures/bench_gpu/` cover the
 three acceptance systems in both precisions. Run
@@ -604,6 +605,24 @@ independently of Dynamo's cache state. All eight presets using dual
 dispatch matched ordinary autograd on CPU and a Tesla V100. The largest
 absolute difference in an FP64 force-loss gradient was 4.1e-14.
 See :file:`test/fixtures/validation/recipe_so2_flash.json`.
+
+The same dispatcher recognizes a complete partition of an e3nn linear
+map's input and internal weights. For consecutive, disjoint slices
+:math:`P_1,\dots,P_k` covering the last dimension, the pullback is
+
+.. math::
+
+   \sum_{i=1}^k P_i^\mathsf{T} g_i
+     = \operatorname{concat}(g_1,\ldots,g_k).
+
+Replacing separate ``narrow`` calls with one ``split`` per tensor lets
+autograd concatenate the adjoints. This avoids a full zero-filled tensor
+for every slice. The contraction order and parameter names stay unchanged.
+The compiler checks the generated graph, slice widths and offsets against
+the irreducible representations and the weight instructions. Gaps,
+overlaps, bias, external weights and unrecognized consumers keep the
+original graph. Splitting changes the mutation rules for sibling views,
+so the rewrite requires read-only uses and a fresh output allocation.
 
 The following CPU example uses the same model, weights, two structures and
 squared loss as the recorded checks. Run it from the repository checkout.

@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 import json
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -48,19 +49,18 @@ def test_bound_physnet_taps_and_active_projection_cache(ensemble):
     compile_layers(bound)
     assert bound.layer_plan.projections == (tuple(f"blocks.{i}.interaction.k2f" for i in range(5)),)
 
-    # Hooking the projection itself would disable its grouping guard.
-    seen = []
-
-    def check_filter(_, args, kwargs):
-        layer = args[0].interaction.k2f
-        assert ("radial_projection", layer) in kwargs["radial_cache"]
-        seen.append(layer)
-
+    # Inspect the actual FX calls without a hook that could edit a later filter.
     with ExitStack() as stack:
-        for block in bound.blocks:
-            stack.enter_context(block.fn.register_forward_pre_hook(check_filter, with_kwargs=True))
-        actual = _run(bound, batch, capture=True)
-    assert seen == [block.interaction.k2f for block in bound.blocks]
+        calls = [stack.enter_context(patch.object(b.fn, "_call_impl", wraps=b.fn._call_impl)) for b in bound.blocks]
+        grouped = _run(bound, batch)
+    for block, call in zip(bound.blocks, calls, strict=True):
+        call.assert_called_once()
+        assert ("radial_projection", block.interaction.k2f) in call.call_args.kwargs["radial_cache"]
+    torch.testing.assert_close(grouped, {k: expected[k] for k in grouped}, atol=1e-10, rtol=1e-10)
+    torch.testing.assert_close(
+        [p.grad for p in bound.parameters()], [p.grad for p in native.parameters()], atol=1e-9, rtol=1e-9
+    )
+    actual = _run(bound, batch, capture=True)
     torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-10)
     torch.testing.assert_close(
         [p.grad for p in bound.parameters()], [p.grad for p in native.parameters()], atol=1e-9, rtol=1e-9

@@ -72,19 +72,90 @@ loader verifies the family and configuration hash.
 .. code-block:: bash
 
    python -m scripts.rotation_orbit.ethanol train ethanol.pt v2.pt --recipe v2
-   python -m scripts.rotation_orbit.trained ethanol.pt --recipe v2 --checkpoint v2.pt --validation 0
-   python -m scripts.rotation_orbit.trained ethanol.pt --recipe v2 --checkpoint v2.pt --validation 0 --table fp64
-   python -m scripts.rotation_orbit.trained ethanol.pt --recipe v2 --checkpoint v2.pt --validation 0 \
-     --table fp64 --quadrature-order 11
+   python -m scripts.rotation_orbit.ethanol export ethanol.pt audit-v2 --recipe v2 --checkpoint v2.pt
 
-The last two commands keep the learned parameters fixed. Compare the
-stored grid with the same size rebuilt in FP64, then with a finer
-grid. The minimum quadrature order here changes the V2 sampling
-dimensions from :math:`6\times7` to :math:`12\times12`. Read
-``real_bound.Fa`` for the uniform rotation bound and
-``identity_change.Fa`` for the measured change from the stored model
-on the input orientation. Both are in kcal/mol/Å. A more accurate
-integration can change the predictions of a trained network.
+The export contains the matching 16-channel YAML and 50 validation
+structures. ``validation.jsonl`` has the graphs for ``certify``.
+``validation.npz`` also has total energies and forces. ``metadata.json``
+records the hashes, indices, units, energy mean and force scale.
+The exporter verifies learned and fixed tensors against the public
+checkpoint loader. Keep the original checkpoint.
+
+Check the trained objective first. These normalization constants apply
+to this particular split.
+
+.. code-block:: bash
+
+   enerzyme assess audit-v2/model.yaml --checkpoint v2.pt \
+       --dataset audit-v2/validation.npz --all-frames --control-frames 0 17 31 37 49 \
+       --energy-shift -97076.33800486653 --energy-scale 26.904040167076282 \
+       --device cuda --dtype float32 --reference-device cpu --mode train \
+       --loss E=0.05 --loss Fa=1 --repeats 4 --json
+
+Repeat for V3 with ``--recipe v3 --checkpoint model.pt`` in the export
+and the corresponding config and checkpoint in ``assess``. In FP32
+we compared four V100 gradients on each control frame to one CPU
+gradient on that frame. Each step uses one structure without an update.
+The last column repeats the comparison without ``--loss``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fit
+     - Force MAE, kcal/(mol Å)
+     - ``device_dL`` with labels
+     - ``device_dL`` with zero targets
+   * - V2
+     - 1.346
+     - 5.03e−6
+     - 2.11e−5
+   * - V3
+     - 1.327
+     - 1.05e−5
+     - 1.85e−5
+
+Both the targets and the energy weight change between the columns.
+See the :doc:`gradient definition <recipe_devices>`. On the five
+V2 frames, increasing the grid order to 23 with FP64 execution reduced
+the largest proper-rotation force discrepancy from 0.281 to
+:math:`1.40\times10^{-7}` kcal/(mol Å). The inversion discrepancy
+remained above 4.2 in the same norm. An application that requires
+inversion symmetry still has an unmet requirement.
+
+See :ref:`verified-control` for a faster way to disprove a limit
+on a recorded pair, with timings for both fits.
+
+For a supported source, bound the effect of proper rotations on one
+graph. Try this after screening errors at the original poses.
+
+.. code-block:: python
+
+   import json
+   from pathlib import Path
+   from enerzyme import rebuild_precision_tables
+   from enerzyme.certification import certify_frames, load_model
+
+   folder = Path("audit-v2")
+   net = load_model(folder / "model.yaml", checkpoint="v2.pt")
+   scale = json.loads((folder / "metadata.json").read_text())["scale"]
+
+   def bounds(model, index):
+       row, = certify_frames(model, folder / "validation.jsonl", indices=[index],
+                             method="rigorous", bits=256)
+       if "Fa" in row.checks:
+           print(scale * row.checks["Fa"]["upper"])
+       else:
+           print(row.summary())
+
+   bounds(net, 0)
+   for order in (None, 11):
+       refined, changes = rebuild_precision_tables(net, quadrature_order=order)
+       bounds(refined, 0)
+
+This checks the stored grid, a same-size FP64 rebuild and a finer grid.
+Order 11 changes the V2 dimensions from :math:`6\times7` to
+:math:`12\times12`. A smaller rotation error can accompany a larger
+prediction change. Check both before replacing a trained function.
 
 .. _v2-sampling-control:
 
@@ -158,28 +229,18 @@ For these weights, the main effect comes from sampling the global
 nonlinearity. A tighter rotation tolerance and a tighter prediction
 change tolerance can conflict. Set both before selecting a policy.
 
-Take the fitted model into the installed commands
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The stock YAML uses a wider network than the experiment. Export its
-16-channel config and the 50 validation structures to a new directory.
-The exporter reloads the actual checkpoint through the public loader
-and compares every parameter and evaluation buffer. Keep the original
-checkpoint. The exported directory only contains text files.
+Check the cost of changing the trained function
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: bash
 
-   python -m scripts.rotation_orbit.ethanol export ethanol.pt audit-v2 --recipe v2 --checkpoint v2.pt
    enerzyme certify audit-v2/model.yaml --checkpoint v2.pt --dataset audit-v2/validation.jsonl \
      --method sampled --pairs 4 --seed 812
 
-For V3 use ``--recipe v3 --checkpoint model.pt`` and a fresh output
-directory. See ``metadata.json`` for the data indices and scale.
-The installed commands return **model units**. For this standardized
-fit, multiply energy and force **differences** by
-:math:`\sigma\simeq26.904` to get kcal/mol and kcal/mol/Å respectively.
-Divide physical tolerances by the same number before passing them in.
-The energy mean cancels in a difference.
+``certify`` uses **model units**. Multiply energy and force differences
+by :math:`\sigma\simeq26.904` for kcal/mol and kcal/mol/Å respectively.
+Divide physical limits by the same number. The energy mean cancels in
+a difference.
 
 First try keeping rotation errors and prediction changes below
 0.001 in each physical unit. A cheap :doc:`budget check <recipe_rotation_selection>`
@@ -282,13 +343,8 @@ Our single-threaded interval runs took about 88 minutes per frame at
 this resolution. This is an offline study on one fit. It gives no
 bound for a new structure or for floating-point execution.
 
-To explore the same grid on a single frame from the checkout, use
-the following command. Start with the cheaper grids above.
-
-.. code-block:: bash
-
-   python -m scripts.rotation_orbit.trained ethanol.pt --recipe v2 --checkpoint v2.pt \
-     --table fp64 --quadrature-order 59 --validation 0 --bits 256
+To explore this grid after the cheaper controls, use ``order=59`` in
+the Python loop above with frame zero.
 
 The original rigorous report can also rule out a **uniform** change
 budget without running a candidate.
@@ -309,18 +365,19 @@ It is independent of the statistical diagnosis above.
 Compare rotations and table construction
 ----------------------------------------
 
-The following controls use the V3 checkpoint. First check the initial
-model and the trained checkpoint on validation offset zero. Then
-expand ``--validation`` to any subset of 0 through 49.
-The optional maximum-response check repeats the full propagation.
+For V3, export to ``audit-v3`` and repeat the Python example above with
+the corresponding folder and checkpoint. For the initialization control,
+load the exported model with ``init_seed=105`` and no checkpoint, then
+cast it to FP64. The maximum-response option adds a second propagation.
 
 .. code-block:: bash
 
-   python -m scripts.rotation_orbit.trained ethanol.pt --validation 0
-   python -m scripts.rotation_orbit.trained ethanol.pt --checkpoint model.pt --validation 0 --max-response
-   python -m scripts.rotation_orbit.trained ethanol.pt --checkpoint model.pt --table fp64 --validation 0 1 2
+   python -m scripts.rotation_orbit.ethanol export ethanol.pt audit-v3 --recipe v3 --checkpoint model.pt
+   enerzyme certify audit-v3/model.yaml --checkpoint model.pt --dataset audit-v3/validation.jsonl \
+     --frames 0 --method rigorous --bits 256 --max-response
    python -m scripts.rotation_orbit.validation ethanol.pt model.pt
-   python -m scripts.rotation_orbit.validation ethanol.pt model.pt --mode response
+   enerzyme certify audit-v3/model.yaml --checkpoint model.pt --dataset audit-v3/validation.jsonl \
+     --frames 0 --method response --json
 
 ``stored`` uses the original grid coefficients. ``fp64`` rebuilds the
 local and global spherical transforms in FP64. This changes the stored
@@ -337,18 +394,17 @@ pass gives a pair of bounds in physical units,
    |E_1-E_2|\le 2\sigma r,\qquad
    \|G_1-G_2\|_F\le 2\sigma g .
 
-``output_proof.forward`` propagates radii through all layers.
-``output_proof.reverse`` weights the grid errors and the nonlinear
-remainders by their effect on the readout. ``real_bound`` takes the
-smaller upper bound for each observable. See :ref:`grid-output-bounds`
-for the derivation and use ``output_proof.contributions`` to identify
-which estimates are loose. All four fields include the scale and both
-poses.
+In ``evidence.output``, ``forward`` propagates radii through all layers.
+``reverse`` weights the grid errors and nonlinear remainders by their
+effect on the readout. ``checks.Fa.upper`` uses the smaller bound.
+See :ref:`grid-output-bounds` for the derivation and
+``evidence.output.contributions`` for the individual terms.
+All entries are in model units.
 
 The fixed graph includes all 27 coordinate derivatives. The force
 comparison uses the selected smooth branch on each side. Differentiability
 on a switching surface and device roundoff are outside this statement.
-``normalized_stages`` and ``normalized_response`` remain in model units.
+See ``evidence.transfers`` and ``evidence.maximum_response`` for stage details.
 See :doc:`recipe_wigner_bounds` and :doc:`recipe_spherical_bounds` for
 the geometric assumptions.
 
@@ -408,8 +464,9 @@ Check a pair of poses independently
 
 .. code-block:: bash
 
-   python -m scripts.rotation_orbit.orientation v3 --ethanol ethanol.pt model.pt --batch-size 4 > poses.json
-   python -m scripts.rotation_orbit.orientation v3 --ethanol ethanol.pt model.pt --replay poses.json --enclose both
+   enerzyme certify audit-v3/model.yaml --checkpoint model.pt --dataset audit-v3/validation.jsonl \
+       --method rigorous --search-rotations 2048 --witness-only --bits 256 \
+       --observables Fa --tolerance Fa=3.716913867916932e-7 --output pairs.jsonl
 
 At validation offset zero with the stored grids, the largest of the
 64 original force differences was :math:`1.604\,10^{-5}` kcal/mol/Å.
@@ -429,18 +486,18 @@ an upper bound of :math:`1.568\,10^{-10}` on this frame. See
 :doc:`recipe_precision_report` for commands that check both decisions
 using the same pose seeds.
 
-For a different frame, pass the same ``--validation`` offset to the
-search and the budget check. Here a shorter search uses 64 initial
-rotations and two refinement steps. The threshold in the command is in
-model units.
+To check another frame at lower cost, reduce the initial sample and
+select its original offset explicitly.
 
 .. code-block:: bash
 
-   python -m scripts.rotation_orbit.orientation v3 --ethanol ethanol.pt model.pt \
-       --validation 17 --rotations 64 --steps 2 --batch-size 4 --bits 256 --enclose force > frame17.json
-   python -m scripts.rotation_orbit.report v3 --ethanol ethanol.pt model.pt \
-       --validation 17 --orbit --pairs 0 --bits 256 --witness frame17.json \
-       --force-threshold 3.716913867916932e-7 --format text
+   enerzyme certify audit-v3/model.yaml --checkpoint model.pt --dataset audit-v3/validation.jsonl \
+       --method rigorous --frames 17 --search-rotations 64 --bits 256 --witness-only \
+       --observables Fa --tolerance Fa=3.716913867916932e-7
+
+The `original experiment <https://github.com/Benzoin96485/Enerzyme/blob/a4045457ebbfb82ae865e6639f7986ec3255bcd3/scripts/rotation_orbit/orientation.py>`_
+used two refinement steps for its short run. The standard command
+uses fourteen, so its pair can differ.
 
 Repeating the shorter search and interval verification on each stored
 frame gave 50 separate counterexamples at :math:`10^{-5}` kcal/mol/Å.
@@ -448,11 +505,11 @@ The verified lower endpoints ranged from :math:`1.522\,10^{-5}` to
 :math:`2.730\,10^{-5}` kcal/mol/Å. The two poses can both differ from
 the original orientation, unlike the 64 comparisons in the table.
 
-The ``orientation --replay`` command checks the model and validation
-offset against the saved record. The ``report --witness`` command can
-also evaluate those seeds on a changed reference. Neither the search
-nor the local refinement estimates the probability of exceeding the
-tolerance at a random rotation.
+The saved journal binds its frame index, graph, request and model.
+To reuse only the two poses, pass the array from
+``evidence.witness.Fa.poses`` as ``--witness``. The interpreter recomputes
+the intervals on the specified model. Adaptive refinement provides no
+estimate of the probability of exceeding a tolerance.
 
 Screen the same 50 frames at lower cost
 ----------------------------------------
@@ -504,11 +561,12 @@ Check the arithmetic and the selected kernels
 
 .. code-block:: bash
 
-   python -m scripts.rotation_orbit.validation ethanol.pt model.pt --mode roundoff --dtype float32 --elementary-units 4
-   python -m scripts.rotation_orbit.validation ethanol.pt model.pt --mode roundoff --dtype float64 --elementary-units 4
-   python -m scripts.rotation_orbit.backend --device cpu
+   for precision in float32 float64; do
+     enerzyme certify audit-v3/model.yaml --checkpoint model.pt --dataset audit-v3/validation.jsonl \
+       --frames 0 --dtype "$precision" --method roundoff --elementary-units 4 --split-vjp --json
+   done
+
    python -m scripts.rotation_orbit.compare ethanol.pt model.pt --device cpu
-   python -m scripts.rotation_orbit.backend --device cuda
    python -m scripts.rotation_orbit.compare ethanol.pt model.pt --device cuda
    python -m scripts.rotation_orbit.compare ethanol.pt model.pt --device cuda --autocast
    python -m scripts.rotation_orbit.validation ethanol.pt model.pt --device cuda --size 12 --dtype float32 --autocast
@@ -518,12 +576,16 @@ reference with the same quantized inputs and operands. Multiply the
 normalized error by :math:`\sigma=26.90404\ldots` to recover physical
 units. On validation structure 1091 the observed force discrepancies
 were 8.31e-5 kcal/mol/Å in FP32 and 2.33e-13 kcal/mol/Å in FP64.
+This pose crosses the angle cut. The real replay needs the periodic
+consumer check through the stack of Euler angles. In both formats
+``real_reference.periodic_angles`` contains two entries. Merely
+increasing the working precision cannot resolve a branch cut.
 With four elementary units, componentwise propagation in FP32 proves
 a positive lower bound for the attention denominators.
 It later reports ``unknown`` when the normalization pullback multiplies
 a contracted adjoint by the cube of an inverse length. The admitted
 range is too wide to exclude FP32 overflow. The FP64 pass completes
-with a force bound of about :math:`1.30\,10^{12}` in normalized units.
+with a force bound of about :math:`1.35\,10^{12}` in normalized units.
 This is too wide for precision selection. Both observed executions
 returned finite values.
 
@@ -622,21 +684,10 @@ The 16-channel checkpoint exercised fused radial rotation, grid product,
 gate merge and attention score on a V100 in FP32. The specialized
 ``rotated_sum`` required 64 channels and declined this shape.
 
-``backend`` separately tests that shape using dyadic edge coordinates
-:math:`x_i`, four head weights :math:`\theta_h` and
-:math:`c=(1,-2,3,-4)`. It uses a scaled permutation matrix as a
-linear map. With :math:`a=9c/16`, :math:`p(x)=x^2+x^3/2` and
-:math:`b=a^\top\theta` the rational reference is
-
-.. math::
-
-   E=b\sum_i p(x_i),\qquad F_i=-b p'(x_i),\qquad
-   \nabla_\theta E=a\sum_i p(x_i),\qquad
-   \nabla_\theta\frac{\|F\|^2}{2}=ab\sum_i p'(x_i)^2 .
-
-This checks a mixed derivative even when the first derivative matches
-exactly. The scalar polynomial is an arithmetic control, separate from
-the molecular force field.
+For a new design, compare the gradient with the same weights on
+two targets using :doc:`recipe_assessment`. The exact polynomial used to
+test the rotated reduction remains a regression in
+``test_rotation_checkpoint.py``.
 
 **Check precision on the intended workload.** In the V100 sweep over 50
 frames and 16 rotations per frame, the largest stored-grid force gaps
@@ -677,76 +728,27 @@ initializes the spherical state in the position dtype, which can keep
 the residual in FP32. The isolated result only applies when the layer
 actually receives half-precision features.
 
-Locate autocast sensitivity
----------------------------
+Which part of the gradient changed?
+------------------------------------
 
-Start with the controls on CUDA. The first command compares three
-repeats of selected policies with the two ordinary executions. The
-second evaluates every subset of eight regions on the same 12 frames
-and 16 rotations. Both use FP32 parameters and FP16 autocast.
+The initial V3 study enumerated 256 autocast placements in a fixed
+two-interaction network. Its
+`archived scripts and exact reproduction commands <https://github.com/Benzoin96485/Enerzyme/blob/a4045457ebbfb82ae865e6639f7986ec3255bcd3/docs/user_guide/models/recipe_checkpoint_audit.rst#locate-autocast-sensitivity>`_
+cover the original model. Changing a projection can also change its
+reverse pass. Start with the operator and parameter named in the
+training comparison before trying local precision changes.
+
+The Wigner control is independent of the rest of the model.
 
 .. code-block:: bash
 
-   export CUBLAS_WORKSPACE_CONFIG=:4096:8
-   python -m scripts.rotation_orbit.precision ethanol.pt model.pt --frames --coordinate --deterministic --controls 3
-   python -m scripts.rotation_orbit.precision ethanol.pt model.pt --frames --coordinate --deterministic
    python -m scripts.rotation_orbit.upstream_wigner ethanol.pt model.pt --device cuda
 
-The three graph calls, dense readout, Wigner construction, order
-projection, coordinate derivative and remaining outer scope can be
-switched independently. A disabled graph region promotes its incoming
-half-precision tensors to FP32. This cannot recover lost bits.
-The measurement checks the number of calls at each boundary.
-
-**The force layer runs a backward pass inside forward.** Ambient
-autocast can lower the precision of that backward pass even when a
-projection ran in FP32. ``ForceLayer`` disables autocast while requesting
-the coordinate derivative. This preserves the dtypes recorded in
-forward. The ``coordinate`` switch deliberately re-enables the old
-behavior for diagnosis. In this experiment, the usual autocast
-endpoint has every region except ``coordinate`` enabled.
-
-For a subset :math:`S` the force cost :math:`C(S)` is the mean squared
-norm of the rotation differences. For a training derivative it is
-the mean squared component change relative to the FP32 training step.
-With region set :math:`N`, :math:`n=|N|`, the reported marginal for
-region :math:`i` averages over all insertion orders,
-
-.. math::
-
-   \phi_i=\sum_{S\subseteq N\setminus\{i\}}
-        \frac{C(S\cup\{i\})-C(S)}{n\binom{n-1}{|S|}} .
-
-These signed contributions sum to :math:`C(N)-C(\varnothing)`.
-Interactions can make them negative. A share of the measured cost
-is specific to this checkpoint, workload, metric and execution mode.
-
-On one V100 the coordinate derivative alone changed the maximum force
-rotation discrepancy from 0.000474 to 0.0993 kcal/mol/Å at unchanged
-energies. Wigner construction alone gave 0.250. It accounted for about
-56% of the increase in mean squared force discrepancy, compared with
-8% for the force-loss parameter gradient. With all other regions in
-autocast, protecting just the coordinate derivative changed the force
-maximum from 0.2748 to 0.2750. Protecting Wigner construction as well
-gave 0.1828. The force-loss parameter gradient error norm in the
-same three runs was 0.00911, 0.00789 and 0.00798.
-
-The last command checks :math:`\max_e\|W_e^\top W_e-I\|_F` on 864
-identical frames against the pinned
-`upstream rotation routine <https://github.com/atomicarchitects/equiformer_v3/blob/a7300c58df683dc99cb48027d5bfd4c887486c48/experimental/models/equiformer_v3/so3.py#L373-L430>`_.
-Both unmasked routines went from about :math:`6\,10^{-7}` in FP32 to
-roughly :math:`3\,10^{-3}` under FP16 autocast. The upstream unmasked
-routine detaches its result. The test compares one forward matrix,
-and makes no claim about upstream force or training errors.
-
-Distinguish readout values from their derivatives
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. code-block:: bash
-
-   export CUBLAS_WORKSPACE_CONFIG=:4096:8
-   python -m scripts.rotation_orbit.readout ethanol.pt model.pt
-   python -m scripts.rotation_orbit.readout ethanol.pt model.pt --device cuda
+On 864 frames, both unmasked routines went from about
+:math:`6\,10^{-7}` in FP32 to roughly :math:`3\,10^{-3}`
+under FP16 autocast in :math:`\max_e\|W_e^\top W_e-I\|_F`.
+The `upstream routine <https://github.com/atomicarchitects/equiformer_v3/blob/a7300c58df683dc99cb48027d5bfd4c887486c48/experimental/models/equiformer_v3/so3.py#L373-L430>`_
+detaches its result. This control only compares matrices.
 
 With summed features :math:`h(R)` and affine energy
 :math:`w^\top h(R)+b`, the force is :math:`-J_h^\top w`.

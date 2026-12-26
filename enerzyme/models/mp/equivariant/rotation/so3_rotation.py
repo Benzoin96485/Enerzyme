@@ -35,10 +35,31 @@ class DegreeRotation:
         self.lmax = lmax
         self.mapping = CoefficientMapping([self.lmax], [self.lmax], self.device)
 
+    def _can_select(self, matrix, index, axis):
+        # Native coefficient masks come from masked_select(arange(...)).
+        # They are public and mutable. Check the short list only on eager CPU
+        # to preserve advanced indexing for negative or repeated entries.
+        if (torch.compiler.is_compiling() or torch.jit.is_tracing()
+                or type(self.mapping) is not CoefficientMapping
+                or type(matrix) is not torch.Tensor or matrix.device.type != "cpu"
+                or matrix.ndim != 3 or matrix.layout != torch.strided
+                or matrix.dtype not in (torch.float32, torch.float64)
+                or type(index) is not torch.Tensor or index.device != matrix.device
+                or index.ndim != 1 or index.dtype != torch.long or index.layout != torch.strided
+                or index.numel() > matrix.size(axis)
+                or torch._C._are_functorch_transforms_active()):
+            return False
+        rows = index.tolist()
+        return not rows or (
+            0 <= rows[0] and rows[-1] < matrix.size(axis) and all(a < b for a, b in zip(rows, rows[1:]))
+        )
+
     def matrix(self, out_lmax: int, out_mmax: int) -> torch.Tensor:
         if out_lmax == out_mmax == self.lmax:
             return self.wigner
         out_mask = self.mapping.coefficient_idx(out_lmax, out_mmax)
+        if self._can_select(self.wigner, out_mask, 1) and self.wigner.is_contiguous():
+            return self.wigner.index_select(1, out_mask)
         return self.wigner[:, out_mask, :]
 
     def inverse_matrix(self, in_lmax: int, in_mmax: int) -> torch.Tensor:
@@ -46,7 +67,17 @@ class DegreeRotation:
         if in_lmax == in_mmax == self.lmax:
             return self.wigner_inv
         in_mask = self.mapping.coefficient_idx(in_lmax, in_mmax)
-        wigner_inv = self.wigner_inv[:, :, in_mask]
+        inverse = self.wigner_inv
+        # Select rows or matrix columns on a dense view. The inverse can
+        # already be the transpose of the forward matrix (edge_rotation).
+        select = self._can_select(inverse, in_mask, 2)
+        if select and inverse.is_contiguous():
+            wigner_inv = inverse.flatten(0, 1).index_select(1, in_mask).unflatten(0, inverse.shape[:2])
+        elif select and inverse.transpose(1, 2).is_contiguous():
+            selected = inverse.transpose(1, 2).index_select(1, in_mask)
+            wigner_inv = selected.transpose(1, 2).clone(memory_format=torch.contiguous_format)
+        else:
+            wigner_inv = inverse[:, :, in_mask]
         if self.apply_rotate_inv_rescale and in_mmax < in_lmax:
             wigner_inv = wigner_inv * self.mapping.get_rotate_inv_rescale(
                 in_lmax, in_mmax

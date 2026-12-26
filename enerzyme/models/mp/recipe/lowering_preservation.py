@@ -86,7 +86,7 @@ def _radial_boundary(target, radial, dynamic):
 
 def inline(core, spec, state, saved, name, target, index):
     from .clouds import lower_clouds
-    from .core import RecipeBlock, _RoutedBlock, _SpinBlock
+    from .core import RecipeBlock, _RoutedBlock, _SpinBlock, matches_window
 
     block = core.blocks[index]
     if "clouds" in spec:
@@ -95,9 +95,9 @@ def inline(core, spec, state, saved, name, target, index):
     extra = tuple((k, p.domain == "edge") for k, p in state.items() if k not in ("x", "v"))
     _require(type(block) is cls and can_inline(block) and block.vectors == ("v" in state)
              and _same(block.extra, extra) and _same(block.fixed_inputs, target.fixed_inputs)
-             and block.cutoff == target.cutoff and block.window_input == spec.get("window_input")
+             and block.cutoff == target.cutoff and matches_window(block, spec, target.cutoff)
              and getattr(block, "route", None) == spec["blocks"][name].get("route"),
-             "Different block, state order, fixed inputs or edge subset.")
+             "Different block, state order, fixed inputs, window or edge subset.")
     optimize = saved["optimize"]
     shared = spec["schedule"].count(name) > 1
     radial, dynamic = split_radial(target) if shared else (None, target)
@@ -197,6 +197,17 @@ def projection_groups(core, reference, layers, static):
         _, programs, _ = search_inputs(core)
         _require(list(programs) == list(reference.blocks) and _same(programs, reference.blocks),
                  "Projection grouping refers to another source.")
+    live = core
+    if static["scope"] == "native_layers":
+        # Read ports from the same trusted preset adapter as the symmetry
+        # check. Only the private inspection tree receives FX modules.
+        from .named_symmetry import _adapter_view
+        from .preservation import _check_regions
+
+        core, _, backend, _ = _adapter_view(live)
+        _require(backend == "native", "Expected the native preset adapter.")
+        static = dict(_check_regions(core), scope="bound_recipe_ir")
+        _require(static["status"] == "certified", "Cannot validate radial reads of the native adapter.")
     readers = defaultdict(set)
     if static["scope"] == "bound_recipe_ir":
         for layer in _embed_reads(core.embed):
@@ -220,15 +231,17 @@ def projection_groups(core, reference, layers, static):
 
     # The executor rediscovers owners on every call. Check both membership
     # and order, the actual miss path, and injectivity of publication keys.
-    groups = _radial_groups(core)
+    groups = _radial_groups(live)
     keys, facts = set(), []
     for paths, source, (field, modules) in zip(layers.projections, layers.projection_fields, groups, strict=True):
         _require(source == field and len(paths) >= 2 and len(paths) == len(modules),
                  "Different radial field or group cardinality.")
         widths, offset = [], 0
         for path, layer in zip(paths, modules):
-            _require(core.get_submodule(path) is layer and can_inline(layer)
-                     and readers[layer, field] == {field}, f"Unverified projection owner or cache read at {path}.")
+            reader = core.get_submodule(path)
+            _require(live.get_submodule(path) is layer and can_inline(layer)
+                     and type(reader) is type(layer) and reader.weight is layer.weight and reader.bias is layer.bias
+                     and readers[reader, field] == {field}, f"Unverified projection owner or cache read at {path}.")
             width, inputs = _shape(layer)
             _require(inputs == _shape(modules[0])[1] and width > 0
                      and layer.weight.shape == (width, inputs)

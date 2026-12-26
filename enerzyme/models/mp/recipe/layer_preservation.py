@@ -4,7 +4,7 @@ from .. import fusion
 from ..dataflow import layer_flow
 from ..nn.guards import can_inline
 from .algebra_preservation import _require, _same
-from .lowering_preservation import _shape, projection_groups
+from .lowering_preservation import _match, _shape, projection_groups
 
 
 def _window(core, layers):
@@ -73,14 +73,40 @@ def _pairs(core, layers):
     return spans
 
 
+def _receivers(core, layers):
+    """Replay the cut on the checked target, including its parameter bindings."""
+    from .receivers import Call, ReceiverPlan, Region
+
+    actual = layers.receiver_plan
+    _require(type(actual) is ReceiverPlan and not layers.projections and layers.recipe_search is None,
+             "Incompatible receiver plan.")
+    expected = ReceiverPlan(core, actual.limit, actual.retain)
+    _require(vars(actual).keys() == vars(expected).keys(), "Overridden receiver plan.")
+    _require(actual.radial == expected.radial, "Different deferred radial provider.")
+    for (path, left), (key, right) in zip(actual.regions, expected.regions, strict=True):
+        _require(path == key and type(left) is Region and vars(left).keys() == vars(right).keys() and all(
+            _same(getattr(left, k), getattr(right, k)) for k in ("roles", "taps", "extra", "edge_extra", "initial")
+        ), "Different receiver endpoints, transfer slots or node taps.")
+        for name in ("before", "body", "after"):
+            a, b = getattr(left, name), getattr(right, name)
+            _require(type(a) is Call and vars(a).keys() == vars(b).keys() and _same(a.fields, b.fields),
+                     "Different receiver stage inputs.")
+            _match(a.fn, b.fn)
+    return dict(expected.describe(), scope="checked FX cuts, assuming complete receiver neighborhoods")
+
+
 def validate(core, layers, static):
     """Validate the declared layer moves, conditional on each runtime guard."""
     _require(type(layers) is fusion.LayerPlan and can_inline(core), "Invalid layer plan or instrumented Core.")
+    _require(vars(layers).keys() == fusion.LayerPlan.__dataclass_fields__.keys(), "Overridden layer plan.")
     result = {}
+    if layers.receiver_plan is not None:
+        result["receivers"] = _receivers(core, layers)
     if layers.window_source is not None or layers.window_consumers:
         result["window"] = _window(core, layers)
     if layers.projections or layers.projection_fields or layers.boundary_projection:
-        _require(getattr(core, "_precision_steps", None) is None, "Projection crosses a precision boundary.")
+        _require(getattr(core, "_precision_steps", None) is None and not getattr(core, "_precision_radial", False),
+                 "Projection crosses a precision boundary.")
         if layers.boundary_projection:
             result["prefix"] = _prefix(core, layers)
         else:

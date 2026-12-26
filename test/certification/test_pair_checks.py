@@ -1,0 +1,60 @@
+"""An explicit, perfectly equivariant list can still omit physical interactions."""
+from copy import deepcopy
+
+import numpy as np
+import torch
+
+from enerzyme import assess
+from enerzyme.data.neighbor_list import cutoff_neighbor_list
+from enerzyme.models.allegro.defaults import DEFAULT_LAYER_PARAMS
+from enerzyme.models.ff import build_model
+
+
+def _model(*, symmetric=True, repulsion=False):
+    layers = deepcopy(DEFAULT_LAYER_PARAMS)
+    layers[5]["params"] = {"pair_symmetry": symmetric}
+    if repulsion:
+        layers.insert(-2, {"name": "StandardZBLRepulsionEnergy", "params": {"flavor": "lammps_metal"}})
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(17)
+        return build_model("allegro", layers, {"block_backend": "recipe"}, verbose=0).double().eval()
+
+
+def test_explicit_short_range_inputs_before_batching():
+    net = _model()
+    graph = dict(Za=[3, 9, 6], Ra=[[0., 0., 0.], [1., 0., 0.], [6., 0., 0.]])
+    good = dict(graph, idx_i=[1, 0], idx_j=[0, 1])
+    # A distant extra pair and an unpaired edge at exactly the cutoff are filtered out.
+    skin = dict(graph, idx_i=[0, 0, 1, 2], idx_j=[1, 2, 0, 1])
+    assert assess(net, dataset=[good, skin], all_frames=True)["status"] == "pass"
+    for i, j in (([], []), ([0], [1]), ([0, 0], [1, 1]), ([0, 1] * 2, [1, 0] * 2)):
+        result = assess(net, dataset=[good, dict(graph, idx_i=i, idx_j=j)], all_frames=True, control_indices=[0])
+        assert result["status"] == "review" and "input_pair_coverage" in result["missing"]
+        assert result["sample"]["short_pair_issue"]["frame"] == 1
+    omitted = dict(good, Ra=[[0., 0., 0.], [1., 0., 0.], [5.9, 0., 0.]])
+    batch = assess(net, dataset=[good, omitted], mode="train", all_frames=True, train_batch_size=2)
+    assert batch["sample"]["short_pair_issue"]["frame"] == 1
+    assert "input_pair_coverage" in batch["missing"]
+    separated = dict(Za=[3, 9], Ra=[[0., 0., 0.], [6., 0., 0.]], idx_i=[], idx_j=[])
+    assert "input_pair_coverage" not in assess(net, dataset=separated)["missing"]
+
+
+def test_periodic_self_images_need_opposite_shifts_and_cell_evidence():
+    net = _model()
+    x = np.array([[0., 0., 0.], [1.2, .5, .1]])
+    cell = np.array([[4.5, .2, .1], [0., 7., 0.], [0., 0., 7.]])
+    i, j, offsets = cutoff_neighbor_list(x, 5., cell, True)
+    graph = dict(Za=[3, 9], Ra=x, idx_i=i, idx_j=j, offsets=offsets)
+    assert "input_pair_coverage" in assess(net, dataset=graph)["missing"]
+    assert assess(net, dataset=dict(graph, cell=cell), stress=True)["status"] == "pass"
+    image = np.flatnonzero(i == j)[0]
+    offsets[image] *= -1  # Same endpoints and count, one duplicate and one missing self-image.
+    broken = assess(net, dataset=dict(graph, cell=cell), stress=True)
+    assert broken["status"] == "review" and "input_pair_coverage" in broken["missing"]
+
+
+def test_directed_edge_readout_and_a_separate_repulsion():
+    half = dict(Za=[3, 9], Ra=[[0., 0., 0.], [1.2, 0., 0.]], idx_i=[0], idx_j=[1])
+    assert "input_pair_coverage" not in assess(_model(symmetric=False), dataset=half)["missing"]
+    zbl = _model(symmetric=False, repulsion=True)
+    assert "input_pair_coverage" in assess(zbl, dataset=half)["missing"]

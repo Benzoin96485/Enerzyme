@@ -1,0 +1,286 @@
+"""Channel-preserving paths with per-edge or segmented receiver accumulation."""
+
+import torch
+import triton
+import triton.language as tl
+
+from ..ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+
+
+@triton.jit
+def _segment_sum(X, H, W, Endpoint, Source, Paths, Out, edges, n, nx, sx, sh, sw, so,
+                 C: tl.constexpr, K: tl.constexpr, D: tl.constexpr, ROWS: tl.constexpr):
+    # Coalesce a run of equal destinations in registers. A run may
+    # straddle tiles, and another path may address the same output slot.
+    start = tl.program_id(0).to(tl.int64) * ROWS
+    end = tl.minimum(start + ROWS, edges)
+    entry = Paths + tl.program_id(1) * 8
+    x0 = tl.load(entry)
+    h0 = tl.load(entry + 1)
+    o0 = tl.load(entry + 2)
+    a = tl.load(entry + 3)
+    channels = tl.load(entry + 5)
+    u = tl.arange(0, C)
+    k = tl.arange(0, K)
+    wi = tl.load(entry + 6) + u * tl.load(entry + 7)
+    col = o0 + k[:, None] * channels + u[None, :]
+    mask = (k[:, None] < D) & (u[None, :] < channels)
+    pending = tl.full((K, C), 0., tl.float32)
+    for e in range(start, end):
+        j = tl.load(Endpoint + e).to(tl.int64)
+        source = tl.load(Source + e).to(tl.int64)
+        valid = (j >= 0) & (j < n) & (source >= 0) & (source < nx)
+        tl.device_assert(valid, "Product reduction endpoint outside output")
+        w = tl.load(W + e * sw + wi, u < channels, other=0.)
+        total = tl.full((K, C), 0., tl.float32)
+        for r in range(a):
+            x = tl.load(X + source * sx + x0 + r * channels + u, valid & (u < channels), other=0.)
+            h = tl.load(H + e * sh + h0 + r * D + k, k < D, other=0.)
+            total += x[None, :] * h[:, None]
+        pending += total * w[None, :]
+        nxt = tl.load(Endpoint + e + 1, e + 1 < end, other=-1)
+        if nxt != j:
+            tl.atomic_add(Out + j * so + col, pending, mask & valid, sem="relaxed")
+            pending = tl.full((K, C), 0., tl.float32)
+
+
+@triton.jit
+def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
+              n, nx, sx, sh, sw, so, sdx, sdw,
+              U: tl.constexpr, C: tl.constexpr, K: tl.constexpr, LAST: tl.constexpr):
+    e = tl.program_id(0).to(tl.int64)
+    p = tl.program_id(1)
+    j = e if Endpoint is None else tl.load(Endpoint + e).to(tl.int64)
+    source = e if Source is None else tl.load(Source + e).to(tl.int64)
+    valid = (j >= 0) & (j < n) & (source >= 0) & (source < nx)
+    tl.device_assert(valid, "Product reduction endpoint outside output")
+    entry = Paths + p * 8
+    x0 = tl.load(entry)
+    h0 = tl.load(entry + 1)
+    o0 = tl.load(entry + 2)
+    a = tl.load(entry + 3)
+    c = LAST if LAST else tl.load(entry + 4)
+    channels = tl.load(entry + 5)
+    start = tl.load(entry + 6)
+    stride = tl.load(entry + 7)
+    u = tl.arange(0, C)
+    wi = start + u * stride
+    k = tl.arange(0, K)
+    w = tl.load(W + e * sw + wi, u < channels, other=0.)
+    if LAST:
+        offset = u[:, None] + k[None, :] * channels
+        column = x0 + u
+        step = channels
+    else:
+        offset = u[:, None] * c + k[None, :]
+        column = x0 + u * a
+        step = 1
+    out = Out + j * so + o0 + offset
+    mask = valid & (u[:, None] < channels) & (k[None, :] < c)
+    if Endpoint is None:
+        right = (e * U + u[:, None]) * sh + h0 + k[None, :]
+        hmask = (u[:, None] < channels) & (k[None, :] < c)
+    if DX is not None:
+        g = tl.load(out, mask, other=0.)
+        dw = tl.full((C,), 0., tl.float32)
+        if DG is not None:
+            r = tl.load(R + e * sdw + wi, u < channels, other=0.)
+            dg = tl.full((C, K), 0., tl.float32)
+        for i in range(a):
+            xi = column + i * step
+            x = tl.load(X + source * sx + xi, valid & (u < channels), other=0.)
+            if Endpoint is None:
+                hi = right + i * c
+                h = tl.load(H + hi, hmask, other=0.)
+            else:
+                hi = e * sh + h0 + i * c + k
+                h = tl.load(H + hi, k < c, other=0.)[None, :]
+            t = tl.sum(g * h, axis=1)
+            if DG is not None:
+                # Linearize both x*w and the contraction <g,h> in
+                # direction (P,Q,R). The derivative wrt g is the JVP.
+                v = tl.load(P + source * sdx + xi, valid & (u < channels), other=0.)
+                if Endpoint is None:
+                    q = tl.load(Q + hi, hmask, other=0.)
+                else:
+                    q = tl.load(Q + hi, k < c, other=0.)[None, :]
+                dt = tl.sum(g * q, axis=1)
+                dx = t * r + dt * w
+                dw += v * t + x * dt
+                alpha = v * w + x * r
+                dg += alpha[:, None] * h + (x * w)[:, None] * q
+            else:
+                dx = t * w
+                dw += x * t
+                alpha = x * w
+            tl.atomic_add(DX + source * sdx + xi, dx, valid & (u < channels), sem="relaxed")
+            dh = alpha[:, None] * g
+            if Endpoint is None:
+                tl.store(DH + hi, dh, hmask)
+            else:
+                tl.store(DH + hi, tl.sum(dh, axis=0), k < c)
+        tl.store(DW + e * sdw + wi, dw, u < channels)
+        if DG is not None:
+            tl.atomic_add(DG + j * so + o0 + offset, dg, mask, sem="relaxed")
+    else:
+        total = tl.full((C, K), 0., tl.float32)
+        for i in range(a):
+            x = tl.load(X + source * sx + column + i * step, valid & (u < channels), other=0.)
+            if Endpoint is None:
+                h = tl.load(H + right + i * c, hmask, other=0.)
+                total += x[:, None] * h
+            else:
+                h = tl.load(H + e * sh + h0 + i * c + k, k < c, other=0.)
+                total += x[:, None] * h[None, :]
+        tl.atomic_add(out, total * w[:, None], mask, sem="relaxed")
+
+
+def _launch(x, h, w, i, source, layout, out, dx=None, dh=None, dw=None, *, probes=(None,) * 4):
+    with torch.cuda.device(x.device):
+        # Reorder node rows once for all incident edges. Keep saved
+        # tensors and the higher-derivative PyTorch fallback in native order.
+        last = layout.x_order is not None
+        if last:
+            x = x.index_select(1, layout.x_order)
+            if dx is not None:
+                out = out.index_select(1, layout.z_order)
+            if probes[0] is not None:
+                probes = (probes[0].index_select(1, layout.x_order), *probes[1:])
+        for start, end, channels, columns in layout.launches:
+            c = triton.next_power_of_2(channels)
+            k = triton.next_power_of_2(columns)
+            if layout.segmented and dx is None:
+                # The reverse pass reads the same cotangent per edge
+                # regardless of how receiver contributions were grouped.
+                rows = 4
+                _segment_sum[(triton.cdiv(len(w), rows), end - start)](
+                    x, h, w, i, source, layout.offsets[start:end], out, len(w), out.shape[0], x.shape[0],
+                    x.stride(0), h.stride(0), w.stride(0), out.stride(0), c, k, columns, rows,
+                    num_warps=max(1, c * k // 2048), debug=True,
+                )
+                continue
+            _contract[(w.shape[0], end - start)](
+                x, h, w, i, source, layout.offsets[start:end], out, dx, dh, dw, *probes, out.shape[0], x.shape[0],
+                x.stride(0), h.stride(0), w.stride(0), out.stride(0), x.shape[1], w.shape[1],
+                layout.channels, c, k, columns if last else 0,
+                num_warps=1 if last else min(4, max(1, c * k // 128)), debug=True,
+            )
+        if dx is None:
+            return out.index_select(1, layout.z_inverse) if last else out
+        dg = probes[-1]
+        if last:
+            dx = dx.index_select(1, layout.x_inverse)
+            if dg is not None:
+                dg = dg.index_select(1, layout.z_inverse)
+        return dx, dg
+
+
+def _project(y, bank, layout):
+    if layout.order is not None:
+        y = y.index_select(1, layout.order).reshape(-1, bank.shape[0])
+    return y @ bank
+
+
+def _pullback(x, h, w, index, source, layout, grad):
+    """Differentiable VJP for higher derivatives or an unavailable backward compiler."""
+    left_rows = x if source is None else x.index_select(0, source)
+    dx = x.new_zeros(left_rows.shape)
+    dh, dw = [], []
+    channel = 0
+    for x0, h0, o0, a, c, u, start, stride in layout.paths:
+        left = left_rows[:, x0:x0 + u * a].unflatten(1, (u, a))
+        right = h[:, h0:h0 + a * c].unflatten(1, (a, c))
+        row = w[:, start:start + u * stride:stride, None]
+        g = grad[:, o0:o0 + u * c]
+        if index is None:
+            t = g.reshape(-1, 1, c).bmm(right.transpose(1, 2)).reshape_as(left)
+            dh.append((left * row).reshape(-1, a, 1).bmm(g.reshape(-1, 1, c)).flatten(1))
+        else:
+            g = g.index_select(0, index).unflatten(1, (u, c))
+            t = g.bmm(right.transpose(1, 2))
+            dh.append((left * row).transpose(1, 2).bmm(g).flatten(1))
+        dx[:, x0:x0 + u * a] += (t * row).flatten(1)
+        dw.append((t * left).sum(2))
+        if stride > 1 and channel + 1 == stride:
+            dw[-stride:] = [torch.stack(dw[-stride:], dim=2).flatten(1)]
+        channel = (channel + 1) % stride
+    if source is not None:
+        dx = x.new_zeros(x.shape).index_add_(0, source, dx)
+    return dx, torch.cat(dh, 1), torch.cat(dw, 1)
+
+
+def _unproject(dh, y, bank, layout):
+    dy = dh @ bank.T
+    if layout.inverse is not None:
+        dy = dy.view_as(y).index_select(1, layout.inverse)
+    return dy
+
+
+def _vjp(x, y, w, i, layout, bank, source, grad):
+    # Recompute the angular matrix instead of retaining one per layer.
+    h = _project(y, bank, layout)
+    dx, dh, dw = x.new_zeros(x.shape), torch.empty_like(h), w.new_empty(w.shape)
+    try:
+        dx, _ = _launch(x, h, w, i, source, layout, grad.contiguous(), dx, dh, dw)
+    except LAUNCH_ERRORS as exc:
+        if not toolchain_unavailable(exc):
+            raise
+        dx, dh, dw = _pullback(x, h, w, i, source, layout, grad)
+    return dx, _unproject(dh, y, bank, layout), dw
+
+
+class _VJP(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, y, w, i, layout, bank, source, grad):
+        ctx.save_for_backward(x, y, w, i, bank, source, grad)
+        ctx.layout = layout
+        return _vjp(x, y, w, i, layout, bank, source, grad)
+
+    @staticmethod
+    def backward(ctx, p, q, r):
+        x, y, w, i, bank, source, grad = ctx.saved_tensors
+        layout = ctx.layout
+        if not torch.is_grad_enabled():
+            h = _project(y, bank, layout)
+            dx, dh, dw = x.new_zeros(x.shape), torch.empty_like(h), w.new_empty(w.shape)
+            dg = grad.new_zeros(grad.shape)
+            probes = p.contiguous(), _project(q, bank, layout), r.contiguous(), dg
+            try:
+                dx, dg = _launch(x, h, w, i, source, layout, grad.contiguous(), dx, dh, dw, probes=probes)
+                return dx, _unproject(dh, y, bank, layout), dw, None, None, None, None, dg
+            except LAUNCH_ERRORS as exc:
+                if not toolchain_unavailable(exc):
+                    raise
+        # Higher derivatives or unavailable mixed kernel. Separate views
+        # keep aliased operands independent in this local differentiation.
+        higher = torch.is_grad_enabled()
+        with torch.enable_grad():
+            args = tuple(t.view_as(t).requires_grad_() for t in (x, y, w, grad))
+            a, b, c, g = args
+            left, right, weights = _pullback(a, _project(b, bank, layout), c, i, source, layout, g)
+            outputs = left, _unproject(right, b, bank, layout), weights
+            dx, dy, dw, dg = torch.autograd.grad(outputs, args, (p, q, r), create_graph=higher)
+        return dx, dy, dw, None, None, None, None, dg
+
+
+class _ProductSum(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, y, w, i, n, layout, bank, source):
+        ctx.save_for_backward(x, y, w, i, bank, source)
+        ctx.layout = layout
+        out = x.new_zeros((n, layout.output))
+        return _launch(x, _project(y, bank, layout), w, i, source, layout, out)
+
+    @staticmethod
+    def backward(ctx, grad):
+        x, y, w, i, bank, source = ctx.saved_tensors
+        vjp = _VJP.apply if torch.is_grad_enabled() else _vjp
+        return (*vjp(x, y, w, i, ctx.layout, bank, source, grad), None, None, None, None, None)
+
+
+def fused(x, y, w, i, n, layout, bank, source):
+    try:
+        return _ProductSum.apply(x, y, w, i, n, layout, bank, source)
+    except LAUNCH_ERRORS as exc:
+        if not toolchain_unavailable(exc):
+            raise

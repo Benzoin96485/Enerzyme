@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 import json
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -67,11 +68,18 @@ def test_projection_cache_native_hooks_and_checkpoint(monkeypatch):
     native, bound = _pair()
     batch = _batch("batch", "cpu")
     compile_layers(bound)
+    # Observe the actual FX arguments without registering a projection barrier.
+    with ExitStack() as stack:
+        calls = [stack.enter_context(patch.object(b.fn, "_call_impl", wraps=b.fn._call_impl)) for b in bound.blocks]
+        _compare(native, bound, batch)
+    for block, call in zip(bound.blocks, calls, strict=True):
+        call.assert_called_once()
+        assert ("radial_projection", block.message.embed.rbf_proj) in call.call_args.kwargs["radial_cache"]
+    assert calls[0].call_args.kwargs["extra"][0] is calls[1].call_args.kwargs["extra"][0]
     reads = []
 
     def observe(_, args, kwargs):
-        layer = args[0].message.embed.rbf_proj
-        assert ("radial_projection", layer) in kwargs["radial_cache"]
+        assert kwargs["radial_cache"] is None
         reads.append(kwargs["extra"][0])
 
     with ExitStack() as stack:

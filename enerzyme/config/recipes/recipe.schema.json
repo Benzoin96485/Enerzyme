@@ -291,9 +291,11 @@
         "cutoff": {"$ref": "#/$defs/positive"},
         "window_exponent": {"$ref": "#/$defs/count"},
         "basis": {
+          "if": {"required": ["radial"]}, "then": {"properties": {"kind": {"const": "zonal"}}},
           "type": "object", "additionalProperties": false, "required": ["kind"],
           "properties": {
             "kind": {"enum": ["zonal", "legendre", "spherical_bessel", "gaussian_cosine"]},
+            "radial": {"$ref": "#/$defs/name"},
             "width": {"type": "integer", "minimum": 2},
             "degrees": {"$ref": "#/$defs/count"},
             "exponent": {"$ref": "#/$defs/count"}
@@ -922,7 +924,7 @@
             {"type": "array", "uniqueItems": true, "minItems": 4, "maxItems": 4, "items": {"$ref": "#/$defs/name"}},
             {"const": "irreps_bilinear_split"}, {"$ref": "#/$defs/name"},
             {"type": "object", "required": ["out"], "additionalProperties": false,
-             "properties": {"out": {"$ref": "#/$defs/layout"}, "copy_major": {"type": "boolean"}}}
+             "properties": {"out": {"$ref": "#/$defs/layout"}, "copy_major": {"const": true}}}
           ]
         },
         {
@@ -931,7 +933,7 @@
             {"$ref": "#/$defs/name"}, {"const": "irreps_channelwise"}, {"$ref": "#/$defs/name"},
             {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
             {"type": "object", "required": ["out", "mode"], "additionalProperties": false,
-             "properties": {"out": {"$ref": "#/$defs/layout"}, "mode": {"enum": ["uvu", "uuu"]}, "min_dim": {"type": "boolean"}},
+             "properties": {"out": {"$ref": "#/$defs/layout"}, "mode": {"enum": ["uvu", "uuu"]}, "merge": {"type": "boolean"}, "min_dim": {"type": "boolean"}},
              "dependentSchemas": {"min_dim": {"properties": {"mode": {"const": "uuu"}}}}}
           ]
         },

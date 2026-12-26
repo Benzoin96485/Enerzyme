@@ -121,7 +121,7 @@ def _contract_edge_features(radial: Tensor, angular_sum: Tensor, weight: Tensor)
     return torch.einsum("eis,sio->eo", mixed, weight)
 
 
-def pack_triplet_angles(angular, edge, other, receiver, csr):
+def pack_triplet_angles(angular, edge, other, receiver, csr, *, validate=False):
     """Build one dense angular matrix per atom, reused throughout the stack.
 
     Rows are (incoming edge, harmonic) and columns are all incoming edges.
@@ -137,9 +137,21 @@ def pack_triplet_angles(angular, edge, other, receiver, csr):
     rank = torch.empty_like(receiver)
     rank[perm] = torch.arange(perm.numel(), device=perm.device) - offsets[receiver[perm]]
     slot = receiver * degree + rank
+    if validate:
+        # A dense assignment is a sum only for unique ordered edge pairs
+        # at the same receiver. Do not conflate distinct periodic images.
+        # Retain index_select's rejection of negative rows.
+        row, col = slot.index_select(0, edge), rank.index_select(0, other)
+        positions = row * degree + col
+        used = torch.zeros(nodes * degree * degree, dtype=torch.bool, device=receiver.device)
+        used[positions] = True
+        if not ((used.count_nonzero() == edge.numel()) & (receiver[edge] == receiver[other]).all()).item():
+            return None
     harmonics = angular.shape[-1]
     basis = angular.new_zeros(nodes * degree, harmonics, degree)
-    basis.transpose(1, 2)[slot[edge], rank[other]] = angular
+    if not validate:
+        row, col = slot[edge], rank[other]
+    basis.transpose(1, 2)[row, col] = angular
     return basis.view(nodes, degree * harmonics, degree), slot
 
 

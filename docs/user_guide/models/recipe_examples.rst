@@ -59,7 +59,9 @@ See :doc:`recipe_products`.
 * :download:`moment_normalization.yaml <../../../enerzyme/config/recipes/moment_normalization.yaml>`
   normalizes pooled scalar and vector moments over a batch, then normalizes
   a second projection per atom. The final contraction measures alignment
-  between the two representations.
+  between the two representations. See the
+  :doc:`isolated-atom example <recipe_assessment>` for the role of
+  the two smoothing radii in force training.
 * :download:`chiral_moment.yaml <../../../enerzyme/config/recipes/chiral_moment.yaml>`
   combines three polar moments into a signed volume using an ordered
   matrix product.
@@ -82,8 +84,9 @@ a model on the target system before using its predictions.
 Modelhub files by architecture
 ------------------------------
 
-The 68 Modelhub files cover all 65 named architectures, including two variants
-each of NewtonNet, CACE and GRACE. YAML anchors reuse the instructions. Distinct
+The 71 Modelhub files cover all 65 named architectures. See
+:doc:`recipe_public_variants` for release-specific examples and checkpoint
+compatibility. YAML anchors reuse the instructions. Distinct
 block names create independent parameters. Repeat a name in the schedule
 to share its weights.
 
@@ -147,9 +150,15 @@ See :doc:`recipe_graphs`.
 * :download:`M3GNet <../../../enerzyme/config/recipe_m3gnet.yaml>`
   combines pairs of bonds about one center, updates the bonds and then
   the atoms. Its three-body cutoff is shorter than its pair cutoff.
+* :download:`M3GNet MP <../../../enerzyme/config/recipe_m3gnet_mp.yaml>`
+  uses smooth pair features and a separate nine-channel angle expansion.
 * :download:`MatterSim <../../../enerzyme/config/recipe_mattersim.yaml>`
   interleaves the same three-body program with two attention blocks.
   A second radial expansion supplies centrality and attention biases.
+* :download:`MatterSim v1.0.0 1M <../../../enerzyme/config/recipe_mattersim_v1_1m.yaml>`
+  and :download:`MatterSim v1.0.0 5M <../../../enerzyme/config/recipe_mattersim_v1_5m.yaml>`
+  use three or four material blocks and condition the angular message
+  on the central atom. Both omit the attention stack.
 * :download:`SpinConv <../../../enerzyme/config/recipe_spinconv.yaml>`
   uses three circular convolutions and combines eight experts at each
   edge. The energy readout produces conservative forces.
@@ -343,8 +352,8 @@ zero gradient and which remain unused on a graph with no edges.
 ``test/recipe_models/test_recipe_cace.py`` map all trainable tensors of the corresponding
 defaults and compare the intermediate features and force loss gradients.
 ``test/recipe_models/test_recipe_escn.py`` checks the full spherical state at each layer.
-``test/recipe_models/test_recipe_equflashv2.py`` checks both gate layouts and the inputs
-to their tensor products.
+``test/recipe_models/test_recipe_equflashv2.py`` checks the inputs to the interaction
+and feed-forward gates against the native model.
 ``test/recipe_models/test_recipe_tace.py``, ``test/recipe_models/test_recipe_tece.py``,
 ``test/recipe_models/test_recipe_e2former.py`` and ``test/recipe_models/test_recipe_visnet_lsrm.py``
 show how to map the native weights and compare force gradients.

@@ -18,12 +18,14 @@ class Alternative:
     grouped: bool = False
     # A partial schedule can only be completed by the same family.
     split_family: tuple[str, ...] = ()
+    reciprocal: bool = False
 
     def identity(self):
         # The input types, schedule and block order are fixed within one
         # search. Match the final graph, independent of the path to it.
         blocks = [(name, [vars(op) for op in p.ops], p.returns) for name, p in self.blocks.items()]
-        return sha256(json.dumps((blocks, self.grouped), sort_keys=True).encode()).hexdigest()
+        layout = "reciprocal" if self.reciprocal else self.grouped
+        return sha256(json.dumps((blocks, layout), sort_keys=True).encode()).hexdigest()
 
     def describe(self):
         return dict(
@@ -143,7 +145,13 @@ def _endpoints(programs, fuse_edges, projections):
     return reference, default
 
 
-def enumerate_rewrites(programs, *, fuse_edges, projections, max_variants, algebra=False, search_strategy=None):
+def reciprocal_eligible(core, groups, fields):
+    return (len(groups) == 1 and tuple(fields) == ("rbf",)
+            and all(p.device.type == "cpu" for p in core.parameters()))
+
+
+def enumerate_rewrites(programs, *, fuse_edges, projections, max_variants, algebra=False, search_strategy=None,
+                       reciprocal=False):
     """Include the static plan first, then explore distinct legal alternatives.
 
     The cap excludes the untouched reference. Probe one extra *distinct* graph
@@ -164,6 +172,14 @@ def enumerate_rewrites(programs, *, fuse_edges, projections, max_variants, algeb
         if algebra:
             roots.append(default)
             seen.add(key)
+    if algebra and projections and reciprocal:
+        if len(candidates) == max_variants:
+            return reference, candidates, True
+        # Isolate this backend on the original blocks. It must not get
+        # credit for edits to skipped paths or depend on any other rewrite.
+        paired = replace(reference, grouped=True, reciprocal=True, sites=(("rbf", "reciprocal_projection"),))
+        candidates.append(paired)
+        emitted.add(paired.identity())
     if strategy == "coverage":
         for alt in _coverage(roots, default, fuse_edges, algebra):
             key = alt.identity()
@@ -270,6 +286,7 @@ def explain_rewrites(core, *, max_variants=DEFAULT_MAX_VARIANTS, algebra=False, 
         programs,
         fuse_edges=fuse_edges,
         projections=bool(layers.projections) and not layers.boundary_projection,
+        reciprocal=algebra and reciprocal_eligible(core, layers.projections, layers.projection_fields),
         max_variants=max_variants,
         algebra=algebra,
         search_strategy=strategy,

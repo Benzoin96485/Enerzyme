@@ -1,44 +1,49 @@
-"""Declarative message passing for Enerzyme's native Core and layer stack."""
+"""Declarative message passing. Load optional analyses only when called."""
 
-from .core import build_recipe
-from .ir import check_recipe, load_recipe
-from .search import explain_rewrites
-from .fixed import freeze_block, freeze_recipe
-from .contractions import explain_contractions
-from .symmetry import analyze_symmetry, require_symmetry, symmetry_obligations
-from .derivatives import require_gradient_consistency, softmax_shift_bound
-from .response import measure_force_response
-from .roundoff import analyze_roundoff
-from .preservation import analyze_rewrites, require_rewrites, verify_rewrite
-from .search_preservation import analyze_search_space
-from .rotation_bounds import compile_rotation_bounds
-from .grid_response import measure_grid_response
-from .precision_report import format_precision_report, measure_precision
-from .rotation_risk import measure_rotation_risk, rotation_pairs
+from importlib import import_module
 
-__all__ = [
-    "analyze_symmetry",
-    "analyze_rewrites",
-    "analyze_roundoff",
-    "analyze_search_space",
-    "require_rewrites",
-    "verify_rewrite",
-    "build_recipe",
-    "check_recipe",
-    "compile_rotation_bounds",
-    "explain_rewrites",
-    "explain_contractions",
-    "load_recipe",
-    "measure_force_response",
-    "measure_grid_response",
-    "measure_precision",
-    "measure_rotation_risk",
-    "rotation_pairs",
-    "format_precision_report",
-    "require_symmetry",
-    "require_gradient_consistency",
-    "softmax_shift_bound",
-    "symmetry_obligations",
-    "freeze_block",
-    "freeze_recipe",
-]
+
+_EXPORTS = {
+    "analyze_rewrites": "preservation",
+    "analyze_roundoff": "roundoff",
+    "analyze_search_space": "search_preservation",
+    "analyze_symmetry": "symmetry",
+    "build_recipe": "core",
+    "calibrate_continuity": "contacts",
+    "check_recipe": "ir",
+    "compile_rotation_bounds": "rotation_bounds",
+    "explain_continuity": "continuity",
+    "explain_contractions": "contractions",
+    "explain_rewrites": "search",
+    "format_precision_report": "precision_report",
+    "freeze_block": "fixed",
+    "freeze_recipe": "fixed",
+    "load_recipe": "ir",
+    "local_energy_forces": "locality",
+    "measure_force_response": "response",
+    "measure_grid_response": "grid_response",
+    "measure_precision": "precision_report",
+    "measure_rotation_risk": "rotation_risk",
+    "require_center_local": "locality",
+    "require_gradient_consistency": "derivatives",
+    "require_rewrites": "preservation",
+    "require_symmetry": "symmetry",
+    "rotation_pairs": "rotation_risk",
+    "softmax_shift_bound": "derivatives",
+    "symmetry_obligations": "symmetry",
+    "verify_rewrite": "preservation",
+}
+
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name):
+    if name not in _EXPORTS:
+        raise AttributeError(name)
+    value = getattr(import_module(f".{_EXPORTS[name]}", __name__), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()).union(__all__))
