@@ -13,6 +13,10 @@ from ..nn.md_kernels import GATHER_SCHEDULES, _product_event, channel_kernel_ena
 from ..ops.scatter import gather_sender, scatter_sum
 
 
+class RetryProducts(Exception):
+    """A site declined inside a measured group. Discard the partial result."""
+
+
 class Path(NamedTuple):
     left: int
     angular: int
@@ -413,6 +417,9 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, s
         return
     planned = budget is not None
     schedule = schedule if planned else channel_schedule()
+    grouped = schedule == "grouped" and x.device.type == "cpu"
+    if grouped and index is not None:
+        schedule = "bmm"
     bmm = schedule == "bmm"
     if (bmm and index is None) or (index is not None and schedule == "direct"):
         return
@@ -431,8 +438,13 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, s
             rows = torch.where(source < 0, source + len(x), source)
         if portable or direct:
             result = _analytic_channels(tp, x, y, weights, budget, direct=direct, rows=rows, python_index=python_index)
+            shared_right = grouped and result is None and weights is not None
+            if shared_right:
+                from ._grouped_product import grouped_product
+
+                result = grouped_product(tp, x, y, weights, budget)
             if result is not None:
-                _product_event(int(direct))
+                _product_event(int(direct), shared_right=shared_right)
         else:
             result = _accelerated(tp, x, y, weights, index, size, rows, budget, schedule, post_scale)
         if result is not None:
@@ -444,11 +456,13 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, s
 
 
 def product_sum(tp, x, y, weights, index, size, source=None, *, python_index=True, budget=None, schedule="joint",
-                post_scale=None):
+                post_scale=None, atomic=False):
     """Keep the literal layer and sum for unsupported layouts and ordinary calls."""
     result = _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, schedule, post_scale)
     if result is not None:
         return result
+    if atomic:
+        raise RetryProducts
     if source is not None:
         x = x[source] if python_index else gather_sender(x, source)
     message = tp(x, y, weights)
@@ -592,7 +606,8 @@ def _analytic_channels(layer, x, y, weights, budget, *, direct, rows, python_ind
     return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=-1)
 
 
-def channel_product(tp, x, y, weights=None, *, budget=None, schedule="joint", right_index=None, python_index=False):
+def channel_product(tp, x, y, weights=None, *, budget=None, schedule="joint", right_index=None, python_index=False,
+                    atomic=False):
     """Row-local channel product, optionally reading a private endpoint."""
     def gather():
         return y[right_index] if python_index else gather_sender(y, right_index)
@@ -604,6 +619,8 @@ def channel_product(tp, x, y, weights=None, *, budget=None, schedule="joint", ri
     result = _maybe_fused(tp, x, other, weights, None, len(x), rows, python_index, budget, schedule)
     if result is not None:
         return result
+    if atomic:
+        raise RetryProducts
     if rows is not None:
         other = gather()
     return tp(x, other) if weights is None else tp(x, other, weights)

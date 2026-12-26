@@ -48,10 +48,11 @@ def _difference(ref, out):
     for k, value in ref.items():
         if value.shape != out[k].shape or not torch.isfinite(out[k]).all() or not torch.isfinite(value).all():
             raise ValueError(f"Incompatible or nonfinite {k}.")
-        d = (out[k] - value).abs()
-        norm = value.double().norm().item()
-        result[k] = dict(max_abs=d.max().item(), max_scaled=(d / (1 + value.abs())).max().item(),
-                         reference_norm=norm, error_norm=d.double().norm().item())
+        d = (out[k].double() - value.double()).abs()
+        scaled = d / (1 + value.double().abs())
+        result[k] = dict(max_abs=d.max().item(), max_scaled=scaled.max().item(), components=d.numel(),
+                         outside_1e_4=int((scaled > 1.e-4).sum()), worst_index=scaled.argmax().item(),
+                         reference_norm=value.double().norm().item(), error_norm=d.norm().item())
     return result
 
 
@@ -120,6 +121,12 @@ def _capture(steps, net, batch, upstream, publisher, schedule):
     return setups
 
 
+def _check_cpu_schedule(schedule, dispatch):
+    if (not dispatch["attempts"] or dispatch["attempts"] != dispatch["executed"]
+            or (schedule == "grouped" and not dispatch.get("shared_right"))):
+        raise ValueError(f"Incomplete CPU {schedule} dispatch {dispatch}")
+
+
 def _tiles(args, net, batch):
     """Hold the product schedule and joint derivative fixed as the tile budget changes."""
     from enerzyme.models.mp.calibration import _snapshot, compare_snapshots
@@ -158,8 +165,8 @@ def _tiles(args, net, batch):
             if cuda:
                 torch.cuda.synchronize(device)
             elapsed = (perf_counter() - start) * 1e3
-        if args.schedule == "bmm" and (not dispatch["attempts"] or dispatch["attempts"] != dispatch["executed"]):
-            raise ValueError(f"Incomplete CPU bmm dispatch {dispatch}")
+        if not cuda and args.schedule in ("bmm", "grouped"):
+            _check_cpu_schedule(args.schedule, dispatch)
         if index >= 0:
             row["times"].append(elapsed)
             if cuda:
@@ -193,11 +200,22 @@ def _tiles(args, net, batch):
     return {"plain" if k is None else str(k): v for k, v in rows.items()}
 
 
+def _cpu_step(joint, schedule):
+    def run():
+        with channel_product_kernels(schedule) as dispatch:
+            result = joint()
+        _check_cpu_schedule(schedule, dispatch)
+        run.dispatch = dispatch
+        return result
+    return run
+
+
 def _pair(args, net, batch, upstream, name):
     fields = _step_fields(_port_fields(batch), True)
     _validate_stress_batch(fields)
     device = fields["Ra"].device
-    steps = {route: _step(net, fields, route == "joint", name == _FLASH) for route in ("separate", "joint")}
+    per_atom = getattr(args, "per_atom", False)
+    steps = {r: _step(net, fields, r == "joint", name == _FLASH, per_atom=per_atom) for r in ("separate", "joint")}
     if args.md_kernels:
         def md():
             with md_inference_kernels(), channel_product_kernels(args.schedule) as dispatch:
@@ -206,16 +224,10 @@ def _pair(args, net, batch, upstream, name):
             return result
 
         steps["md"] = md
-    elif args.schedule == "bmm":
-        def bmm():
-            with channel_product_kernels("bmm") as dispatch:
-                result = steps["joint"]()
-            if not dispatch["attempts"] or dispatch["attempts"] != dispatch["executed"]:
-                raise ValueError(f"Incomplete CPU bmm dispatch {dispatch}")
-            bmm.dispatch = dispatch
-            return result
-
-        steps["bmm"] = bmm
+    elif device.type == "cpu" and args.schedule in ("bmm", "grouped"):
+        steps["bmm"] = _cpu_step(steps["joint"], "bmm")
+        if args.schedule == "grouped":
+            steps["grouped"] = _cpu_step(steps["joint"], "grouped")
     for key, evaluator in upstream.items():
         steps[key] = lambda call=evaluator: call(batch)
     first = {}
@@ -234,7 +246,8 @@ def _pair(args, net, batch, upstream, name):
     times = {k: [] for k in steps}
     memory = {k: [] for k in steps}
     delta = {k: [] for k in steps}
-    ref = active = None
+    ref = active = receiver = None
+    against_bmm = []
     for key in [*steps, *reversed(steps)]:
         stats = {}
         _, _, result = measure_steps(steps[key], device, args.repeats, warmup=args.warmup,
@@ -248,6 +261,10 @@ def _pair(args, net, batch, upstream, name):
             if not active or active != tuple(grads):
                 raise ValueError("Empty or different parameter gradient sets.")
             snapshot["grad"] = torch.cat([g.detach().cpu().flatten() for g in grads.values()])
+        if key == "bmm" and "grouped" in steps and receiver is None:
+            receiver = snapshot
+        if key == "grouped":
+            against_bmm.append(_difference(receiver, snapshot))
         if ref is None:
             ref = snapshot
         else:
@@ -258,8 +275,11 @@ def _pair(args, net, batch, upstream, name):
               for k, t in times.items()}
     if args.md_kernels:
         report["md"].update(schedule=args.schedule, forward_dispatch=md.dispatch)
-    elif args.schedule == "bmm":
-        report["bmm"].update(schedule=args.schedule, forward_dispatch=bmm.dispatch)
+    for k in ("bmm", "grouped"):
+        if k in steps:
+            report[k].update(schedule=k, forward_dispatch=steps[k].dispatch)
+    if against_bmm:
+        report["grouped"]["against_bmm"] = against_bmm
     return report
 
 
@@ -272,6 +292,8 @@ def main():
     parser.add_argument("--mp-variables", type=Path, help="variables exported with the MP reference")
     parser.add_argument("--native", action="store_true")
     parser.add_argument("--train", action="store_true")
+    parser.add_argument("--per-atom", action="store_true",
+                        help="square energy per atom in the loss and retain the total energy in reports")
     parser.add_argument("--schedule", choices=CHANNEL_SCHEDULES, default="joint")
     parser.add_argument("--tile", type=int, nargs="+", help="compare OAM receiver budgets with per-atom energy loss")
     parser.add_argument("--md-kernels", action="store_true", help="also measure MD kernels on CUDA in evaluation mode")
@@ -284,6 +306,8 @@ def main():
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=10)
     args = parser.parse_args()
+    if args.per_atom and not args.train:
+        parser.error("--per-atom requires --train.")
     if min(args.repeats, args.warmup) < 1 or min(args.frames) < 0:
         parser.error("Use positive counts and nonnegative frame indices.")
     if len(set(args.frames)) != len(args.frames) or len(set(args.cells)) != len(args.cells):
@@ -298,9 +322,9 @@ def main():
     if args.tile and (args.repeats < 2 or name != _FLASH or args.native or args.md_kernels
                       or args.ggnn or args.replay or min(args.tile) < 1 or len(set(args.tile)) != len(args.tile)):
         parser.error("Use at least two repeats and distinct positive budgets on bound OAM without MD, GGNN or replay.")
-    if args.schedule == "bmm":
+    if args.schedule == "bmm" or (args.schedule == "grouped" and args.device == "cpu"):
         if args.device != "cpu" or name != _FLASH:
-            parser.error("Use bmm for CPU OAM comparisons.")
+            parser.error("Use CPU product schedules for OAM comparisons.")
     elif args.schedule != "joint" and (name != _FLASH or not (args.md_kernels or args.tile)):
         parser.error("Product schedules require OAM and --md-kernels or --tile.")
     if args.replay and (name != _FLASH or not args.md_kernels):
@@ -335,6 +359,8 @@ def main():
             info = dict(model=name, release=digest, device=args.device, torch=torch.__version__,
                         gpu=torch.cuda.get_device_name() if args.device == "cuda" else None,
                         threads=torch.get_num_threads(), training=args.train, native=args.native, **extra)
+            if args.train:
+                info["energy_loss"] = "per_atom" if args.per_atom or args.tile else "total"
             print(json.dumps(dict(**key, **info, results=rows), allow_nan=False), flush=True)
 
 

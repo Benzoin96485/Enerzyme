@@ -359,6 +359,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                 return call(product_sum, (tp, *nodes, *sums[products[op.name]], source), options)
             if (not attribute and channels and (kind == "channel_product" or
                     kind == "irreps_channelwise" and literal["mode"] == "uuu")):
+                from ..equivariant._grouped_product import shared_right
                 from ..equivariant.product_sum import analytic_paths, channel_product
                 from .products import coupling
 
@@ -368,6 +369,8 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                     tp = module(factory, name=name, attribute=True)
                     result = call(channel_product, (tp, *nodes))
                     result.meta["analytic_uuu"] = bool(simple)
+                    if not simple and shared_right(product.left, product.right, product.output, product.paths):
+                        result.meta["grouped_uuu"] = True
                     if simple:
                         local_products.append(result)
                     return result

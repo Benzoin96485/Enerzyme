@@ -216,6 +216,10 @@ def test_equivariant_replay_and_hooks(name):
     if name == "equflashv2":
         # CPU schedules are added after the source rewrite inspection.
         assert lowered["candidates"].pop(0)["operations"] == ["bmm_channel_products"]
+        grouped = lowered["candidates"].pop(0)
+        assert grouped["operations"] == ["grouped_channel_products"]
+        assert any(".channel_product" in site for site in grouped["sites"])
+        assert any(".product_sum" in site for site in grouped["sites"])
     assert lowered == explain_rewrites(bound, **search)
     with trace_fusions() as events:
         evaluate(bound, batch)
@@ -224,7 +228,7 @@ def test_equivariant_replay_and_hooks(name):
     if name == "equiformer":
         candidates.append([operation, "radial_projection"])
     else:
-        candidates.append(["bmm_channel_products"])
+        candidates.extend([["bmm_channel_products"], ["grouped_channel_products"]])
     for expected in candidates:
         row = next(r for r in events if sorted(r["workload"].get("operations", [])) == sorted(expected))
         record = dict(row, verified=True, plain_ms=[2.0] * 3, candidate_ms=[1.0] * 3, first_ms=1.0)
@@ -394,3 +398,43 @@ def test_graph_drop_path_in_coordinate_vjp(name):
         _check(native, bound, batch, compiled=True)
     finally:
         torch.compiler.reset()
+
+
+@pytest.mark.parametrize("layout", ["bmm", "grouped"])
+def test_cpu_channel_policy_does_not_mix_unverified_sites(layout):
+    from enerzyme.diagnostics.harness import make_batch, random_molecules
+
+    _, bound = _pair("equflashv2")
+    # Both 6 Å graphs have 12 receivers and 72 directed edges. Unequal
+    # receiver degrees change only the live packing at the guard.
+    ring = make_batch(random_molecules(108, [12]))
+    angle = 2 * torch.pi * torch.arange(12, dtype=torch.double) / 12
+    ring["Ra"] = 3.9 * torch.stack((angle.cos(), angle.sin(), .05 * (3 * angle).sin()), 1)
+    pos = torch.randn(12, 3, dtype=torch.double, generator=torch.Generator().manual_seed(92))
+    distances = torch.pdist(pos).sort().values
+    uneven = dict(ring, Ra=pos * (12 / (distances[35] + distances[36])))
+    search = dict(algebra=True, max_variants=2)
+    policy = FusionPolicy(**search)
+    compile_layers(bound, policy=policy)
+    with trace_fusions() as choices:
+        evaluate(bound, ring)
+    expected = evaluate(bound, uneven)
+    gradients = [p.grad for p in bound.parameters()]
+    choice, = (row for row in choices if row["workload"].get("operations") == [f"{layout}_channel_products"])
+    policy._trial = choice["workload"]
+    with trace_fusions() as trial:
+        evaluate(bound, ring)
+    accepted, = (r for r in trial if r["workload"] == choice["workload"])
+    assert accepted["selected"]
+    limit = accepted["backend_workspace_bytes"]
+    record = dict(accepted, verified=True, plain_ms=[2.] * 3, candidate_ms=[1.] * 3, first_ms=1.)
+    profile = dict(format=FORMAT, records=[record], **search)
+    compile_layers(bound, policy=FusionPolicy(profile, workspace_bytes=limit))
+
+    with trace_fusions() as replay:
+        actual = evaluate(bound, uneven)
+    row, = (r for r in replay if r["workload"] == choice["workload"])
+    assert not row["selected"] and row["reason"] == "backend declined"
+    assert row["backend_workspace_bytes"] > limit
+    torch.testing.assert_close(actual, expected, rtol=0., atol=0.)
+    torch.testing.assert_close([p.grad for p in bound.parameters()], gradients, rtol=0., atol=0.)

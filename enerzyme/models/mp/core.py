@@ -242,6 +242,11 @@ class ComposableCore(BaseFFCore):
         ctx = self.context(inputs)
         if not torch.compiler.is_compiling() and (plan := getattr(self, "layer_plan", None)) is not None:
             plan.prepare(self, ctx)
+            if ctx.cache.get("_atomic_products"):
+                return plan.run_products(self, inputs, ctx)
+        return self._run_core(inputs, ctx)
+
+    def _run_core(self, inputs, ctx):
         if getattr(self, "_precision_steps", None) is not None:
             from .precision_core import execute_span
             return execute_span(self, inputs, ctx)

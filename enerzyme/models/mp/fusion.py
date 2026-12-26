@@ -422,7 +422,7 @@ class LayerPlan:
                     return layer._forward(state, extra_inputs={"_projected": values[0]}), values[1]
         return layer(state), None
 
-    def prepare(self, model, ctx):
+    def prepare(self, model, ctx, *, reference=False):
         if self.receiver_plan is not None:
             self.receiver_plan.prepare(model, ctx)
             return
@@ -431,7 +431,10 @@ class LayerPlan:
         if self.projections and md_edge_limit(ctx.num_edges):
             return
         if self.recipe_search is not None:
-            execution = self.recipe_search.choose(model, ctx, self.policy)
+            search = self.recipe_search
+            execution = search.reference if reference else search.choose(model, ctx, self.policy)
+            if execution.atomic_products:
+                ctx.cache["_atomic_products"] = True
             if execution.grouped and not self._project_recipe(model, ctx):
                 declined("recipe_contractions")
                 execution = self.recipe_search.reference
@@ -466,6 +469,21 @@ class LayerPlan:
                 ctx.cache["_projection_group"] = True
                 for m, output in zip(modules, outputs):
                     ctx.cache[projection_key(m, source)] = output
+
+    def run_products(self, model, inputs, ctx):
+        """Only return the measured CPU plan or the complete reference graph."""
+        from .equivariant.product_sum import RetryProducts
+
+        # Identical graph sizes can require different receiver padding.
+        # A late refusal must also discard successful earlier rewrites.
+        rng = torch.get_rng_state()
+        try:
+            return model._run_core(inputs, ctx)
+        except RetryProducts:
+            torch.set_rng_state(rng)
+        fresh = model.context(inputs)
+        self.prepare(model, fresh, reference=True)
+        return model._run_core(inputs, fresh)
 
     def _project(self, model, source, x, nodes, modules):
         if self.policy is not None and not self.policy.considering("radial_projection"):

@@ -55,6 +55,7 @@ class Execution:
     per_slot: int = 0
     node_local: bool = False
     edge_kernel: bool = False
+    atomic_products: bool = False
 
     def workspace(self, ctx, layout, *, nodes=None):
         # Additional table, projected and packed values. CUDA calibration
@@ -481,6 +482,13 @@ class RecipeSearch:
                 node_graphs.add(key["graph_id"])
             if c.edge_kernel and plain_rows:
                 edge_kernels.add(key["graph_id"])
+            if c.atomic_products:
+                # A late value/packing guard can request one clean replay.
+                # Never duplicate hooks or training updates to running stats.
+                if any(not can_inline(m) for owner in (model.embed, model.head) for m in owner.modules()):
+                    continue
+                if model.training and any(getattr(m, "track_running_stats", False) for m in model.modules()):
+                    continue
             workspace = c.workspace(ctx, layout, nodes=nodes)
             if wide_steps is not None:
                 # A mixed block schedule can use eight bytes per element
@@ -516,16 +524,26 @@ def _channel_choice(reference, budget, schedule, *, cuda):
     rule = "channel_products" if schedule == "joint" else schedule + "_channel_products"
     sites, code = [], []
     gated = False
+    # On CPU, group row products sharing a right factor together with
+    # the packed receiver schedule. Keep the receiver-only trial too.
+    grouped_cpu = schedule == "grouped" and not cuda
+    atomic = grouped_cpu or schedule == "bmm"
 
     def channel_node(n):
+        if grouped_cpu:
+            return n.op == "call_function" and (n.target is product_sum or n.meta.get("grouped_uuu", False))
         if schedule == "bmm":
             return n.op == "call_function" and n.target is product_sum
         return (n.op == "call_function" and n.target in (channel_product, product_sum)
                 and ((cuda and schedule != "direct") or n.meta.get("analytic_uuu", False)))
 
-    if schedule not in ("joint", "direct") and not any(
+    nodes = (n for block in reference.blocks for n in block.fn.graph.nodes)
+    if grouped_cpu:
+        if not any(n.meta.get("grouped_uuu", False) for n in nodes):
+            return
+    elif schedule not in ("joint", "direct") and not any(
         channel_node(n) and n.target is product_sum and (schedule not in GATHER_SCHEDULES or n.args[-1] is not None)
-        for block in reference.blocks for n in block.fn.graph.nodes
+        for n in nodes
     ):
         return
     for index, block in enumerate(reference.blocks):
@@ -538,8 +556,10 @@ def _channel_choice(reference, budget, schedule, *, cuda):
         for n in graph.nodes:
             if channel_node(n):
                 n.kwargs = dict(n.kwargs, budget=budget)
+                if atomic:
+                    n.kwargs = dict(n.kwargs, atomic=True)
                 gated |= "post_scale" in n.kwargs
-                if n.target is product_sum or schedule == "direct":
+                if grouped_cpu or n.target is product_sum or schedule == "direct":
                     n.kwargs = dict(n.kwargs, schedule=schedule)
                 sites.append(f"block{index}.{n.name}:{rule}")
         code.append(replace(block, fn=fx.GraphModule(block.fn, graph)))
@@ -547,7 +567,7 @@ def _channel_choice(reference, budget, schedule, *, cuda):
         return
     version = "v2" if gated else "v1"
     key = sha256((reference.key["graph_id"] + f"/{rule}/{version}").encode()).hexdigest()
-    return replace(reference, blocks=tuple(code), node_local=False, edge_kernel=True,
+    return replace(reference, blocks=tuple(code), node_local=False, edge_kernel=True, atomic_products=atomic,
                    key=dict(graph_id=key, operations=[rule], sites=sites))
 
 
@@ -637,9 +657,9 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         cuda = any(p.is_cuda and p.dtype == torch.float32 for p in model.parameters())
         layouts = CUDA_CHANNEL_SCHEDULES if cuda else ("joint",)
         if not cuda and all(p.device.type == "cpu" for p in model.parameters()):
-            layouts += ("bmm",)
+            layouts += ("bmm", "grouped")
         for layout in layouts:
-            if layout == "grouped" and not _mixed_shapes(model):
+            if layout == "grouped" and cuda and not _mixed_shapes(model):
                 continue
             trial = _channel_choice(baseline, workspace_bytes, layout, cuda=cuda)
             if trial is not None:

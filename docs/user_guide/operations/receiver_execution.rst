@@ -651,8 +651,8 @@ operation. Single edges that feed another consumer must stay available.
 Look for ``bmm_channel_products`` in the decisions. For a workspace
 refusal, compare ``workspace_bytes`` (static) and
 ``backend_workspace_bytes`` (observed layout estimate) with the budget.
-The guard applies at a contraction site. A larger site can be reached
-after the first refusal. Measure the process peak separately. A larger
+The guard applies at a contraction site. A refusal can occur after
+earlier sites ran. Measure the process peak separately. A larger
 budget can admit a timing trial even if the original path still wins.
 For a direct experiment, use ``channel_product_kernels("bmm")`` and
 check that ``executed == attempts > 0``. That manual choice bypasses
@@ -670,6 +670,51 @@ ordinary FP32. The two higher precision runs also used a full FP64
 reference. See the
 `matched comparisons <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/benchmarks/architectures/README.md#cpu-receiver-contractions>`_
 for larger systems.
+
+Group dynamic channel products with a common right input
+---------------------------------------------------------
+
+A channel-preserving coupling (e3nn ``uuu``) can depend on a
+different weight for every row and channel. Write :math:`p=(i,j,k)`
+for a path from input slots :math:`i,j` to a distinct output slot
+:math:`k`. For row :math:`r`, channel :math:`u`, angular indices
+:math:`a,b,c`, path scale :math:`s_p` and a live coupling table
+:math:`C_p` the operation is
+
+.. math::
+
+   Z^{(k)}_{ruc}=s_p w_{rup}\sum_{a,b}
+       X^{(i)}_{rua} Y^{(j)}_{rub} C_{p,abc}.
+
+When several paths use the same input pair, concatenate their
+coefficient matrices along the output dimension. For several left
+inputs sharing the same right slot, form one outer product
+
+.. math::
+
+   \operatorname{cat}_i X^{(i)} \otimes Y^{(j)}
+     = \operatorname{cat}_i\left(X^{(i)}\otimes Y^{(j)}\right).
+
+A block diagonal matrix maps each part to its own outputs. Apply the
+row weights in instruction order and put the pieces back in output
+order. This saves launches of small products at the cost of multiplying
+by some zeros. Live coefficients are read on each call, including
+after a checkpoint reload. Scalar and vector paths can use the
+direct dot, cross or scalar product. The implementation checks the
+range of the intermediate projection before moving a small weight
+past it.
+
+With ``--algebra``, a CPU program with these paths can try
+``grouped_channel_products`` alongside ``bmm_channel_products``.
+The former also packs receiver sums when present. A job with several
+sites can encounter an unexpectedly expensive receiver layout late
+in the step. For example, two 12-atom, 72-edge inputs can have
+different maximum degrees. If any selected site refuses its live
+inputs, the measured CPU plan discards partial work and reruns the
+reference core. A manual ``channel_product_kernels("grouped")``
+experiment keeps site-by-site fallback. Inspect ``shared_right`` as
+well as the total execution count. The CUDA schedule of the same
+name uses a different kernel and requires its own measurements.
 
 Choose settings on the deployment target
 ----------------------------------------

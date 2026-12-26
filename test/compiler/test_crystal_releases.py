@@ -86,6 +86,21 @@ def test_cpu_product_benchmark_counts_dispatch_and_checks_stress_gradients(tmp_p
     other = load_model("schnet", init_seed=39, dtype=torch.float32)
     with pytest.raises(ValueError, match="Incomplete CPU bmm"):
         bench_periodic._pair(args, other, graph, {}, release._FLASH)
+    args.schedule = "grouped"
+    with pytest.raises(ValueError, match="Incomplete CPU grouped"):
+        bench_periodic._pair(args, net, graph, {}, release._FLASH)  # receiver products only
+    dynamic = load_model(spec.parents[1] / "recipe_equflashv2.yaml", init_seed=17, dtype=torch.float32).train()
+    args.per_atom = True
+    runs = bench_periodic._pair(args, dynamic, graph, {}, release._FLASH)
+    assert runs["bmm"]["forward_dispatch"]["executed"] > 0
+    trial = runs["grouped"]
+    assert len(trial["against_bmm"]) == 2
+    for comparison in trial["against_bmm"]:
+        assert comparison["grad"]["components"] > 1
+        assert all(v["outside_1e_4"] == 0 for v in comparison.values())
+    assert 0 < trial["forward_dispatch"]["shared_right"] < trial["forward_dispatch"]["executed"]
+    for delta in trial["differences"]:
+        assert max(d["max_scaled"] for d in delta.values()) < 1.e-4
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
