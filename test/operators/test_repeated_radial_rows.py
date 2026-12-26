@@ -199,3 +199,59 @@ def test_native_selects_one_measured_projection_and_declines_changed_pairs(train
         assert not ordinary["selected"] and not skipped["selected"] and skipped["reason"] == "backend declined"
         compile_layers(model, enabled=False)
         torch.testing.assert_close(actual, step()[0])
+
+
+@pytest.mark.parametrize("path", ["static", "full", "reciprocal"])
+def test_late_hook_may_edit_a_later_projection(path):
+    from enerzyme.models.mp import fusion
+    from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
+    from enerzyme.models.pipeline import build_model
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(13)
+        model = build_model("schnet", verbose=0).double().train()
+    atoms = torch.tensor([6, 8, 1, 1])
+    xyz = torch.tensor([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], dtype=torch.float64)
+    i, j = torch.where(~torch.eye(len(atoms), dtype=torch.bool))
+    bias = model.blocks[-1].message.filter[0].bias
+    original = bias.detach().clone()
+
+    def step():
+        with torch.no_grad():
+            bias.copy_(original)
+        model.zero_grad(set_to_none=True)
+        with trace_fusions() as events:
+            out = model(dict(Za=atoms, Ra=xyz.clone().requires_grad_(), idx_i=i, idx_j=j))
+            (out["E"].square().mean() + out["Fa"].square().mean()).backward()
+        return (out["E"].detach(), out["Fa"].detach(), tuple(p.grad for p in model.parameters())), events
+
+    policy = None
+    if path != "static":
+        fusion.compile_layers(model, policy=FusionPolicy(algebra=True))
+        with patch.object(fusion, "_projection_barrier", side_effect=AssertionError("unselected plan")):
+            _, events = step()
+        event, = (e for e in events if e["workload"]["rule"] == "radial_projection"
+                  and e["workload"].get("reciprocal", False) == (path == "reciprocal"))
+        row = dict(event, verified=True, plain_ms=[2.] * 3, candidate_ms=[1.] * 3, first_ms=1.)
+        policy = FusionPolicy(dict(format=FORMAT, algebra=True, records=[row]))
+    fusion.compile_layers(model, policy=policy)
+
+    # This callback is outside both the filter and the message subtree.
+    def edit_later_bias(*_):
+        with torch.no_grad():
+            bias.add_(1)
+
+    with patch.object(fusion, "project_radial_group", wraps=fusion.project_radial_group) as project:
+        with model.blocks[0].aggregate.register_forward_pre_hook(edit_later_bias):
+            actual, events = step()
+            assert not any(e["selected"] for e in events)
+            if policy is not None:
+                assert sum(e["reason"] == "backend declined" for e in events) == 1
+            project.assert_not_called()
+        _, events = step()
+        project.assert_called_once()
+        assert any(e["selected"] for e in events) == (path != "static")
+    fusion.compile_layers(model, enabled=False)
+    with model.blocks[0].aggregate.register_forward_pre_hook(edit_later_bias):
+        reference, _ = step()
+    torch.testing.assert_close(actual, reference, rtol=0, atol=0)

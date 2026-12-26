@@ -26,7 +26,7 @@ from .basis.envelope import CUTOFF_REGISTER
 from .block import InteractionBlock
 from .dataflow import layer_flow as _layer_flow
 from .fusion_cost import FusionPolicy, declined, program_signature, run_kernel
-from .nn.guards import can_inline
+from .nn.guards import can_inline, has_forward_override
 from .nn.md_kernels import allow_eager_kernels, md_edge_limit
 from .nn.radial_projection import project_radial_group, projection_key, reciprocal_projection_bytes
 
@@ -130,6 +130,21 @@ def _radial_groups(model):
 
 def _basis_input(ctx, source):
     return ctx.rbf if source == "rbf" else ctx.inputs.get(source)
+
+
+def _projection_barrier(*roots):
+    """A callback before a later affine read can change its live parameters."""
+    # can_inline(model) already checked global hooks. Walk the live children
+    # without constructing qualified names or retaining modules in the plan.
+    pending = list(roots)
+    while pending:
+        module = pending.pop()
+        if module is None:
+            continue
+        if module._forward_pre_hooks or module._forward_hooks or has_forward_override(module):
+            return True
+        pending.extend(module._modules.values())
+    return False
 
 
 def _boundary_group(model):
@@ -532,6 +547,14 @@ class LayerPlan:
                 return None
             if choice == "reciprocal":
                 reciprocal = ctx.receiver, ctx.sender, nodes
+        # Recheck only on the selected path, including hooks added after planning.
+        roots = (model.pre_sequence[-1], model.embed) if self.boundary_projection else (
+            model.embed, model.blocks, model.head
+        )
+        if _projection_barrier(*roots):
+            if self.policy is not None:
+                declined("radial_projection")
+            return None
         outputs = project_radial_group(
             x,
             weights,
