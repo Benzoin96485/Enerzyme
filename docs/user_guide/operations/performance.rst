@@ -762,8 +762,8 @@ frames to check the choice.
 The Python equivalent is ``calibrate_layers(net, batch, algebra=True,
 edge_batch=other)``. Choose two representative inputs that **bracket**
 the expected number of edges after filtering. Reuse between those counts
-requires the live compiler to identify a channel kernel substitution
-or an edit local to edge rows. For the latter, the inputs and outputs of
+is available for channel kernels, separately checked dense receiver
+schedules and operations local to edge rows. For the last case, the inputs and outputs of
 **every changed operation on both sides** must be edge rows. Thus
 ``project_uvu`` alone can qualify. Adding ``sum_receiver`` to the
 edited region would mix domains and prevent reuse. Both endpoints
@@ -786,6 +786,91 @@ Check ``source_edges`` in the trace and look for ``between measured
 edge counts``. The benchmark includes :doc:`changing neighbor counts
 <receiver_execution>` with exact matches, interpolation and declined
 training runs. Neither option changes an edge, cutoff or weight.
+
+.. _polynomial-channels:
+
+Combine a channel product and a receiver sum
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A channel-preserving product has the same channel :math:`u` in all
+three representations. Its nonzero coefficients can be stored as
+tuples :math:`(a,b,p,c,\gamma)`. Here :math:`a,b,c` address angular
+components, :math:`p` identifies a coupling path, and :math:`\gamma`
+includes Clebsch–Gordan and normalization factors. For an edge row
+:math:`e` the corresponding map is
+
+.. math::
+
+   Z_{ecu}=\sum_{(a,b,p,c,\gamma)}
+      \gamma X_{eau}\,Y_{s(e)bu}\,W_{epu}.
+
+:math:`s(e)` may read the same row or gather a node. Shared weights
+use :math:`W_{epu}=W_{pu}`, and a path scalar also drops the :math:`u`
+index. The four slots enter the scalar pairing :math:`\langle G,Z\rangle`
+linearly. Exchanging a slot with the cotangent gives its pullback. For
+example,
+
+.. math::
+
+   \bar Y_{ibu} =
+     \sum_{e:s(e)=i}\sum_{(a,b,p,c,\gamma)}
+       \gamma X_{eau}\,W_{epu}\,G_{ecu}.
+
+Summing over :math:`e` also gives the shared weight derivative.
+The same exchange works when differentiating a force loss.
+``polynomial_channel_products`` specializes this sparse sum from
+the actual coefficient tables. It uses full-precision CUDA FP32,
+bounded program sizes and power-of-two channel counts through 256.
+Tables and generated programs are reused. Weights and edge inputs
+remain live. Deterministic execution replaces the atomic pullback at a
+gathered endpoint with a separate reduction.
+
+A second edit applies when a weighted angular lift feeds only a
+receiver sum. Write :math:`Y_i` for the padded matrix of harmonic
+rows at receiver :math:`i` and :math:`B_i` for the matching gate
+rows. The entries of the desired moment are
+
+.. math::
+
+   M_{i,\ell m,u} = \sum_{e:i(e)=i} Y_{e,\ell m} B_{e,\ell u}
+                  = (Y_i^\mathsf T B_i)_{\ell m,\,\ell u}.
+
+``receiver_moments_bmm`` keeps just the indicated blocks, or uses
+one common gate bank for all degrees. Zero padding does not change
+the sum. The implementation checks padding, operand magnitudes,
+hooks and workspace at run time. It can share packed harmonic rows
+within a call. It may decline on an uneven graph. A refusal at a later
+site discards earlier substitutions in that trial.
+
+Measure these two edits separately **and together**. A faster product
+can leave too little work to justify packing a small neighborhood.
+Pass ``--algebra --max-variants 8`` for the example below.
+Calibration records the combined program only after measuring that
+program. For the receiver matrix, transferring between two edge counts
+also requires the same live maximum receiver degree and a common,
+unrestricted edge layout. The two endpoints do not establish an error
+bound between them.
+
+To try a different angular degree in a standalone program, copy
+:file:`example/compiler/two_hop_channels.yaml`. Change
+``irreps_harmonics, 1`` to ``irreps_harmonics, 2``,
+``num_rbf: 32`` to ``num_rbf: 48``, and ``5C`` to ``9C``.
+This adds one radial bank for degree two and yields three scalar,
+four polar and two axial paths. Save it as :file:`rank_two.yaml`.
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe rank_two.yaml --dataset hcg-frames.npz \
+       --device cuda --dtype float32 --mode train --deterministic \
+       --frame 2 --edge-frame 6 --holdout 0 3 --test-frames 1 4 5 \
+       --algebra --max-variants 8 --workspace-mib 1024 \
+       --expected-calls 500 --repeats 8 --out rank_two.json
+
+For this run, the NPZ contains seven distinct HcgC frames with
+``R`` and ``z``. Use your own endpoint frames after examining their
+neighbor counts. Check ``independent_test.status`` and
+``independent_test.active_by_rule`` before quoting a speedup. A
+correct fallback on every frame establishes no acceleration.
 
 .. _angle-calibration:
 

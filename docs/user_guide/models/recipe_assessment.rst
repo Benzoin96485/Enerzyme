@@ -105,6 +105,13 @@ samples meet the limit and a guarantee is required for a supported
 fixed graph. Its cost and assumptions make it a poor first test of
 a new architecture.
 
+For a memory-limited training run, check ``local_energy_tiles`` in
+the JSON report. It answers a separate question about execution.
+If the typed dependencies and live pipeline permit it,
+:ref:`recompute atomic energies by receiver <local-energy-tiles>`.
+A second gather of a neighbor's pooled state can prevent that plan
+even when every symmetry and accuracy check passes.
+
 A specific design decision
 --------------------------
 

@@ -170,6 +170,109 @@ and numerical agreement before committing to a configuration. The
 edge budget is a target for the number of edges in a tile. Always
 check peak allocation separately from this count.
 
+.. _local-energy-tiles:
+
+Recompute the entire atomic energy
+----------------------------------
+
+A stronger condition lets a tile keep **all layers** of an atomic
+energy together. Ask whether removing the edges of every other receiver
+can change :math:`E_i`. The initial species of atom :math:`j` is still
+available at :math:`i`. An embedding updated by summing the edges of
+:math:`j` is no longer available there. Repeating the same block can
+therefore change the answer.
+
+.. code-block:: bash
+
+   enerzyme assess example/compiler/first_network.yaml
+   enerzyme assess allegro --block-backend recipe
+
+The JSON field ``local_energy_tiles`` reports eligibility for this
+execution method. It has no effect on quality limits. In the first
+example, change ``schedule: [exchange]`` to ``schedule: [exchange,
+exchange]`` in a copy and check again. The second use of ``sender``
+reads an already pooled state. Both programs are valid. Only the first
+can drop the other centers' neighborhoods. Reading the updated state at
+the **receiver** can remain local, as can an edge softmax normalized
+over that receiver's complete neighborhood.
+
+For a partition :math:`\{I_b\}` of all receivers let
+
+.. math::
+
+   E_b = \sum_{i\in I_b} E_i,\qquad
+   F_b = -\nabla_R E_b,\qquad
+   E = \sum_b E_b,\qquad F = \sum_b F_b.
+
+Each :math:`F_b` includes forces on **all** atoms. For any scalar loss
+of the totals, the parameter gradient is
+
+.. math::
+
+   \nabla_\theta \mathcal L =
+   \sum_b \left[
+     (\partial_\theta E_b)^\mathsf{T}\,\partial_E\mathcal L
+     + (\partial_\theta F_b)^\mathsf{T}\,\partial_F\mathcal L
+   \right].
+
+The first pass assembles the atomic energies in their original order
+and accumulates all force contributions. The usual energy reduction
+respects the batch. Backward recomputes one tile at a time using the
+adjoints of the **global** loss. Applying the force loss separately to
+each tile would lose cross terms on shared neighbors.
+
+.. code-block:: python
+
+   import torch
+   from enerzyme.certification import load_model
+   from enerzyme.models.mp.fusion import compile_layers
+   from enerzyme.models.mp.recipe import local_energy_forces, require_center_local
+
+   net = load_model("allegro", block_backend="recipe", init_seed=43,
+                    dtype=torch.float32).train()
+   compile_layers(net)
+   require_center_local(net)
+
+   def train_step(batch, energy, forces):
+       net.zero_grad(set_to_none=True)
+       pred = local_energy_forces(net, batch, tile_edges=131072)
+       loss = (pred["E"] - energy).square().mean()
+       loss = loss + (pred["Fa"] - forces).square().mean()
+       loss.backward()
+       return loss.detach()
+
+Pass a dictionary containing ``Ra``, ``Za``, ``idx_i``, ``idx_j``,
+``N`` and ``batch_seg`` with the same device and floating dtype as
+the model. Keep labels separate. Supply constant Cartesian ``offsets`` for
+periodic pairs. This call differentiates at fixed image offsets and
+rejects coordinate gradient hooks. Use the full model to differentiate
+a deformation of the cell. Each directed image stays with its receiver. An
+oversized neighborhood runs intact even if it exceeds ``tile_edges``.
+The function returns ``Ea``, ``E`` and ``Fa``. Keep the model,
+batch, hooks and mode fixed until backward finishes.
+
+The checks follow dependencies through the typed schedule, including
+additional state fields. They verify the input and output layers, the
+source symmetry contracts and the lowering used for this call. A
+frequency-scaled embedding gradient, for instance, can give identical
+forces and a different gradient after partitioning. The check rejects
+that configuration. This implementation accepts a narrow set of standard
+short-range layers and a static plan in eager training. Failure to
+verify a layer leaves the ordinary model available.
+
+On a V100 with 32 GiB, a 23,558-atom periodic DHFR water box had
+1,194,232 directed edges. For a two-layer Allegro model at
+:math:`\ell_{\max}=3`, neither full-graph training path fit in memory.
+With ``tile_edges=265000`` and the optional
+:ref:`polynomial channel schedule <polynomial-channels>`, the measured
+peak increase was 9.73 GiB. With 500,000 edges it was 18.15 GiB.
+The corresponding times were 1.71 and 1.70 seconds per energy, force and
+backward step. These exclude neighbor construction and the optimizer.
+On 13,241 atoms the full path fit and was faster. Choose tiles for
+memory pressure and measure the new operating point. See the
+`official controls and the FP64 check <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/benchmarks/architectures/allegro.md>`_
+for the gradient that disagreed in the full FP32 publisher run.
+
 Replay current neighbors
 ------------------------
 

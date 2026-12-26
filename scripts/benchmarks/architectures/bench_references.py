@@ -60,7 +60,7 @@ def _couplings(name, routes, dtype, seed, allegro_lmax=1):
             size = name if name == "allegro" else name[-1].upper()
             options = {"allegro_lmax": allegro_lmax} if name == "allegro" and allegro_lmax != 1 else {}
             ref, ours, pullback = adapter.models(size, dtype, seed=seed, **options)
-        nets = {k: (ours, pullback) for k in routes if k in ("recipe", *PRODUCTS)}
+        nets = {k: (ours, pullback) for k in routes if k in ("recipe", *PRODUCTS) or k.startswith("local")}
         if any(k.startswith("tile") or k in MOMENTS for k in routes):
             nets["recipe"] = ours, pullback
         if "oeq" in routes:
@@ -145,9 +145,17 @@ def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=
 
     net, pullback = models[route]
 
+    if route.startswith("local"):
+        from functools import partial
+        from enerzyme.models.mp.recipe import local_energy_forces
+
+        evaluate = partial(local_energy_forces, net, tile_edges=int(route[5:]))
+    else:
+        evaluate = net
+
     def step():
         net.zero_grad(set_to_none=True)
-        out = net({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
+        out = evaluate({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
         return finish(net, out["E"], out["Fa"])
 
     if route in TRIALS:
@@ -163,8 +171,9 @@ def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=
             return result
 
         return trial, net, pullback
-    if route in PRODUCTS or (route.startswith("tile") and tile_schedule):
-        schedule = tile_schedule if route.startswith("tile") else ("joint" if route == "products" else route)
+    tiled = route.startswith(("tile", "local"))
+    if route in PRODUCTS or (tiled and tile_schedule):
+        schedule = tile_schedule if tiled else ("joint" if route == "products" else route)
 
         def fused():
             with channel_product_kernels(schedule) as dispatch:
@@ -311,8 +320,14 @@ def _recover_reference(steps, rows, results):
         device = next(upstream.parameters()).device
         before = _ooms(device)
         try:
-            with torch.autograd.graph.save_on_cpu():
-                results[ref] = _arrays(fn(), upstream, identity)
+            def observe():
+                with torch.autograd.graph.save_on_cpu():
+                    results[ref] = _arrays(fn(), upstream, identity)
+
+            if ref == "cueq":
+                rows[ref]["offload_dispatch"] = _adapter("allegro").cueq_dispatch(upstream, observe)
+            else:
+                observe()
             rows[ref]["correctness_only"] = "saved tensors offloaded to CPU"
             break
         except RuntimeError as error:
@@ -358,10 +373,12 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                 if route.startswith("tile"):
                     row["receiver_plan"] = model.layer_plan.receiver_plan.describe()
                     row["tile_schedule"] = tile_schedule
+                if route.startswith("local"):
+                    row.update(local_edges=int(route[5:]), tile_schedule=tile_schedule)
                 if hasattr(fn, "events"):
                     if route in PRODUCTS:
                         _require_dispatch(route, fn.events, name)
-                    elif tile_schedule == "bmm":
+                    elif tile_schedule in ("bmm", "polynomial"):
                         _require_dispatch(tile_schedule, fn.events)
                     row["forward_dispatch"] = fn.events
             elif check_repeats:
@@ -458,6 +475,8 @@ def main():
                         help="FP64 GemNet-T diagnostic. Use the author's rounded constants on both sides.")
     parser.add_argument("--tile", action="append", default=[], metavar="EDGES[/KEEP]",
                         help="receiver edge budget and optional retained regions, e.g. 65536/0,2")
+    parser.add_argument("--local-edges", action="append", type=int, default=[], metavar="EDGES",
+                        help="train with complete local energies by receiver, one tile budget per run")
     parser.add_argument("--tile-schedule", choices=CHANNEL_SCHEDULES,
                         help="combine a channel schedule with each receiver tile run")
     parser.add_argument("--allegro-lmax", type=int, choices=(1, 2, 3), default=1,
@@ -476,6 +495,12 @@ def main():
                         help="after publisher OOM use host storage to check outputs outside timing, starting with upstream")
     args = parser.parse_args()
     args.routes.extend("tile" + spec for spec in args.tile)
+    local = [f"local{n}" for n in args.local_edges]
+    if local:
+        if (args.models != ["allegro"] or not args.train or min(args.local_edges) <= 0
+                or args.tile_schedule not in (None, "polynomial")):
+            parser.error("Use positive --local-edges with Allegro --train and optional --tile-schedule polynomial.")
+        args.routes.extend(local)
     if set(args.routes).intersection(MOMENTS) and (args.models != ["allegro"] or args.replay):
         parser.error("Use moment controls with eager Allegro.")
     if "angular_bmm" in args.routes and args.models != ["gemnet-t"]:
@@ -493,16 +518,16 @@ def main():
     if args.per_atom and not args.train:
         parser.error("--per-atom requires --train.")
     if args.replay:
-        if args.device != "cuda" or args.tile or "upstream" not in args.routes:
+        if args.device != "cuda" or args.tile or local or "upstream" not in args.routes:
             parser.error("--replay requires a CUDA comparison with upstream and no tiles.")
         if set(args.models) - set(COUPLINGS) and set(args.routes) != {"upstream", "recipe"}:
             parser.error("For molecular controls use --replay with the two default routes.")
-    if args.tile_schedule and not args.tile:
-        parser.error("--tile-schedule requires --tile")
+    if args.tile_schedule and not (args.tile or local):
+        parser.error("--tile-schedule requires --tile or --local-edges")
     if args.allegro_lmax != 1 and args.models != ["allegro"]:
         parser.error("Use --allegro-lmax only for Allegro.")
     if "allegro" in args.models:
-        choices = {"upstream", "recipe", "cueq", "polynomial", "moments"}
+        choices = {"upstream", "recipe", "cueq", "polynomial", "moments", *local}
         if args.allegro_lmax > 1 and args.device == "cuda" and args.dtype == "float32":
             choices.add("polynomial_moments")
         if args.allegro_lmax == 1:
@@ -511,7 +536,9 @@ def main():
             choices.add("grouped")
         if args.models != ["allegro"] or set(args.routes) - choices:
             parser.error("Run Allegro separately with " + ", ".join(sorted(choices)))
-        if {"cueq", "direct", "polynomial"}.intersection(args.routes) and (args.device != "cuda" or args.dtype != "float32"):
+        if ({"cueq", "direct", "polynomial"}.intersection(args.routes) or args.tile_schedule == "polynomial") and (
+            args.device != "cuda" or args.dtype != "float32"
+        ):
             parser.error("Use CUDA FP32 for direct, polynomial and cueq.")
     elif {"cueq", "direct", "polynomial"}.intersection(args.routes) or args.tile_schedule in ("direct", "polynomial"):
         parser.error("Use direct, polynomial and cueq in the Allegro comparison.")

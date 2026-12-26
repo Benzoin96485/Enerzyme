@@ -793,6 +793,17 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                   contracts=proof.checks, scope="source rules and requested observations only",
                   assumptions=proof.assumptions,
                   energy_scale=energy_scale, energy_shift=energy_shift)
+    if hasattr(model, "block_recipe") or getattr(model, "recipe_spec", None) is not None:
+        # A missing memory-saving schedule is independent of the quality
+        # gates. Check the live program without running a second model.
+        from ..models.mp.recipe import require_center_local
+
+        try:
+            require_center_local(model)
+        except ValueError as exc:
+            report["local_energy_tiles"] = dict(eligible=False, reason=str(exc))
+        else:
+            report["local_energy_tiles"] = dict(eligible=True, scope="whole receivers, eager E/F training")
     if precision_policy is not None:
         report["precision_policy"] = {k: precision_policy[k] for k in ("format", "selected", "policy_sha256")}
         report["precision_policy"]["scope"] = "Only the current assessment contributes to this verdict."
@@ -1092,6 +1103,11 @@ def _summary(report):
         f"{report['trainable_parameters']:,} trainable parameters",
         "  ".join(f"{k}={v['status']}" for k, v in report["contracts"].items()),
     ]
+    if tiles := report.get("local_energy_tiles"):
+        if tiles["eligible"]:
+            lines.append("  E/F training can use local_energy_forces with whole receiver neighborhoods.")
+        elif "aggregated sender" in tiles["reason"]:
+            lines.append("  " + tiles["reason"])
     if policy := report.get("precision_policy"):
         lines.append(f"Precision policy {policy['selected']}  {policy['policy_sha256'][:12]}  current assessment only")
     scale, shift = report["energy_scale"], report["energy_shift"]
