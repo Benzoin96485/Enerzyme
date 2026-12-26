@@ -1,6 +1,7 @@
 """Calibrate complete force steps on a synthetic control or a selected molecular graph."""
 
 import argparse
+from collections import Counter
 import json
 import math
 from pathlib import Path
@@ -35,17 +36,21 @@ def _transfer(data, device, dtype):
     }
 
 
-def _config_pipeline(path, ff_id):
-    """Build a new baseline without replaying another host's fusion profile."""
+def _baseline_pipeline(args):
+    """Probe a fresh baseline for either YAML flag, ignoring any deployed fusion plan."""
     from enerzyme.models.mp.recipe.ir import load_model_document
 
-    _, entry = load_model_document(path, ff_id)
-    if entry is None:
-        raise ValueError("--config needs a Modelhub document (use --recipe for a standalone recipe)")
-    params = entry.get("build_params")
+    if args.recipe:
+        name = "recipe"
+        layers, params = recipe_pipeline(args.recipe)
+    else:
+        _, entry = load_model_document(args.config, args.ff or "FF01")
+        if entry is None:
+            raise ValueError("--config needs a Modelhub document (use --recipe for a standalone recipe)")
+        name, layers, params = entry["architecture"], entry.get("layers"), entry.get("build_params")
     if params and "fuse_layers" in params:
         params = dict(params, fuse_layers=False)
-    return entry["architecture"], entry.get("layers"), params
+    return name, layers, params
 
 
 def _batch_rows(indices, size):
@@ -192,6 +197,7 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
                 graph_id=e["workload"].get("graph_id"),
                 node_local=e.get("node_local"),
                 layout=e["workload"].get("layout"),
+                **({"reciprocal": True} if e["workload"].get("reciprocal") else {}),
                 source_edges=e.get("source_edges"),
                 **({"source_triplets": e["source_triplets"]} if "source_triplets" in e else {}),
                 selected=e["selected"],
@@ -230,9 +236,11 @@ def _test_profile(model, report, args, dtype, targets, options, budget, graph_ha
     trials = {k: _replay(model, batch, policy, **options)
               for k, batch in _dataset_batches(args, args.test_frames, dtype, targets, graph_hashes)}
     failed = [k for k, trial in trials.items() if not trial["verified"]]
-    active = sum(any(item["selected"] for item in t["choices"]) for t in trials.values())
+    selected = [{item["rule"] for item in t["choices"] if item["selected"]} for t in trials.values()]
+    active_by_rule = Counter(rule for batch in selected for rule in sorted(batch))
     ratios = [t["plain_ms"] / t["auto_ms"] for t in trials.values()]
-    return dict(status="fail" if failed else "pass", failed=failed, active=active, batches=len(trials),
+    return dict(status="fail" if failed else "pass", failed=failed, settings=policy.replay_settings(),
+                active=sum(map(bool, selected)), active_by_rule=active_by_rule, batches=len(trials),
                 median_speedup=median(ratios), trials=trials)
 
 
@@ -292,7 +300,7 @@ def main(argv=None):
     parser.add_argument("--search-strategy", choices=SEARCH_STRATEGIES,
                         help="candidate order (coverage with --algebra, otherwise breadth_first)")
     parser.add_argument("--tolerance", type=float, help="positive validation error limit, default follows dtype")
-    parser.add_argument("--expected-calls", type=int, default=1, help="horizon for the printed decision")
+    parser.add_argument("--expected-calls", type=int, default=1, help="call horizon for selection and replay")
     parser.add_argument("--workspace-mib", type=int, default=32)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -381,6 +389,7 @@ def _run(parser, args):
         if args.edge_frame is not None:
             other = hcg_batch(args.edge_frame, "cpu", args.hcg_data)
             edge_batch = _transfer(other, args.device, dtype)
+    budget = args.workspace_mib * 1024**2
     report = dict(
         format=FORMAT,
         target=numerical_target(args.device),
@@ -391,29 +400,29 @@ def _run(parser, args):
         source=source,
         weights="Initialized defaults, seed 241",
         expected_calls=args.expected_calls,
+        workspace_bytes=budget,
     )
-    budget = args.workspace_mib * 1024**2
     if args.train_batch_size > 1:
         report.update(train_batch_size=args.train_batch_size,
                       frame_batches={i: list(range(i, i + args.train_batch_size)) for i in starts})
     layers = params = None
-    if args.recipe:
-        layers, params = recipe_pipeline(args.recipe)
-        report["recipe"] = args.recipe.name
     if args.block_backend:
         report["block_backend"] = args.block_backend
-    names = dict.fromkeys(args.only or ["recipe"])
-    if args.config:
-        ff_id = args.ff or "FF01"
+    if args.only:
+        names = dict.fromkeys(args.only)
+    else:
         try:
-            name, layers, params = _config_pipeline(args.config, ff_id)
+            name, layers, params = _baseline_pipeline(args)
         except (OSError, ValueError, yaml.YAMLError) as error:
             parser.error(str(error))
         names = [name]
-        report.update(
-            config=args.config.name, ff=ff_id, architecture=name,
-            weights="Initialized from model configuration, seed 241",
-        )
+        if args.recipe:
+            report["recipe"] = args.recipe.name
+        else:
+            report.update(
+                config=args.config.name, ff=args.ff or "FF01", architecture=name,
+                weights="Initialized from model configuration, seed 241",
+            )
     graph_hashes = {} if args.dataset and (args.holdout or args.test_frames) else None
     source_ids = {} if graph_hashes is not None else None
     for name in names:
@@ -508,11 +517,11 @@ def _run(parser, args):
             edge_batch=edge_batch,
             loss_weights=weights,
         )
+        report.update(max_variants=result["max_variants"], algebra=result["algebra"],
+                      search_strategy=result["search_strategy"])
         if "search" in result:
             search = result["search"]
             print(name, len(search["candidates"]), "graphs", "truncated" if search["truncated"] else "complete")
-            report.update(max_variants=result["max_variants"], algebra=result["algebra"],
-                          search_strategy=result["search_strategy"])
             # A combined profile must not replace the first model's search
             # size or reference checks with those of the last model.
             details = report if len(names) == 1 else report.setdefault("searches", {}).setdefault(name, {})
@@ -536,7 +545,7 @@ def _run(parser, args):
             print(
                 name,
                 row["workload"]["rule"],
-                row["workload"].get("sites", ""),
+                "reciprocal" if row["workload"].get("reciprocal") else row["workload"].get("sites", ""),
                 "eligible",
                 use,
                 reason,
@@ -580,6 +589,8 @@ def _run(parser, args):
             report["independent_test"] = test
             print(name, "test replay", test["status"], "failed", test["failed"], "active", test["active"],
                   "of", test["batches"], "median speedup", test["median_speedup"])
+            if not test["active"]:
+                print(name, "no measured rule was selected on test inputs. This test covered fallback only.")
         del model
     if graph_hashes is not None:
         matches = _split_matches(args, graph_hashes)

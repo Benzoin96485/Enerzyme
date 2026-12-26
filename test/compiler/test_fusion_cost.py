@@ -119,6 +119,26 @@ def test_cuda_cost_needs_matching_library_and_execution_settings(monkeypatch):
         assert here() == "target mismatch"
 
 
+def test_changed_replay_settings_warn_at_load_without_blocking_reuse(recwarn):
+    row = record()
+    saved = dict(profile(row), expected_calls=10)
+    settings = FusionPolicy(saved, expected_calls=10).replay_settings()
+    saved["independent_test"] = dict(status="pass", active=0, batches=2, settings=settings)
+    args = row["target"], row["workload"], 0
+    assert not FusionPolicy(saved, expected_calls=10).decide(*args)[0]
+    assert not recwarn
+    with pytest.warns(UserWarning, match="independent test .*expected_calls, workspace_bytes"):
+        policy = FusionPolicy(saved, expected_calls=11, workspace_bytes=100)
+    for _ in range(2):
+        assert policy.decide(*args)[0]
+    # Older profiles did not record workspace. Only check known settings.
+    del saved["independent_test"]["settings"]
+    FusionPolicy(saved, expected_calls=10, workspace_bytes=100)
+    assert not recwarn
+    with pytest.warns(UserWarning, match="independent test .*expected_calls"):
+        FusionPolicy(saved, expected_calls=11)
+
+
 def test_recipe_shortlist_tracks_program_horizon_and_budget():
     key = dict(rule="recipe_contractions", program="encoder", graph_id="candidate")
     row = record(workload=key)
@@ -378,7 +398,8 @@ def test_calibration_preserves_caller_rng_mode_weights_and_gradients():
     torch.testing.assert_close(p.grad, before)
     assert model.training and getattr(model, "layer_plan", None) is None
     assert not data["Ra"].requires_grad
-    assert not calibrate_layers(model, data, workspace_bytes=1, repeats=3)["records"]
+    constrained = calibrate_layers(model, data, workspace_bytes=1, repeats=3)
+    assert constrained["workspace_bytes"] == 1 and not constrained["records"]
 
 
 def test_recheck_against_promoted_weights_and_inputs():

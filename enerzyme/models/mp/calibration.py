@@ -350,19 +350,14 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         policy._trial = trial
         return measure(net, check=check, promote=net is not model)
 
-    report = dict(format=FORMAT, records=[], skipped=[], tolerance=tolerance, reference=reference, stress=stress)
+    # Native plans also use algebraic schedules (e.g. reciprocal radial projections).
+    report = dict(format=FORMAT, records=[], skipped=[], tolerance=tolerance, reference=reference, stress=stress,
+                  workspace_bytes=budget, max_variants=policy.max_variants, algebra=policy.algebra,
+                  search_strategy=policy.search_strategy)
     if loss_weights:
         report["training_loss"] = dict(mean_square=loss_weights)
-    if policy.algebra:
-        # Native plans can also enumerate measured algebraic schedules.
-        report["algebra"] = True
     if model.layer_plan.recipe_search is not None:
-        report.update(
-            max_variants=policy.max_variants,
-            algebra=policy.algebra,
-            search_strategy=policy.search_strategy,
-            search=model.layer_plan.recipe_search.describe(),
-        )
+        report["search"] = model.layer_plan.recipe_search.describe()
     # Keep the initial comparison and check the warmed graphs independently.
     # All three snapshots are outside the timing pairs, with the same RNG.
     def check(a, b, pointwise):

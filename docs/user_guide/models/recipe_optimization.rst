@@ -132,9 +132,15 @@ collect measurements for the filter, run the following command.
        --hcg-frame 0 --holdout 3 6 --mode train --expected-calls 10000 \
        --repeats 6 --replay --out local.json
 
-The CLI uses initialized weights and the declared Modelhub layers when
-present. Standalone recipes use the default layer stack. Use
-``calibrate_layers(model, batch, max_variants=24)`` for trained weights.
+The CLI initializes weights with seed 241 by default. Pass
+``--checkpoint trained.pt`` to measure a fitted model. A standalone recipe
+uses the default layer stack. A Modelhub file supplies its own layers.
+Both ``calibrate`` and ``diagnose`` ignore the previous ``fuse_layers`` plan
+when building a fresh baseline with ``--recipe`` or ``--config``. To assess
+predictions with the configured plan, run ``enerzyme assess`` on that YAML.
+For a model already loaded in Python, use
+``calibrate_layers(model, batch, max_variants=24)``.
+
 One decision covers the complete recipe, including eligible grouped
 RBF projections across blocks. The policy uses the search limit recorded
 in the profile. An empty policy executes the original expressions with

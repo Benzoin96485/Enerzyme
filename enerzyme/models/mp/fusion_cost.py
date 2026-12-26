@@ -11,6 +11,7 @@ import json
 import math
 import platform
 import statistics
+import warnings
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -363,16 +364,24 @@ class FusionPolicy:
             or not isinstance(profile.get("records"), list)
         ):
             raise ValueError("Invalid fusion profile format")
-        if "independent_test" in profile:
-            test = profile["independent_test"]
-            if not isinstance(test, dict) or test.get("status") != "pass":
-                raise ValueError("Fusion profile did not pass its independent test.")
         if max_variants is None:
             max_variants = profile.get("max_variants", DEFAULT_MAX_VARIANTS)
         self.max_variants = variant_limit(max_variants)
         self.algebra = profile.get("algebra", False) if algebra is None else algebra
         self.interpolate_edges = self.algebra and profile.get("interpolate_edges") is True
         self.search_strategy = resolve_search_strategy(search_strategy, self.algebra)
+        if "independent_test" in profile:
+            test = profile["independent_test"]
+            if not isinstance(test, dict) or test.get("status") != "pass":
+                raise ValueError("Fusion profile did not pass its independent test.")
+            # Old reports only recorded some of these settings at the top level.
+            tested = test.get("settings", profile)
+            if not isinstance(tested, dict):
+                raise ValueError("Invalid independent test settings.")
+            changed = [k for k, v in self.replay_settings().items() if k in tested and tested[k] != v]
+            if changed:
+                warnings.warn(f"Fusion settings differ from the independent test ({', '.join(changed)}). "
+                              "Retest before relying on these results.", stacklevel=2)
         self.records = []
         self.rejections = []
         skipped = profile.get("skipped", [])
@@ -431,6 +440,12 @@ class FusionPolicy:
             if isinstance(graph, str):
                 self._graph_rejections.setdefault(graph, []).append(row)
         self._trial = None
+
+    def replay_settings(self):
+        """Dispatch settings that can change which rewrites run on the same test inputs."""
+        return dict(expected_calls=self.expected_calls, workspace_bytes=self.workspace_bytes,
+                    max_variants=self.max_variants, algebra=self.algebra, search_strategy=self.search_strategy,
+                    interpolate_edges=self.interpolate_edges)
 
     def recorded_operations(self, signature):
         """Keep every old measured graph reachable at its original search cap."""

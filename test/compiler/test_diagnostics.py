@@ -253,6 +253,28 @@ def test_calibration_and_diagnostics_with_checkpoint(tmp_path, monkeypatch):
             _run(monkeypatch, *bad)
 
 
+def test_fresh_recipe_probes_ignore_previous_hosts_profile(tmp_path, monkeypatch):
+    from enerzyme.diagnostics.harness import recipe_pipeline
+
+    recipe = Path(__file__).parents[2] / "example/compiler/angle_sum.yaml"
+    _, params = recipe_pipeline(recipe)
+    params["fuse_layers"] = {"profile": str(tmp_path / "previous-host.json")}
+    entry = dict(architecture="recipe", build_params=params)
+    src, out, weights = tmp_path / "model.yaml", tmp_path / "result.json", tmp_path / "model.pt"
+    src.write_text(json.dumps(dict(Modelhub=dict(internal_FFs=dict(FF01=entry)))))
+    # Loading the deployed model must still honor its explicit configuration.
+    with pytest.raises(FileNotFoundError, match="previous-host"):
+        load_model(src, init_seed=2)
+    torch.save(load_model(recipe, init_seed=2, dtype=torch.float32).state_dict(), weights)
+    digests = set()
+    for flag in ("--recipe", "--config"):
+        args = (flag, src, "--checkpoint", weights, "--dtype", "float32", "--atoms", 4, "--out", out)
+        for cmd in (("calibrate", "--repeats", 3), ("diagnose", "--conditioning")):
+            assert _run(monkeypatch, *cmd, *args) == 0
+            digests.add(json.loads(out.read_text())["tensors_sha256"])
+    assert len(digests) == 1
+
+
 @pytest.mark.parametrize("size", [1, 2])
 def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_replay(monkeypatch, tmp_path, size):
     import numpy as np
@@ -318,8 +340,13 @@ def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_re
     }
     final = test["trials"][str(4*size)]
     assert test["median_speedup"] == final["plain_ms"] / final["auto_ms"]
+    assert test["settings"]["expected_calls"] == result["expected_calls"]
+    assert test["settings"]["workspace_bytes"] == result["workspace_bytes"] == 32 * 1024**2
+    assert test["active_by_rule"] == {e["rule"]: 1 for e in final["choices"] if e["selected"]}
+    assert test["settings"]["algebra"] is result["algebra"] is True
     for check in (result["holdout"]["schnet"][str(3*size)], result["replay"]["schnet"], final):
         assert check["verified"]
+        assert any(e.get("reciprocal") for e in check["choices"])
         controls = check["float64_controls"]
         assert controls["float64_repeat"]["tolerance"] == 1e-8
         for key in ("plain_vs_float64", "candidate_vs_float64"):

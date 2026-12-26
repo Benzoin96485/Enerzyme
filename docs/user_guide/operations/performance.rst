@@ -610,8 +610,21 @@ model or its execution settings.
 For one model and ``--dataset``, ``--test-frames`` evaluates the final
 policy after all calibration and holdout vetoes. Look in
 ``independent_test.trials`` for every batch, including fallbacks.
-``active`` counts batches with a selected optimization. A pass with
-``active: 0`` gives no evidence for an optimization. ``median_speedup``
+``active`` counts batches with a selected optimization. ``active_by_rule``
+counts each rule once per active batch. To distinguish two variants
+of the same rule, inspect the selected ``choices`` in each trial. For
+example, look for ``reciprocal: true`` on a radial projection or
+``operations`` on a recipe graph. A pass with ``active: 0`` covers the
+fallback alone.
+
+The independent test records its dispatch ``settings``. Changing the
+expected number of calls, workspace limit or search options can switch
+which kernels run even on identical data. Loading the profile with
+different settings warns about the change. Retest with the intended
+budget before crediting the new choice. Older profiles can only warn
+about fields they recorded.
+
+``median_speedup``
 is the median of the plain time divided by the scheduled time over
 **all** test batches at the selected precision. It excludes the cost
 of choosing the precision and fitting the policy.
