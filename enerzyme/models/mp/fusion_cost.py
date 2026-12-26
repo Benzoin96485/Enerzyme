@@ -21,6 +21,8 @@ from pathlib import Path
 
 import torch
 
+from .backend_precision import matmul_precision
+
 
 FORMAT = 1
 DEFAULT_MAX_VARIANTS = 16
@@ -129,7 +131,7 @@ def _hardware(device):
         torch=str(torch.__version__),
         cpu=_cpu(),
         threads=torch.get_num_threads(),
-        precision=torch.get_float32_matmul_precision(),
+        precision=matmul_precision(),
         deterministic=torch.are_deterministic_algorithms_enabled(),
     )
     if device.type == "cuda":

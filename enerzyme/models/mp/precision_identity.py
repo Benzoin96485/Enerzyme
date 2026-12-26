@@ -12,6 +12,8 @@ import platform
 
 import torch
 
+from .backend_precision import cudnn_precision, mkldnn_overrides
+
 
 @cache
 def _version(package):
@@ -53,6 +55,9 @@ def backend_controls(device):
         ) if key in os.environ}
         if env:
             common["cpu_environment"] = env
+        overrides = mkldnn_overrides()
+        if overrides:
+            common["mkldnn_precision"] = overrides
         return dict(common, instruction_set=torch.backends.cpu.get_cpu_capability(),
                     mkldnn=torch.backends.mkldnn.enabled)
     if device != "cuda":
@@ -63,7 +68,7 @@ def backend_controls(device):
         cudnn=torch.backends.cudnn.version(),
         cudnn_benchmark=torch.backends.cudnn.benchmark,
         cudnn_deterministic=torch.backends.cudnn.deterministic,
-        cudnn_tf32=torch.backends.cudnn.allow_tf32,
+        cudnn_tf32=cudnn_precision(),
         cuda_environment={name: os.environ.get(name) for name in (
             "CUBLAS_WORKSPACE_CONFIG", "NVIDIA_TF32_OVERRIDE", "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"
         )},

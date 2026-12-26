@@ -15,6 +15,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from ...backend_precision import full_precision_matmul
 from ...nn.md_kernels import md_cuda_enabled
 from .geometry import projection_width, reduce_nodes, scalarize
 
@@ -170,7 +171,7 @@ class FramePair(nn.Module):
     def _endpoint(self, environment: Tensor, frame: Tensor, nodes: Tensor) -> Tensor:
         if not torch.jit.is_scripting() and not torch.compiler.is_compiling():
             if (not self.training and md_cuda_enabled(environment)
-                    and (environment.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest")
+                    and (environment.dtype != torch.float32 or full_precision_matmul())
                     and self._can_fuse_axis_layers(environment)):
                 bytes_per_edge = self.hidden * self.lin[0].out_features * environment.element_size()
                 # Replaying the MLP costs time on small molecules. Limit the

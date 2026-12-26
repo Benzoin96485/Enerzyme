@@ -7,6 +7,7 @@ from typing import NamedTuple
 
 import torch
 
+from ..backend_precision import full_precision_matmul
 from ..nn.guards import can_inline
 from ..nn.md_kernels import GATHER_SCHEDULES, _product_event, channel_kernel_enabled, channel_schedule, staged_tables
 from ..ops.scatter import gather_sender, scatter_sum
@@ -321,7 +322,7 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule, post_scale):
             or not isinstance(tp._compiled_main_left_right, (torch.fx.GraphModule, torch.jit.ScriptModule, _GeneratedKernel))
             or not all(can_inline(m) for m in tp.modules())
             or (x.dtype != torch.float32 and schedule != "bmm")
-            or (x.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")
+            or (x.dtype == torch.float32 and not full_precision_matmul())
             or torch.are_deterministic_algorithms_enabled() or n <= 0 or not x.numel()
             or w.ndim != 2 or any(t.dtype not in (torch.int32, torch.int64) or t.shape != (len(w),)
                    or not t.is_contiguous() or t.device != x.device for t in (index, source) if t is not None)
@@ -537,7 +538,7 @@ def _analytic_channels(layer, x, y, weights, budget, *, direct, rows, python_ind
     if direct:
         if (not x.is_cuda or x.dtype not in (torch.float32, torch.float64)
                 or torch.are_deterministic_algorithms_enabled()
-                or (x.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")
+                or (x.dtype == torch.float32 and not full_precision_matmul())
                 or sum(p.terms for p in paths) > 32
                 or width < 1 or width > 256 or width & (width - 1) or any(p.width != width for p in paths)
                 or (rows is not None and (rows.device != x.device or rows.shape != (len(x),)

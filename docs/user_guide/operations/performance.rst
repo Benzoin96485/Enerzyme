@@ -647,6 +647,14 @@ selected channel schedule and the e3nn and torch-scatter versions. CPU
 measurements also depend on the instruction set selected by PyTorch,
 the thread count and whether oneDNN is enabled. CUDA keys include Triton,
 cuDNN controls and environment overrides for TF32 and cuBLAS.
+Per-operation precision settings can override the process-wide matrix
+multiplication mode. For example, a oneDNN BF16 matrix product can make
+the legacy PyTorch precision query ambiguous even with FP32 inputs.
+The target records the backend settings in this case. Eager rewrites
+requiring full FP32 multiplication decline when that promise is unclear.
+Ordinary precision settings keep their existing profile keys. Nothing
+in this check changes the caller's arithmetic policy.
+
 Recalibrate profiles missing these fields. Some schedules require
 scratch space even when total memory usage falls. For example, the
 :doc:`channel product <../models/recipe_irreps>` may replace large edge

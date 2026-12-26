@@ -5,6 +5,7 @@ from typing import Callable, Mapping, Optional
 import torch
 from torch import Tensor
 
+from .backend_precision import cudnn_precision, matmul_precision
 from .nn.md_kernels import md_kernel_settings, stage_md_tables
 
 
@@ -186,7 +187,7 @@ class _RadiusReplay(EnergyForceReplay):
 
     @staticmethod
     def _settings():
-        return (torch.get_float32_matmul_precision(), torch.backends.cudnn.allow_tf32,
+        return (matmul_precision(), cudnn_precision(),
                 torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark)
 
     def _load(self, pairs):

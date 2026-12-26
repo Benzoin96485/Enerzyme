@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from ..backend_precision import full_precision_matmul
 from .guards import can_inline
 
 
@@ -143,7 +144,7 @@ def project_radial_group(
         or torch._C._are_functorch_transforms_active()
         or getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0
         or rbf.layout != torch.strided
-        or (rbf.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")
+        or (rbf.dtype == torch.float32 and not full_precision_matmul())
     ):
         return None
     if any(

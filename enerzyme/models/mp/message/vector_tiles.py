@@ -3,6 +3,7 @@ import torch
 from torch import nn
 from torch.nn.modules import module as nn_module
 
+from ..backend_precision import full_precision_matmul
 from ..graph import receiver_csr, receiver_tile_ranges
 from ..nn.md_kernels import md_cuda_enabled, md_inference_kernels
 
@@ -12,7 +13,7 @@ _MIN_MESSAGE_BYTES = 512 << 20
 
 def use_vector_tiles(layer, vector, receiver):
     if (not md_cuda_enabled(vector)
-            or (vector.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")):
+            or (vector.dtype == torch.float32 and not full_precision_matmul())):
         return False
     # Several edge-sized tensors are live during each interaction's force
     # backward. Select the bounded path sooner on devices with less memory.
