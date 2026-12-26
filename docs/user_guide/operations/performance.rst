@@ -581,10 +581,12 @@ indices ``[909, 1701, 909]``, the shared source ID invalidates the
 test even though all three row numbers differ. The CLI rejects
 overlap between splits, including inside a batch. Inspect
 ``frame_checks.source_ids`` for availability and
-``frame_checks.exact_graph_matches`` for examples of repeated input
-graphs. These fingerprints exclude labels and include edge order.
-Identical graphs can pass a numerical replay but supply no new
-geometry. A different digest alone cannot establish independence.
+``frame_checks.exact_graph_matches`` for repeated inputs in the same
+edge order. ``frame_checks.edge_multiset_matches`` also detects rows
+reordered together with their image offsets. Each check reports one
+example per affected split and ignores labels. Reusing graphs can
+test numerical replay but supplies no new geometry. A different
+digest alone cannot establish independence.
 
 For training, the requested loss must reach at least one trainable
 parameter. For instance, if only an additive energy bias is trainable,
@@ -624,10 +626,27 @@ different settings warns about the change. Retest with the intended
 budget before crediting the new choice. Older profiles can only warn
 about fields they recorded.
 
-``median_speedup``
-is the median of the plain time divided by the scheduled time over
-**all** test batches at the selected precision. It excludes the cost
-of choosing the precision and fitting the policy.
+``median_speedup`` is the median of the plain time divided by the scheduled
+time over **all** warmed test batches at the selected precision. A
+candidate's ``break_even_calls`` covers only its own startup. To budget
+for the entire fusion search, check ``independent_test.search_payback``.
+
+Let :math:`A` and :math:`B` be the mean plain and scheduled times in
+milliseconds, giving each batch median equal weight, including fallbacks.
+Convert ``fusion_search_seconds`` to milliseconds :math:`C`. Here
+``break_even_calls`` is the first count with net savings,
+:math:`\lfloor C/(A-B)\rfloor+1`.
+For example, a 10 ms search saving 2 ms per call ties after five calls
+and first saves time on call six. At :math:`H` expected calls,
+``speedup_at_expected_calls`` estimates :math:`A/(B+C/H)`.
+
+This estimate assumes the same mix of batches and the same policy.
+It includes search checks and confirmation rounds. It excludes data
+loading, subsequent replay and deployment costs. Both paths share the
+precision plan, whose search time appears separately under
+``precision[model].search_seconds`` with ``--auto-precision``.
+Without test results there is no estimate. Failed checks, known test
+overlap, fallback alone or no mean saving give a ``reason`` instead.
 
 The test never changes any rule. When a batch fails, ``failed`` gives
 its starting index. A rejected precision plan gives ``status: not_run``.

@@ -514,6 +514,10 @@ def test_fit_seeds_and_explicit_frame_ids_guard_held_out_pairs(tmp_path):
         control = summarize([("p", a, replayed)], metric)
         assert not control["summary"] and "precision" in control["incomplete"]["p.candidate"]
         assert control["pairs"]["p"]["candidate"]["policy_graph_matches"] == {name: 1}
+    replayed["sample"].update(policy_graph_matches={"calibration": 0, "holdout": 0},
+                              policy_reordered_graph_matches={"calibration": 0, "holdout": 1})
+    reordered = summarize([("p", a, replayed)], metric)
+    assert not reordered["summary"] and "precision" in reordered["incomplete"]["p.candidate"]
     frozen = deepcopy(d)
     frozen["sample"]["trainable_parameters_sha256"] = "different"
     assert not summarize([ab, ("next", c, frozen)], metric)["summary"]

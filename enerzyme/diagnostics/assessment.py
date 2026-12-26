@@ -15,7 +15,7 @@ from ..certification import certify
 from ..certification.api import _resolve
 from ..certification.controls import _check_pair, _gaps, _pose, _probe
 from ..certification.frames import frames
-from ..certification.inputs import _real, molecular_graph, tensor_digest
+from ..certification.inputs import _real, edge_multiset_digest, molecular_graph, tensor_digest
 from .labels import graph_and_labels, label_arguments, model_targets, training_batch, units
 
 
@@ -331,7 +331,9 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     errors = dict.fromkeys(observables, 0.)
     n, atoms, count = 0, 0, 0
     inputs, targets = sha256(), sha256()
-    matches = dict.fromkeys(policy_graphs or (), 0)
+    ordered, multisets = policy_graphs or ({}, {})
+    matches = dict.fromkeys(ordered, 0)
+    reordered = dict.fromkeys(multisets, 0)
     fields = None
     worst_device, worst_labels, worst_kernel = {}, {}, {}
     precision = {}
@@ -379,8 +381,12 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         inputs.update(f"{index}/".encode())
         digest = tensor_digest((k, v) for k, v in graph.items() if torch.is_tensor(v))
         inputs.update(digest.encode())
+        multiset = edge_multiset_digest(graph) if multisets else None
         for split in matches:
-            matches[split] += digest in policy_graphs[split]
+            if digest in ordered[split]:
+                matches[split] += 1
+            elif multisets and multiset in multisets[split]:
+                reordered[split] += 1
         if check:
             if not checked and proof.evidence.get("gradient_consistency") == "conditional":
                 from ..certification.api import _source_view
@@ -518,6 +524,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         result["cyclic_shuffles"] = cyclic_shuffles
     if policy_graphs is not None:
         result["policy_graph_matches"] = matches
+        if multisets:
+            result["policy_reordered_graph_matches"] = reordered
     if mode in ("eval", "train"):
         names = sorted(k for k, p in model.named_parameters() if p.requires_grad)
         result["trainable_parameters_sha256"] = sha256(json.dumps(names).encode()).hexdigest()
@@ -623,15 +631,21 @@ def _split_matches(splits, source_ids, indices, all_frames):
 
 
 def _policy_graphs(policy):
-    """The policy hashes canonical input tensors, including edge order, without labels or frame numbers."""
+    """Index ordered and, for v3, edge-order-independent policy evidence."""
     if policy is None:
         return None
     design = policy["design"]
-    hashes = design.get("graph_sha256", ())
     n = design.get("calibration_frames", 0)
-    if not n or len(hashes) != n + design.get("holdout_frames", 0):
-        return {}
-    return {"calibration": set(hashes[:n]), "holdout": set(hashes[n:])}
+
+    def splits(hashes):
+        if not n or len(hashes) != n + design.get("holdout_frames", 0):
+            return {}
+        return {"calibration": set(hashes[:n]), "holdout": set(hashes[n:])}
+
+    ordered = splits(design.get("graph_sha256", ()))
+    if policy["format"] == "enerzyme.rotation_precision.v2":
+        return ordered, {}
+    return ordered, splits(design["edge_multiset_sha256"])
 
 
 def assess(source, *, dataset=None, indices=None, all_frames=False, control_indices=None, checkpoint=None, init_seed=None,
@@ -647,8 +661,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     A pass is scoped to requested checks, never a statement of physical accuracy.
     precision_policy accepts a saved rotation precision report or its JSON path.
     This selects eval mode on the original target. The default without a policy
-    is frozen mode. Exact graph matches with policy inputs trigger review.
-    Reordering edges can hide a match, so zero matches leave independence unverified.
+    is frozen mode. Repeated policy inputs trigger review. Version 3 also
+    detects permutations of directed edge rows with their image offsets.
+    Zero matches leave independence unverified.
     For graphs with labels supply total E and Cartesian Fa. Prediction units are
     converted with E' = scale E + shift and Fa' = scale Fa before comparison.
     The first frame is used unless indices or all_frames are specified.
@@ -908,7 +923,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         review.append("checkpoint_frame_overlap")
     if trajectory is not None and any(obs.get("fit_id_matches", {}).values()):
         review.append("checkpoint_trajectory_overlap")
-    if any(sample.get("policy_graph_matches", {}).values()):
+    if (any(sample.get("policy_graph_matches", {}).values())
+            or any(sample.get("policy_reordered_graph_matches", {}).values())):
         review.append("precision_policy_overlap")
     if (dataset is not None and not report["sample"]["nonzero_force_controls"]
             and metrics["symmetry_Fa"] == metrics["repeat_Fa"] == 0):
@@ -1185,8 +1201,12 @@ def _summary(report):
             lines.append("  Checkpoint frame ID matches  " + (matches or "unverified (no source indices)"))
         if "policy_graph_matches" in data:
             matches = "  ".join(f"{k} {v}" for k, v in data["policy_graph_matches"].items())
-            lines.append("  Exact policy graph matches  " + (matches or "unverified") +
-                         ". Different edge orders can hide overlap.")
+            lines.append("  Exact policy graph matches  " + (matches or "unverified"))
+            if "policy_reordered_graph_matches" in data:
+                reordered = "  ".join(f"{k} {v}" for k, v in data["policy_reordered_graph_matches"].items())
+                lines.append("  Additional matches after reordering edges  " + reordered)
+            else:
+                lines.append("  Different edge orders can hide overlap in older policies.")
         action = data["symmetry_witnesses"]["symmetry_Fa"]["action"]
         worst = data["control_maxima"][action]["Fa"]
         lines.append(f"Frame {worst['frame']}  {action} on {worst['atoms']} atoms  "

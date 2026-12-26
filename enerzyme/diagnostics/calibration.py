@@ -6,7 +6,8 @@ import json
 import math
 from pathlib import Path
 import random
-from statistics import median
+from statistics import fmean, median
+from time import perf_counter
 
 import numpy as np
 import torch
@@ -21,7 +22,7 @@ from enerzyme.models.mp.precision_identity import numerical_target
 from enerzyme.models.mp.precision_tables import _control_double
 from enerzyme.certification.frames import frames
 from enerzyme.certification.cli import _limits
-from enerzyme.certification.inputs import _load_checkpoint, tensor_digest
+from enerzyme.certification.inputs import _load_checkpoint, edge_multiset_digest, tensor_digest
 from enerzyme.diagnostics.harness import (
     build, hcg_batch, make_batch, random_molecules, recipe_pipeline, role_probe_inputs,
     with_core_params,
@@ -82,7 +83,8 @@ def _dataset_batches(args, indices, dtype, targets, graph_hashes, *, source_ids=
     for index, data in frames(args.dataset, selected, False, with_labels=True, source_ids=source_ids):
         graph, labels = graph_and_labels(data, ("E", "Fa"), index)
         if graph_hashes is not None and index not in graph_hashes:
-            graph_hashes[index] = tensor_digest((k, v) for k, v in graph.items() if torch.is_tensor(v))
+            ordered = tensor_digest((k, v) for k, v in graph.items() if torch.is_tensor(v))
+            graph_hashes[index] = ordered, edge_multiset_digest(graph)
         terms = None
         if targets:
             terms = model_targets(labels, targets["mean_square"], targets["scale"], targets["shift"], index)
@@ -244,6 +246,33 @@ def _test_profile(model, report, args, dtype, targets, options, budget, graph_ha
                 median_speedup=median(ratios), trials=trials)
 
 
+def _search_clock(device):
+    """Synchronize only at the boundaries of a complete search."""
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    return perf_counter()
+
+
+def _search_payback(test, seconds, overlap):
+    """Estimate the cost of fitting once for the observed mix of warm test batches."""
+    if test["status"] != "pass":
+        return dict(reason="test not verified")
+    if overlap:
+        return dict(reason="test inputs repeated across splits")
+    if not test["active"]:
+        return dict(reason="test covered fallback only")
+    trials = test["trials"].values()
+    plain = fmean(t["plain_ms"] for t in trials)
+    auto = fmean(t["auto_ms"] for t in trials)
+    saving = plain - auto
+    if saving <= 0:
+        return dict(reason="no mean saving", mean_saving_ms=saving)
+    cost = 1000 * seconds
+    calls = test["settings"]["expected_calls"]
+    return dict(mean_saving_ms=saving, break_even_calls=math.floor(cost / saving) + 1,
+                speedup_at_expected_calls=plain / (auto + cost / calls))
+
+
 def main(argv=None):
     from .._execution import deterministic_argument, execution
 
@@ -277,7 +306,7 @@ def main(argv=None):
     parser.add_argument("--hcg-data", type=Path, help="path to the historical HcgC benchmark NPZ")
     parser.add_argument("--holdout", type=int, nargs="+", help="replay on separate dataset or HcgC frames")
     parser.add_argument("--test-frames", type=int, nargs="+",
-                        help="test the final profile on disjoint dataset batches after all vetoes")
+                        help="test the final profile on disjoint batches and estimate fusion search payback")
     parser.add_argument("--edge-frame", type=int,
                         help="second endpoint for eligible edge and angle programs on the same atoms")
     parser.add_argument("--calibration-frames", type=int, nargs="+",
@@ -486,11 +515,13 @@ def _run(parser, args):
                 extra.extend(b for _, b in _dataset_batches(args, args.calibration_frames, dtype, targets, graph_hashes))
             if edge_batch is not None:
                 extra.append(edge_batch)
+            start = _search_clock(batch["Ra"].device)
             model, precision = compile_precision(
                 model, batch, calibration_batches=extra, holdouts=[data for _, _, data in validation],
                 loss_weights=weights,
                 tolerance=1e-4 if args.tolerance is None else args.tolerance, max_variants=args.max_variants,
             )
+            precision["search_seconds"] = _search_clock(batch["Ra"].device) - start
             precision["calibration_seeds"] = list(seeds)
             if args.dataset:
                 precision["calibration_frames"] = [index, *sorted(args.calibration_frames or ())]
@@ -504,6 +535,7 @@ def _run(parser, args):
                     report["independent_test"] = dict(status="not_run", reason="unverified precision",
                                                       requested=args.test_frames)
                 continue
+        start = _search_clock(batch["Ra"].device)
         result = calibrate_layers(
             model,
             batch,
@@ -517,6 +549,7 @@ def _run(parser, args):
             edge_batch=edge_batch,
             loss_weights=weights,
         )
+        search_seconds = _search_clock(batch["Ra"].device) - start
         report.update(max_variants=result["max_variants"], algebra=result["algebra"],
                       search_strategy=result["search_strategy"])
         if "search" in result:
@@ -528,6 +561,8 @@ def _run(parser, args):
             details["search"] = result["search"]
         else:
             details = report if len(names) == 1 else report.setdefault("controls", {}).setdefault(name, {})
+        details["fusion_search_seconds"] = search_seconds
+        print(name, f"fusion search {search_seconds:.4g} s across all candidates")
         if "edge_controls" in result:
             report.update(interpolate_edges=True, edge_frame=args.edge_frame)
             details["edge_controls"] = result["edge_controls"]
@@ -589,15 +624,26 @@ def _run(parser, args):
             report["independent_test"] = test
             print(name, "test replay", test["status"], "failed", test["failed"], "active", test["active"],
                   "of", test["batches"], "median speedup", test["median_speedup"])
-            if not test["active"]:
-                print(name, "no measured rule was selected on test inputs. This test covered fallback only.")
         del model
     if graph_hashes is not None:
-        matches = _split_matches(args, graph_hashes)
-        scope = "Exact graph matches include edge order and exclude labels. A mismatch cannot establish independence."
-        report["frame_checks"].update(graphs=len(graph_hashes), exact_graph_matches=matches, scope=scope)
+        exact = _split_matches(args, {i: pair[0] for i, pair in graph_hashes.items()})
+        matches = _split_matches(args, {i: pair[1] for i, pair in graph_hashes.items()})
+        scope = ("Both checks exclude labels. Edge multiset matches include exact matches. "
+                 "A mismatch cannot establish independence.")
+        report["frame_checks"].update(graphs=len(graph_hashes), exact_graph_matches=exact,
+                                      edge_multiset_matches=matches, scope=scope)
         if matches:
             print("Repeated input graphs across splits", matches, scope)
+        if args.test_frames and "trials" in report["independent_test"]:
+            test = report["independent_test"]
+            payback = _search_payback(test, report["fusion_search_seconds"], "test" in matches)
+            test["search_payback"] = payback
+            if "reason" in payback:
+                print("No fusion search payback estimate,", payback["reason"])
+            else:
+                print("Estimated fusion search payback on this test mix including fallbacks",
+                      payback["break_even_calls"], "calls,",
+                      f"{payback['speedup_at_expected_calls']:.4g}x at {args.expected_calls} calls")
     args.out.write_text(json.dumps(report, allow_nan=False, indent=2) + "\n")
     if args.test_frames:
         return int(report["independent_test"]["status"] != "pass")

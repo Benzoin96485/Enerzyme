@@ -36,7 +36,8 @@ def summarize(pairs, metrics):
             matches = report.get("sample", {}).get("fit_id_matches", {})
             trajectory = report.get("contacts", report.get("swaps", {})).get("fit_id_matches", {})
             policy = report.get("sample", {}).get("policy_graph_matches", {})
-            if any(policy.values()):
+            reordered = report.get("sample", {}).get("policy_reordered_graph_matches", {})
+            if any(policy.values()) or any(reordered.values()):
                 problems[f"{key}.{side}"] = "Evaluation graphs overlap precision selection or validation."
             if needs_sample and any(matches.values()):
                 problems[f"{key}.{side}"] = "Evaluation IDs overlap the recorded training or validation set."
@@ -50,7 +51,7 @@ def summarize(pairs, metrics):
             row[side] = dict(
                 status=report["status"], tensors_sha256=digest,
                 fit=fit, fit_id_matches=matches, trajectory_fit_id_matches=trajectory,
-                policy_graph_matches=policy, units=_units(report),
+                policy_graph_matches=policy, policy_reordered_graph_matches=reordered, units=_units(report),
                 **{k: report.get(k, []) for k in ("exceeded", "invalid", "review", "missing")},
             )
             if not digest or model.get("weights", "").startswith("untrained"):

@@ -438,3 +438,25 @@ def tensor_digest(items):
         raw = data.view(torch.uint8)
         h.update(raw.numpy())
     return h.hexdigest()
+
+
+def edge_multiset_digest(graph):
+    """Check input overlap only. Preserve every directed edge and its image.
+
+    Sort a private view of the normalized CPU graph. Offset bytes break
+    ties between parallel edges, including bitwise distinct signed zeros.
+    This key must never select a kernel or replace an ordered input digest.
+    """
+    import numpy as np
+    import torch
+
+    tensors = {k: v for k, v in graph.items() if torch.is_tensor(v)}
+    keys = [tensors["idx_j"].numpy(), tensors["idx_i"].numpy()]
+    if "offsets" in tensors:
+        offsets = tensors["offsets"].detach().contiguous()
+        keys.insert(0, offsets.numpy().view(f"V{3 * offsets.element_size()}").reshape(-1))
+    order = torch.from_numpy(np.lexsort(keys))
+    for key in ("idx_i", "idx_j", "offsets"):
+        if key in tensors:
+            tensors[key] = tensors[key].index_select(0, order)
+    return tensor_digest(tensors.items())

@@ -636,16 +636,20 @@ Use the same model, checkpoint, source dtype, device and runtime
 settings in both commands. Replay verifies the saved selection and
 uses evaluation mode without freezing the model. The JSON field
 ``precision_policy`` identifies the selection by name and digest.
-When the policy stores graph digests, ``sample.policy_graph_matches``
-counts evaluation frames found in ``calibration`` and ``holdout``.
-A match adds ``precision_policy_overlap`` to the review reasons.
-Both splits informed the choice. The measurements remain available
-to reproduce that choice. Compare on fresh frames to assess transfer.
-The check uses exact graph tensors, including edge order and offsets.
-Changing labels or row IDs alone will still match. Reordering edges
-or changing input precision can conceal overlap, so zero matches
-alone cannot establish independence. An empty mapping means the
-overlap check was unavailable.
+For each of ``calibration`` and ``holdout``,
+``sample.policy_graph_matches`` counts evaluation frames with identical
+model input tensors. Version 3 adds ``sample.policy_reordered_graph_matches``
+for additional frames that match after permuting directed edges together
+with their image offsets. Each frame counts at most once per split.
+The check preserves duplicate edges and every other input tensor,
+including charges and any cell supplied to the model. Labels and row
+IDs do not enter either check.
+
+Either kind of match adds ``precision_policy_overlap`` to the review
+reasons. Both splits informed the choice, so use fresh frames to
+assess transfer. Version 2 policies can still replay but check only
+the original edge order. An empty mapping means the check was
+unavailable. Zero matches alone cannot establish independence.
 
 Only the current checks and limits determine the new verdict.
 ``rotation_Fa`` here checks a fixed rotation. To estimate exceedance
@@ -655,7 +659,7 @@ In Python, pass the saved report or its path as ``precision_policy``
 to ``assess``. This option measures one graph at a time on the selected
 target. Use separate runs for training, frozen or MD execution, batch
 checks, stress, trajectories and device comparisons. Preserve the
-parameter gradient flags used during selection. The v2 policy format
+parameter gradient flags used during selection. The policy format
 does not record custom changes to those flags.
 
 .. _original-pose-budget:

@@ -23,7 +23,8 @@ from .recipe.rotation_risk import (
 )
 
 
-_FORMAT = "enerzyme.rotation_precision.v2"
+_FORMAT = "enerzyme.rotation_precision.v3"
+_ORDERED_FORMAT = "enerzyme.rotation_precision.v2"
 
 
 def _identity(model):
@@ -362,7 +363,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     graph to FP32. Construct inputs in selected_model.input_dtype if
     present, otherwise in selected_model.dtype, on the selected device.
     """
-    from ...certification.inputs import tensor_digest
+    from ...certification.inputs import edge_multiset_digest, tensor_digest
 
     _check_seed(seed)
     _check_frame_sampling(frame_sampling)
@@ -403,7 +404,8 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
                   frame_sampling=frame_sampling, fp64_mode=fp64_mode, quadrature_orders=quadrature_orders,
                   calibration_frames=len(graphs), holdout_frames=len(extra),
                   graph_sha256=[tensor_digest((k, t) for k, t in g.items() if torch.is_tensor(t))
-                                for g in (*graphs, *extra)])
+                                for g in (*graphs, *extra)],
+                  edge_multiset_sha256=[edge_multiset_digest(g) for g in (*graphs, *extra)])
     rows = []
     scope = ("Mean risk under uniform sampling of the supplied graphs."
              if frame_sampling == "uniform" else "Joint risk over all supplied graphs.")
@@ -478,6 +480,22 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     return _copy_model(model), result
 
 
+def _validate_graph_digests(design):
+    """A v3 replay must not silently degrade to ordered-only overlap checks."""
+    import re
+
+    counts = ("calibration_frames", "holdout_frames")
+    if (not isinstance(design, dict) or any(type(design.get(k)) is not int for k in counts)
+            or design["calibration_frames"] < 1 or design["holdout_frames"] < 0):
+        raise ValueError("Invalid precision report frame counts.")
+    total = sum(design[k] for k in counts)
+    for field in ("graph_sha256", "edge_multiset_sha256"):
+        values = design.get(field)
+        if (not isinstance(values, list) or len(values) != total
+                or any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v) for v in values)):
+            raise ValueError(f"Invalid precision report graph digests in {field}.")
+
+
 def apply_rotation_precision(model, report):
     """Replay a successful policy on the same source weights and target.
 
@@ -488,7 +506,7 @@ def apply_rotation_precision(model, report):
     """
     if isinstance(report, dict) and report.get("format") == "enerzyme.rotation_precision.v1":
         raise ValueError("Re-run precision selection. The older policy could round an exceedance down to a tie.")
-    valid = (isinstance(report, dict) and report.get("format") == _FORMAT
+    valid = (isinstance(report, dict) and report.get("format") in (_FORMAT, _ORDERED_FORMAT)
              and report.get("status") == "statistical_pass" and isinstance(report.get("source"), dict))
     current = _identity(model) if valid else None
     if not valid or report["source"] != current:
@@ -499,6 +517,8 @@ def apply_rotation_precision(model, report):
                          + detail)
     if report.get("policy_sha256") != policy_digest(report):
         raise ValueError("The precision report was edited or is incomplete. Re-run calibration.")
+    if report["format"] == _FORMAT:
+        _validate_graph_digests(report.get("design"))
     selected = [row for row in report["candidates"] if row["name"] == report["selected"]]
     if (len(selected) != 1 or not selected[0].get("validation", {}).get("accepted")
             or not selected[0].get("identity_drift", {}).get("accepted")):

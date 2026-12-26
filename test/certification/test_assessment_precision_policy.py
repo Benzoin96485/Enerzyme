@@ -79,15 +79,18 @@ def test_policy_reuse_flags_exact_graphs_even_outside_control_frames(monkeypatch
         screen_pairs=1, max_probability=.5, confidence=.8, repeats=1,
     )
     # The row number and labels can change without changing the graph hash.
-    # Conversely, the same geometry with reversed edge order is not an exact match.
+    # A reversed list is an additional match, never counted as an exact one.
     reordered = dict(PILOT, idx_i=[1, 0], idx_j=[0, 1])
     dataset = [dict(g, E=float(i)) for i, g in enumerate((reordered, PILOT, HELD_OUT, PILOT))]
     opts = dict(dataset=dataset, control_indices=[0], precision_policy=record, limits={"symmetry_Fa": .01})
     first = assess(source, **opts)
     assert first["sample"]["policy_graph_matches"] == {"calibration": 0, "holdout": 0}
-    assert "edge orders can hide overlap" in _summary(first)
+    assert first["sample"]["policy_reordered_graph_matches"] == {"calibration": 1, "holdout": 0}
+    assert "Additional matches after reordering edges" in _summary(first)
+    assert first["status"] == "review" and "precision_policy_overlap" in first["review"]
     report = assess(source, all_frames=True, **opts)
     assert report["sample"]["policy_graph_matches"] == {"calibration": 2, "holdout": 1}
+    assert report["sample"]["policy_reordered_graph_matches"] == {"calibration": 1, "holdout": 0}
     assert report["status"] == "review" and "precision_policy_overlap" in report["review"]
     assert report["metrics"]["symmetry_Fa"] == first["metrics"]["symmetry_Fa"]
     assert "calibration 2  holdout 1" in _summary(report)
