@@ -32,20 +32,32 @@ MAX_ADJUSTED_TAIL = 0.05
 _AUDIT = ContextVar("enerzyme_fusion_audit", default=None)
 _ENUMERATE = ContextVar("enerzyme_fusion_enumerate", default=False)
 _KERNEL = ContextVar("enerzyme_layer_kernel", default=None)
-_CELL_GRAD = ContextVar("enerzyme_periodic_derivatives", default=None)
+_MODEL_INPUTS = ContextVar("enerzyme_workload_inputs", default=None)
 
 
 @contextmanager
-def periodic_derivatives(model, fields):
-    """Keep stress and force workloads distinct even inside a short-range core."""
-    offsets = fields.get("offsets")
-    token = _CELL_GRAD.set(
-        (model, fields["cell"].requires_grad, torch.is_tensor(offsets) and offsets.requires_grad)
-    )
+def workload_inputs(model, fields):
+    """Keep input precision and periodic derivatives visible inside the core."""
+    # The core can cast an FP64 geometry to the same edge dtype as an
+    # ordinary FP32 graph. Capture the inputs before any layer runs.
+    ra, cell, offsets = fields.get("Ra"), fields.get("cell"), fields.get("offsets")
+    dtype = ra.dtype if torch.is_tensor(ra) else None
+    inputs = dict(input_dtype=str(dtype) if dtype is not None else None)
+    if (boundary := getattr(model, "_precision_after_geometry", None)) is not None:
+        inputs["graph_after_geometry"] = str(boundary.dtype)
+    if torch.is_tensor(offsets):
+        inputs["offsets_grad"] = offsets.requires_grad
+        if offsets.dtype != dtype:
+            inputs["offsets_dtype"] = str(offsets.dtype)
+    if torch.is_tensor(cell):
+        inputs["cell_grad"] = cell.requires_grad
+        if cell.dtype != dtype:
+            inputs["cell_dtype"] = str(cell.dtype)
+    token = _MODEL_INPUTS.set((model, inputs))
     try:
         yield
     finally:
-        _CELL_GRAD.reset(token)
+        _MODEL_INPUTS.reset(token)
 
 
 @dataclass
@@ -353,6 +365,12 @@ def _row_workload(key):
     return normalized
 
 
+def _incomplete_key(key):
+    # Full-model records carry 'frozen'. A FP32 internal tensor can come
+    # from FP64 geometry, even with no parameters requiring gradients.
+    return "frozen" in key and ("input_dtype" not in key or (not key["frozen"] and "parameter_grad" not in key))
+
+
 class FusionPolicy:
     """Choose measured rewrites on this target and decline unsupported transfers."""
 
@@ -442,6 +460,9 @@ class FusionPolicy:
                     count = variant_limit(len(search["candidates"]))
             cost = estimate(row, comparisons=count)
             self.records.append((deepcopy(row["target"]), deepcopy(row["workload"]), row["verified"], cost))
+        if any(_incomplete_key(key) for _, key, *_ in self.records):
+            warnings.warn("Older fusion records lack the input precision or parameter gradient mask. "
+                          "Recalibrate to use those workloads.", stacklevel=2)
         # The graph ID only narrows the lookup. Target, workload and
         # duplicate checks still happen in decide().
         self._graph_records = {}
@@ -520,6 +541,8 @@ class FusionPolicy:
             return False, "workspace budget", None
         if self._trial is not None:
             return self._trial == workload, "calibration", None
+        if _incomplete_key(workload):
+            return False, "incomplete calibration key", None
         graph = workload.get("graph_id")
         indexed = isinstance(graph, str) and hasattr(self, "_graph_records")
         rejected = self._graph_rejections.get(graph, ()) if indexed else getattr(self, "rejections", ())
@@ -608,18 +631,27 @@ class FusionPolicy:
         if not self.records and self._trial is None and not _ENUMERATE.get():
             return None
         hardware = target(x.device)
-        periodic = _CELL_GRAD.get()
-        if periodic is not None and periodic[0] is model:
-            features.setdefault("cell_grad", periodic[1])
-            features.setdefault("offsets_grad", periodic[2])
+        inputs = _MODEL_INPUTS.get()
+        if inputs is not None and inputs[0] is model:
+            for name, value in inputs[1].items():
+                features.setdefault(name, value)
+        # A standalone plan can start from supplied intermediates. It never
+        # has evidence for a complete potential receiving coordinates.
+        features.setdefault("input_dtype", None)
         # Presets such as E2Former and V2 can share a factory and runtime
         # architecture. Keep their calibration records with their own search.
         preset = getattr(model, "block_recipe", {}).get("preset")
+        # Calibration validates a whole backward pass. Unfreezing an embedding
+        # or readout changes that pass even if every rewritten block is fixed.
+        parameter_grad = [p.requires_grad for p in model.parameters()]
+        frozen = not any(parameter_grad)
+        if not frozen:
+            features["parameter_grad"] = parameter_grad
         base = dict(
             rule=rule,
             architecture=preset or getattr(model, "architecture", type(model).__name__),
             program=getattr(getattr(model, "layer_plan", None), "signature", None) or program_signature(model),
-            frozen=not any(p.requires_grad for p in model.parameters()),
+            frozen=frozen,
             training=model.training,
             test_mode=model.test_mode,
             grad=torch.is_grad_enabled(),

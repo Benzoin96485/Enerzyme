@@ -268,10 +268,9 @@ class BaseFFCore(BaseFFModule):
 
     def _run_layers(self, net_input, *, prepared_topology=None, _readout=None):
         plan = None if torch.compiler.is_compiling() else getattr(self, "layer_plan", None)
-        if (plan is not None and plan.policy is not None and isinstance(net_input, dict)
-                and torch.is_tensor(net_input.get("cell"))):
-            from ..mp.fusion_cost import periodic_derivatives
-            with periodic_derivatives(self, net_input):
+        if plan is not None and plan.policy is not None:
+            from ..mp.fusion_cost import workload_inputs
+            with workload_inputs(self, net_input):
                 return self._execute_layers(net_input, plan, prepared_topology, _readout)
         return self._execute_layers(net_input, plan, prepared_topology, _readout)
 

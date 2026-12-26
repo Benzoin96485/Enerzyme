@@ -524,14 +524,11 @@ class RecipeSearch:
         layout = _layout(model, ctx, binding)
         if layout is None:
             return self.reference
-        trainable = [p.requires_grad for p in model.blocks.parameters()]
         candidates = self.candidates
         if "stages" in binding:
             candidates = _active_variants(binding["stages"], layout, self.reference, candidates)
-            trainable.extend(p.requires_grad for owner in (model.embed, model.head) for p in owner.parameters())
         elif "embedding_program" in binding:
             layout.append([ctx.num_edges, 0])
-            trainable.extend(p.requires_grad for p in model.embed.parameters())
         variants = []
         node_graphs = set()
         edge_kernels = set()
@@ -619,7 +616,6 @@ class RecipeSearch:
             edge_kernels=edge_kernels,
             nodes=nodes,
             layout=layout,
-            trainable=trainable,
         )
         return winner or self.reference
 

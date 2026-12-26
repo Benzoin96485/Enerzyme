@@ -333,6 +333,140 @@ def test_configured_plan_uses_final_generated_kernel_owners():
     assert [e["workload"] for e in calls if e["selected"]] == [event["workload"]]
 
 
+def _indexed_replay():
+    from pathlib import Path
+    from enerzyme.certification import load_model
+
+    spec = Path(__file__).resolve().parents[2] / "example/compiler/indexed_channels.yaml"
+    return load_model(spec, init_seed=1542, dtype=torch.float32)
+
+
+def _replay_record(net, data, rule, *, legacy=False):
+    algebra = rule == "indexed_cg"
+    compile_layers(net, policy=FusionPolicy(algebra=algebra))
+    _, events = step(net, data)
+    row, = (e for e in events if rule in (e["workload"].get("operations") or [e["workload"]["rule"]]))
+    key = row["workload"]
+    if legacy:
+        key.pop("input_dtype" if key["frozen"] else "parameter_grad")
+        key["trainable"] = [p.requires_grad for p in net.blocks.parameters()]
+    saved = dict(profile(record(row)), algebra=algebra)
+    compile_layers(net, policy=FusionPolicy(saved, expected_calls=100))
+    return key
+
+
+@pytest.mark.parametrize("recipe", [True, False])
+def test_replay_rechecks_parameters_outside_the_selected_sites(recipe):
+    net = (_indexed_replay() if recipe else build("schnet")).train()
+    data = batch(6)
+    net.pre_sequence.requires_grad_(False)
+    key = _replay_record(net, data, "indexed_cg" if recipe else "radial_projection")
+    assert key["parameter_grad"] == [p.requires_grad for p in net.parameters()]
+
+    def run():
+        net.zero_grad(set_to_none=True)
+        (e, f), rows = step(net, data)
+        (e.square().mean() + f.square().mean()).backward()
+        return [row["workload"] for row in rows if row["selected"]]
+
+    assert run() == [key]
+    torch.optim.SGD(net.parameters(), lr=1.e-5).step()
+    assert run() == [key]
+    net.pre_sequence.requires_grad_(True)
+    assert run() == []
+    assert any(p.grad is not None for p in net.pre_sequence.parameters())
+    net.pre_sequence.requires_grad_(False)
+    assert run() == [key]
+    net.post_sequence.requires_grad_(False)
+    assert run() == []
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_recalibrate_legacy_profiles_without_input_precision_or_parameter_mask(frozen):
+    net = _indexed_replay().eval().requires_grad_(not frozen)
+    data = batch(6)
+    with pytest.warns(UserWarning, match="Recalibrate"):
+        key = _replay_record(net, data, "indexed_cg", legacy=True)
+    assert net.layer_plan.policy.decide(target("cpu"), key, 0)[:2] == (False, "incomplete calibration key")
+    assert not any(r["selected"] for r in step(net, data)[1])
+
+
+def test_binding_radial_precision_after_compilation_rebuilds_workload():
+    from enerzyme.models.mp.fusion_cost import program_signature
+    from enerzyme.models.mp.precision_core import bind_precision_spans
+
+    net, data = _indexed_replay().train(), batch(6)
+    key = _replay_record(net, data, "indexed_cg")
+    policy = net.layer_plan.policy
+    assert [r["workload"] for r in step(net, data)[1] if r["selected"]] == [key]
+    bind_precision_spans(net, [["pre_sequence.0.distance", "pre_sequence.1.cutoff", "pre_sequence.2.rbf"]])
+    assert net.layer_plan.policy is policy
+    assert net.layer_plan.signature == program_signature(net) != key["program"]
+    assert not any(r["selected"] for r in step(net, data)[1])
+
+
+def test_frozen_replay_checks_precision_before_the_edge_tensor():
+    from enerzyme.models.mp.rotation_precision import _input_policies
+
+    net = _indexed_replay().eval().requires_grad_(False)
+    mixed, = (m for name, m, _ in _input_policies(net) if name == "fp32_fp64_geometry")
+    data = batch(6)
+    wide = {k: v.double() if torch.is_tensor(v) and v.is_floating_point() else v for k, v in data.items()}
+    shifted = dict(data, offsets=torch.zeros(len(data["idx_i"]), 3, dtype=torch.float64))
+    differentiate = dict(shifted, offsets=shifted["offsets"].clone().requires_grad_())
+    # All paths enter the same FP32 core. The second needs no precision policy.
+    cases = [(net, data), (net, wide), (mixed, wide), (net, shifted), (net, differentiate)]
+    keys = []
+    for i, (source, sample) in enumerate(cases):
+        key = _replay_record(source, sample, "indexed_cg")
+        keys.append(key)
+        policy = source.layer_plan.policy
+        for j, (recipient, graph) in enumerate(cases):
+            compile_layers(recipient, policy=policy)
+            (_, forces), rows = step(recipient, graph)
+            assert forces.dtype == graph["Ra"].dtype
+            assert [r["workload"] for r in rows if r["selected"]] == ([key] if i == j else [])
+    plain, direct, cast, offsets, gradients = keys
+    assert plain["input_dtype"] == plain["dtype"] == "torch.float32"
+    assert direct == dict(plain, input_dtype="torch.float64")
+    assert cast == dict(direct, graph_after_geometry="torch.float32")
+    assert offsets == dict(plain, offsets_dtype="torch.float64", offsets_grad=False)
+    assert gradients == dict(offsets, offsets_grad=True)
+
+
+def test_nested_pyg_workload_restores_the_parent_even_on_error():
+    from torch_geometric.data import Data
+    from enerzyme.models.mp.fusion_cost import _MODEL_INPUTS, workload_inputs
+
+    net, data = _indexed_replay().eval().requires_grad_(False), batch(6)
+    key = _replay_record(net, data, "indexed_cg")
+
+    def graph(dtype):
+        fields = dict(data, Ra=data["Ra"].detach().to(dtype).requires_grad_())
+        fields["batch"] = fields.pop("batch_seg")
+        return Data(**fields)
+
+    with trace_fusions(include_unmeasured=False) as rows:
+        net(graph(torch.float32))
+    assert [r["workload"] for r in rows if r["selected"]] == [key]
+
+    # The same model re-entered under FP32 must see its *own* FP64 input.
+    previous = _MODEL_INPUTS.get()
+    with workload_inputs(net, data):
+        parent = _MODEL_INPUTS.get()
+        with trace_fusions(include_unmeasured=False) as rows:
+            net(graph(torch.float64))
+        assert rows and not any(r["selected"] for r in rows)
+        assert all(r["workload"]["input_dtype"] == "torch.float64" for r in rows)
+        assert _MODEL_INPUTS.get() is parent
+        bad = graph(torch.float64)
+        bad.idx_i = torch.full_like(bad.idx_i, len(bad.Ra))
+        with pytest.raises(IndexError):
+            net(bad)
+        assert _MODEL_INPUTS.get() is parent
+    assert _MODEL_INPUTS.get() is previous
+
+
 def test_projection_profile_roundtrip_and_runtime_rejections(tmp_path, monkeypatch):
     model = build("schnet").eval()
     compile_layers(model, policy=FusionPolicy())

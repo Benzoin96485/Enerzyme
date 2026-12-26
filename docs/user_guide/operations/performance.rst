@@ -562,6 +562,32 @@ selection, timing, gradient validation and holdout checks. The report
 records ``training_loss``. A forward pass cannot inspect a subsequent
 loss or optimizer step. Repeat calibration when you change the objective.
 
+A record also depends on which parameters require gradients. For
+example, timing a model with only a trainable energy bias cannot qualify
+the force gradients of its embedding. Changing the mask on a compiled
+model makes that record ineligible. An ordinary optimizer update that
+preserves the mask keeps it eligible. This does not certify the new
+weight values. Recheck representative checkpoints.
+
+**Recalibrate profiles that lack input precision**, even for frozen
+models. The same FP32 block can receive features computed from FP32 or
+FP64 coordinates. The workload records the input dtype and any explicit
+cast after geometry. For trainable models it also needs the full
+``parameter_grad`` mask. An incomplete older record cannot authorize a
+rewrite. Ordinary named configurations and checkpoint tensors stay
+unchanged. Binding local precision spans rebuilds the layer plan and
+checks the new program identity before selecting any rewrite.
+
+For a small counterexample, use ``indexed_channels.yaml``, initialization
+seed 1542, and a nine-atom graph from ``random_molecules(1542, [9])``.
+On a single Xeon 8260 thread, calibrating with just the last energy
+bias trainable selected ``indexed_cg`` at tolerance :math:`10^{-7}`.
+The output error was :math:`6.83\times10^{-8}` and the bias gradient
+agreed. After unfreezing the pre- and post-processing layers, reusing
+that record gave :math:`3.98\times10^{-7}` on an output-layer weight.
+The current policy declines the old measurement. Refit the policy
+after changing which parameters participate in the backward pass.
+
 Match the batch you intend to train on
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

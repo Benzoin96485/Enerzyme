@@ -366,7 +366,17 @@ def bind_precision_spans(model, spans):
         spans = tuple(map(tuple, spans))
         for region in core_regions(model):
             if region.spans == spans:
+                plan = getattr(model, "layer_plan", None)
+                if plan is not None:
+                    if plan.receiver_plan is not None:
+                        raise ValueError("A receiver plan cannot cross a precision span.")
+                    model.layer_plan = None
                 region.install(model)
+                if plan is not None:
+                    # Recompute both the signature and the legal fusion boundaries.
+                    from .fusion import compile_layers
+
+                    compile_layers(model, policy=plan.policy)
                 return
     raise ValueError(f"unsupported or non-contiguous precision_spans {spans!r}")
 

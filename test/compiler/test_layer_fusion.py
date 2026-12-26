@@ -233,6 +233,7 @@ def test_cpu_pair_pruning_uses_local_evidence_and_retained_count():
     with trace_fusions() as events:
         assert plan_layers(model, policy=FusionPolicy()).pairs_at(model, pos, state) is None
     (event,) = events
+    assert event["workload"]["input_dtype"] is None
     row = dict(event, verified=True, plain_ms=[2] * 3, candidate_ms=[1] * 3, first_ms=1)
     policy = FusionPolicy(dict(format=FORMAT, records=[row]))
     plan = plan_layers(model, policy=policy)
@@ -243,6 +244,10 @@ def test_cpu_pair_pruning_uses_local_evidence_and_retained_count():
     with trace_fusions() as events:
         assert plan.pairs_at(model, pos, dict(state, Dij_lr=r + 2)) is None
     assert events[0]["reason"] == "unmeasured workload"
+    from enerzyme.models.mp.fusion_cost import workload_inputs
+
+    with workload_inputs(model, {"Ra": torch.zeros(1, 3)}):
+        assert plan.pairs_at(model, pos, state) is None
 
 
 @pytest.mark.parametrize("reverse", [False, True])
