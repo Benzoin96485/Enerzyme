@@ -1,6 +1,7 @@
 """Paired periodic energy, force and stress measurements on one fixed graph at a time."""
 
 import argparse
+from contextlib import nullcontext
 import json
 from pathlib import Path
 from statistics import median
@@ -10,7 +11,9 @@ import torch
 
 from enerzyme.diagnostics.harness import measure_steps
 from enerzyme.models.mp.calibration import _step_fields, _stress
-from enerzyme.models.mp.nn.md_kernels import CHANNEL_SCHEDULES, channel_product_kernels, md_inference_kernels
+from enerzyme.models.mp.nn.md_kernels import (
+    CHANNEL_SCHEDULES, channel_product_kernels, grouped_irrep_linears, md_inference_kernels,
+)
 from enerzyme.models.mp.stress import _stress_output, _validate_stress_batch
 from scripts.audits.contacts.check_crystal_releases import (
     _FLASH, _MP, _frames, _gg_graph, _port_fields, _release, load_port, material_graph,
@@ -56,19 +59,39 @@ def _difference(ref, out):
     return result
 
 
-def _replay(model, batch, schedule):
+def _require_linears(counts):
+    if not counts["attempts"] or counts["executed"] != counts["attempts"]:
+        raise ValueError(f"Incomplete multi-output linear dispatch {counts}")
+
+
+def _with_linears(step):
+    def run():
+        with grouped_irrep_linears() as counts:
+            result = step()
+        _require_linears(counts)
+        run.dispatch = counts
+        return result
+
+    return run
+
+
+def _replay(model, batch, schedule, *, linears=False):
     from enerzyme.models.mp.replay import PeriodicStressReplay
 
     args = ("Ra", "idx_i", "idx_j", "offsets", "cell")
-    with md_inference_kernels(), channel_product_kernels(schedule) as dispatch:
+    with (md_inference_kernels(), channel_product_kernels(schedule) as dispatch,
+          grouped_irrep_linears() if linears else nullcontext() as counts):
         graph = PeriodicStressReplay(model, _port_fields(batch))
+    if linears:
+        _require_linears(counts)
     if schedule == "channels_last" and not dispatch["reordered"]:
         raise ValueError("The capture did not use channels_last.")
     if schedule == "segmented" and not dispatch["segmented"]:
         raise ValueError("The capture did not use segmented reduction.")
 
     def step():
-        with md_inference_kernels(), channel_product_kernels(schedule):
+        with (md_inference_kernels(), channel_product_kernels(schedule),
+              grouped_irrep_linears() if linears else nullcontext()):
             e, f, s = graph(*(batch[k] for k in args))
         if graph.misses:
             raise ValueError("Unexpected fallback on a fixed input.")
@@ -102,7 +125,8 @@ def _publisher_replay(call, batch):
 
 def _capture(steps, net, batch, upstream, publisher, schedule):
     setups = {}
-    for k in (("md", publisher) if publisher else ("md",)):
+    targets = ["md", "md_linears"] if "md_linears" in steps else ["md"]
+    for k in (targets + [publisher] if publisher else targets):
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         baseline = torch.cuda.memory_allocated()
@@ -111,7 +135,8 @@ def _capture(steps, net, batch, upstream, publisher, schedule):
         name = k + "_replay"
         # A failed CUDA capture can invalidate all graphs in this process.
         # Propagate the original error before collecting any timings.
-        steps[name] = _replay(net, batch, schedule) if k == "md" else _publisher_replay(upstream[k], batch)
+        steps[name] = (_replay(net, batch, schedule, linears=k == "md_linears")
+                       if k in targets else _publisher_replay(upstream[k], batch))
         steps[name]()
         torch.cuda.synchronize()
         setups[name] = dict(capture_s=perf_counter() - start,
@@ -228,6 +253,9 @@ def _pair(args, net, batch, upstream, name):
         steps["bmm"] = _cpu_step(steps["joint"], "bmm")
         if args.schedule == "grouped":
             steps["grouped"] = _cpu_step(steps["joint"], "grouped")
+    if getattr(args, "grouped_linears", False):
+        base = "md" if args.md_kernels else "joint"
+        steps[base + "_linears"] = _with_linears(steps[base])
     for key, evaluator in upstream.items():
         steps[key] = lambda call=evaluator: call(batch)
     first = {}
@@ -275,6 +303,9 @@ def _pair(args, net, batch, upstream, name):
               for k, t in times.items()}
     if args.md_kernels:
         report["md"].update(schedule=args.schedule, forward_dispatch=md.dispatch)
+    if getattr(args, "grouped_linears", False):
+        name = base + "_linears"
+        report[name].update(control=base, projection_dispatch=steps[name].dispatch)
     for k in ("bmm", "grouped"):
         if k in steps:
             report[k].update(schedule=k, forward_dispatch=steps[k].dispatch)
@@ -297,6 +328,8 @@ def main():
     parser.add_argument("--schedule", choices=CHANNEL_SCHEDULES, default="joint")
     parser.add_argument("--tile", type=int, nargs="+", help="compare OAM receiver budgets with per-atom energy loss")
     parser.add_argument("--md-kernels", action="store_true", help="also measure MD kernels on CUDA in evaluation mode")
+    parser.add_argument("--grouped-linears", action="store_true",
+                        help="also combine eligible projections on the joint or MD route and its replay")
     parser.add_argument("--ggnn", type=Path, help="also time GGNN with uniform_1d, inference only")
     parser.add_argument("--ggnn-compiled", action="store_true", help="include the publisher's fullgraph wrapper")
     parser.add_argument("--replay", action="store_true", help="also replay the fixed-size Enerzyme OAM step")
@@ -306,6 +339,8 @@ def main():
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=10)
     args = parser.parse_args()
+    if args.grouped_linears and args.tile:
+        parser.error("--grouped-linears measures untiled calls.")
     if args.per_atom and not args.train:
         parser.error("--per-atom requires --train.")
     if min(args.repeats, args.warmup) < 1 or min(args.frames) < 0:

@@ -470,6 +470,40 @@ In dual e3nn dispatch, a complete set of disjoint slices of the input and the sh
 
 Across 34 CPU pairs the largest absolute difference between the two runs was zero for energy, force, and where requested stress and loss gradients. The 24 NequIP-S, NequIP-M and MACE comparisons on aspirin and HcgC also passed against the publishers' implementations (largest absolute difference 9.54e−6). The other ten pairs used the EquFlashV2 OAM weights on Si and LiF. The median speed ratio was 1.009× and 28 of 34 pairs favored split. Small changes at this scale can reflect timing noise. In one Si training step with eight atoms and 360 edges on one Xeon thread, `aten::slice_backward` calls fell from 3,283 to 2,536, and median time from 4,310 to 4,007 ms. Treat this as a separate ablation from the receiver contraction.
 
+### Linear maps with multiple outputs
+
+Within a repeated input irrep we can compute
+
+$$[Y_1,\ldots,Y_q] = X [W_1,\ldots,W_q].$$
+
+The compiler checks the complete e3nn program, including the placement
+of the common scale factor. Each output needs one path. A changed graph,
+bias, hook or unsupported precision keeps the generated forward.
+For a direct test use ``grouped_irrep_linears()`` from
+``enerzyme.models.mp.nn.md_kernels`` around **both** the forward and the
+force-loss backward. With custom activation checkpointing ensure that
+the same context covers recomputation. Only a private, frozen replay can
+retain the concatenated weights. Never mutate frozen tensors through a
+NumPy view, ``.data`` or a raw pointer during staging or replay. Such writes
+can bypass the tensor version counter.
+
+Add ``--grouped-linears`` to [the OAM comparison](#equflashv2-oam-and-ggnn).
+It adds ``joint_linears`` or, together with ``--md-kernels``, ``md_linears``.
+With ``--replay`` the latter also records ``md_linears_replay``.
+This compares execution choices within Enerzyme. The upstream columns
+in the release check test a different question.
+
+Each of the six Si, LiF and MgO inputs on two PyTorch versions exercised
+18 sites. Relative to the split-only control on V100, median speed ratios
+were 1.050 for frozen calls and 1.077 for force-loss training. Training
+showed 200 component violations across 7 of the 12 pairs. Independent
+repeats also exceeded tolerance in 8 pairs. Changing the summation order
+can move gradients near cancellation or even overflow for very large
+adjoints. Keep this an opt-in trial and verify the loss on the actual
+target. The 24 MD and 24 CUDA graph comparisons (two receiver layouts)
+all passed the energy, force and stress checks, including repeats. Their
+median speed ratios were 1.051 and 1.056 respectively.
+
 ### Adjacent receivers
 
 For the follow-up, use the same eight inputs including `shear.npz` and

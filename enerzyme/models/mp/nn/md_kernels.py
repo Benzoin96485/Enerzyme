@@ -15,12 +15,17 @@ _nvrtc_unavailable = set()
 _edge_limit = ContextVar("enerzyme_md_edge_limit", default=0)
 _enabled = ContextVar("enerzyme_md_kernels", default=None)
 _products = ContextVar("enerzyme_channel_products", default=False)
+_linears = ContextVar("enerzyme_grouped_irrep_linears", default=None)
 _tables = ContextVar("enerzyme_md_tables", default=None)
 
 
 @contextmanager
 def stage_md_tables():
-    """Keep static device tables and indices alive for the lifetime of a CUDA graph."""
+    """Keep tables alive while warming and capturing one private, frozen model.
+
+    Keep the returned storage alive during replay. Never edit weights through
+    foreign arrays or .data, which bypass PyTorch version checks.
+    """
     tables = {}
     token = _tables.set(tables)
     try:
@@ -58,18 +63,36 @@ def channel_product_kernels(schedule="joint"):
         _products.reset(token)
 
 
+@contextmanager
+def grouped_irrep_linears():
+    """Opt in to shared-input e3nn projections on CPU or CUDA, including force training."""
+    counts = dict(attempts=0, executed=0)
+    token = _linears.set(counts)
+    try:
+        yield counts
+    finally:
+        _linears.reset(token)
+
+
+def linear_trial():
+    active = _linears.get()
+    return active if active is not None and allow_eager_kernels() else None
+
+
 def checkpoint_kernel_call(fn):
     """Use the forward kernel choice each time a checkpoint recomputes a tile."""
     # A force loss can trigger recomputation more than once and outside
     # the original context. Avoid capturing unrelated caller context.
-    enabled, products = _enabled.get(), _products.get()
+    enabled, products, linears = _enabled.get(), _products.get(), _linears.get()
 
     def run(data):
         mode = _enabled.set(enabled)
         active = _products.set(products)
+        projections = _linears.set(linears)
         try:
             return fn(data)
         finally:
+            _linears.reset(projections)
             _products.reset(active)
             _enabled.reset(mode)
 
@@ -92,6 +115,8 @@ def allow_eager_kernels():
 def md_kernel_settings():
     """Execution context for offline policy checks, including explicit opt-out."""
     settings = dict(enabled=_enabled.get(), edge_limit=_edge_limit.get())
+    if _linears.get() is not None:
+        settings["grouped_irrep_linears"] = True
     if _products.get():
         settings["channel_products"] = _products.get()[0]
     return settings

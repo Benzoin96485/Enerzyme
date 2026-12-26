@@ -10,6 +10,8 @@ from e3nn.util import jit
 from e3nn.util.codegen import CodeGenMixin
 
 from ...nn.guards import can_inline
+from ...nn.md_kernels import linear_trial
+from ._multioutput import multioutput_linear, multioutput_plan
 
 _SCRIPTED_SH = torch.jit.script(_spherical_harmonics)
 
@@ -43,9 +45,12 @@ class _GeneratedKernel(torch.nn.Module):
     """One registered set of constants for the two representations of an e3nn kernel."""
 
     trace_adapter = None
+    _multioutput = None
 
-    def __init__(self, graph):
+    def __init__(self, graph, *, multioutput=None):
         super().__init__()
+        if multioutput is not None:
+            self._multioutput = multioutput
         self._bind(graph)
 
     def _bind(self, graph):
@@ -57,6 +62,8 @@ class _GeneratedKernel(torch.nn.Module):
         native = jit.compile(graph, recurse=False)
         object.__setattr__(self, "_script", native)
         object.__setattr__(self, "_script_forward", native.forward)
+        if self._multioutput is not None:
+            self._multioutput_code = graph.code
         self._sync_script_buffers()
 
     def _sync_script_buffers(self):
@@ -95,6 +102,12 @@ class _GeneratedKernel(torch.nn.Module):
         state.pop("_script")
         state.pop("_script_forward")
         state.pop("_script_buffers")
+        if self._multioutput is not None:
+            # Retracing may rename nodes. Check for edits before rebuilding
+            # the script, then bind to the new generated source in _bind.
+            code = state.pop("_multioutput_code")
+            if code != graph.code or code != graph.graph.python_code("self").src:
+                state.pop("_multioutput")
         # FX's reducer stores generated code rather than the live graph. The
         # enclosing serializer shares its buffer storage and honors map_location.
         state["_generated_code"] = graph.__reduce__()
@@ -130,6 +143,14 @@ class _GeneratedKernel(torch.nn.Module):
         for name, value in self._script_buffers.items():
             if self._buffers.get(name) is not value:
                 return self._fx(*args)
+        if self._multioutput is not None and len(args) == 3:
+            trial = linear_trial()
+            if trial is not None and self._fx.code == self._multioutput_code:
+                trial["attempts"] += 1
+                out = multioutput_linear(self, self._multioutput, *args)
+                if out is not None:
+                    trial["executed"] += 1
+                    return out
         return self._script_forward(*args)
 
 
@@ -213,7 +234,8 @@ def install_generated_kernels(model):
                         and not graph._modules
                         and all(n.target in graph._buffers for n in graph.graph.nodes if n.op == "get_attr")):
                     lowered = _split_linear_partitions(owner, name, graph)
-                    kernel = _GeneratedKernel(lowered)
+                    plan = multioutput_plan(owner, lowered) if lowered is not graph else None
+                    kernel = _GeneratedKernel(lowered, multioutput=plan)
                     if lowered is not graph:
                         kernel._partitioned_linear = True
                     setattr(owner, name, kernel)

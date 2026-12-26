@@ -62,6 +62,9 @@ def test_joint_benchmark_includes_stress_loss_and_keeps_image_vectors(tmp_path):
     args = SimpleNamespace(repeats=1, warmup=1, md_kernels=False, replay=False, ggnn_compiled=False, schedule="joint")
     runs = bench_periodic._pair(args, net, graph, {}, "schnet")
     assert len(runs["separate"]["times_ms"]) == 2
+    args.grouped_linears = True
+    with pytest.raises(ValueError, match="Incomplete multi-output"):
+        bench_periodic._pair(args, net, graph, {}, "schnet")
     for delta in runs["joint"]["differences"]:
         assert set(delta) == {"E", "Fa", "stress", "grad"}
         for item in delta.values():
@@ -101,6 +104,21 @@ def test_cpu_product_benchmark_counts_dispatch_and_checks_stress_gradients(tmp_p
     assert 0 < trial["forward_dispatch"]["shared_right"] < trial["forward_dispatch"]["executed"]
     for delta in trial["differences"]:
         assert max(d["max_scaled"] for d in delta.values()) < 1.e-4
+
+
+def test_multiple_linear_outputs_keep_periodic_gradients(tmp_path):
+    path = tmp_path / "crystal.npz"
+    np.savez(path, **crystal())
+    key, atoms = next(release._frames([path]))
+    graph = release._gg_graph(key, atoms, "cpu")
+    net = load_model("equflash_v2", init_seed=13, dtype=torch.float32).train()
+    args = SimpleNamespace(repeats=1, warmup=1, md_kernels=False, replay=False, ggnn_compiled=False,
+                           schedule="joint", per_atom=True, grouped_linears=True)
+    linears = bench_periodic._pair(args, net, graph, {}, release._FLASH)["joint_linears"]
+    assert linears["control"] == "joint"
+    dispatch = linears["projection_dispatch"]
+    assert dispatch["attempts"] == dispatch["executed"] > 0
+    assert all(not item["outside_1e_4"] for d in linears["differences"] for item in d.values())
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
