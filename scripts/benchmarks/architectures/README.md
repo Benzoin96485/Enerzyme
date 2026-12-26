@@ -211,6 +211,36 @@ reference entry was 3.77e−4, compared with 3.71e−4 on the repeat.
 The largest additional peak allocation was 2.61 MiB.
 These are observations on individual initializations, without a portable speed guarantee.
 
+## Fixed-frame SO(2) and attention blocks
+
+Use [bench_so2_blocks](bench_so2_blocks.py) to isolate the message or transformer block. The local parity fixtures pin [eSCN](../../../test/fixtures/escn_upstream), [EquiformerV2](../../../test/fixtures/equiformer_v2_upstream) and [EquiformerV3](../../../test/fixtures/equiformer_v3_upstream). Their READMEs describe the small import and loading adaptations. Run from a source checkout with the test dependencies.
+
+```bash
+python -m scripts.benchmarks.architectures.bench_so2_blocks aspirin.npz hcg.npz \
+    --channels 32 --lmax 2 --mmax 2 --frame 0 --warmup 3 --repeats 8 \
+    --threads 1 --device cpu --output so2.jsonl
+```
+
+Each side sees the same directed 5 Å graph, species, node tensor $X$, 16 radial features $D$, local frames and probe $P$. A separate seed reset keeps each block's parameters fixed across sizes. Parameter names and values must match before and after the run. Frames, Wigner matrices and graphs are built outside the timer. This matters because the eSCN and V2 fixtures detach rotations. These controls cannot establish coordinate-force agreement with a complete publisher model.
+
+* `forward` returns the block output $Y=B_\theta(X,D)$.
+* `vjp` also computes $(G_X,G_D)=\nabla_{X,D}\langle P,Y\rangle$.
+* `mixed` differentiates $(\|Y\|_F^2+\|G_X\|_F^2+\|G_D\|_F^2)/N$ with respect to the learned parameters, including the derivatives through both feature gradients.
+
+Timings include fresh input copies and, for the mixed loss, collecting parameter gradients. Alternate the order, compare both ends of the run pairwise and repeat each route against itself. The default component budget is $|a-b|\le10^{-4}(1+|b|)$. Inspect the four `checks` entries in the JSON lines, including `outside` counts. GPU `peak` entries give the incremental allocation in MiB beyond resident model and input tensors.
+
+One thread on a Xeon 8260, FP32, PyTorch 2.13.0 and 2.5.1. Each entry is the median of four fixture / port time ratios on aspirin (21 atoms, 306 directed edges) and HcgC (545 atoms, 19,772 edges) across both stacks.
+
+| Block | Forward | Feature VJP | Mixed loss |
+| --- | ---: | ---: | ---: |
+| eSCN | 1.362 | 1.466 | 1.308 |
+| EquiformerV2 | 1.193 | 1.350 | 1.230 |
+| EquiformerV3 | 1.006 | 1.070 | 1.091 |
+
+All 36 comparisons passed. The largest absolute difference was $4.77\times10^{-7}$. The port was faster in 35, with the V3 aspirin forward run on 2.13 at 0.998×. This comparison includes implementation differences throughout the block.
+
+**Contribution from CPU rotation changes alone.** A separate experiment kept the complete Enerzyme stack and restored the two earlier rotation routines. We compared the same 64-channel weights (seed 419), graphs and force losses in native and recipe execution. Ordered coefficient masks can use a dense row or column selection. With one resolution the fresh matrix product also makes concatenating an empty tensor unnecessary. The controls used both stacks on aspirin at $(\ell_{\max},m_{\max})=(2,2),(4,2)$ with one thread, and 2.13 on HcgC at $(2,2)$ with two threads. The V3 grid was enlarged to 10 by 10 at degree four. Across 34 cases that reached at least one change, 30 ran faster, median 1.012×, and all component checks passed. Of 26 cases without a hit, two V3 force-loss runs on HcgC exceeded the budget. Repeated calls on the same code also showed outliers there. Keep these controls separate from claims about rotation speed or accuracy.
+
 ## Test changing neighbor lists
 
 ```bash

@@ -164,7 +164,7 @@ def _deltas(outputs, ref, tolerance):
         # A small global RMS can hide large relative errors in individual
         # gradients. Reuse the compiler's pointwise check and name the site.
         def fields(tensor):
-            if k != "dL":
+            if k not in ("dL", "mixed"):
                 return {k: tensor}
             sizes = {name: shape.numel() for name, shape in expected if shape is not None}
             return dict(zip(sizes, tensor.split(list(sizes.values())), strict=True))
