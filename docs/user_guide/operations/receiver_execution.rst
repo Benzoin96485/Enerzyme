@@ -530,6 +530,21 @@ times :math:`t_0,t_1` including misses, the estimated number of calls
 needed to recover setup is :math:`C/(t_0-t_1)` only when :math:`t_1<t_0`.
 Include pilot and neighbor construction times when budgeting an MD run.
 
+In one test we used a 0.75 Å neighbor margin, estimated two capacities
+from four frames and measured eight later frames. On LiF with 64 atoms
+the published OAM checkpoint needed 11,104 candidate slots and 6,632
+short-range slots. With shared frozen weights in both captures, the
+median wall-time ratio for joint energy, force and stress was 1.98 on
+PyTorch 2.5.1 and 2.04 on 2.13.0, both on a V100. The incremental peak
+during recording fell by 902 MiB, while retained allocations rose by
+about 6 MiB. These step times exclude neighbor construction and capture.
+
+The same change gave 1.09 on a seeded EquiformerV3 and 1.08–1.11 on a
+seeded PaiNN on LiF. Both had a 5 Å cutoff and 6,008 versus 5,208 slots.
+On eight-atom Si the PaiNN result did not consistently exceed the spread
+between two identical runs. Use a second capture of the original setup
+to measure that spread, reversing the recording and execution order.
+
 For example, we replayed frozen EquFlashV2 OAM on three 8-atom,
 1 fs trajectories. The first 16 frames supplied the modal and maximum
 candidate counts. Both captures started on the first modal frame.
