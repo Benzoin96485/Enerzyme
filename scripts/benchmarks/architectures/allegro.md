@@ -442,6 +442,35 @@ alone, all four median peak ratios were 100%. The timing advantage over
 cuEq in ordinary calls did not survive bilateral capture. For a deployment
 decision, [test the actual policy on separate frames](../../../docs/user_guide/operations/performance.rst).
 
+### Does changing the edge count require a new kernel?
+
+For an edge-local weighted angular projection, each row produces
+$L(B,W)_{\ell c m}=B_{\ell m}W_{c\ell}$. The number of edges bounds
+the row index. It need not specialize either direction of this map
+or a polynomial row. Keep the indexed center count, channels and path
+layout separate. On each V100 software stack the four fresh processes
+for S/L and frozen/training used 100 device kernel entries before the
+change and 64 after. The first change in edge divisibility accounted
+for all 36 saved entries. Of 40 graph and mode pairs, 34 qualified
+numerically. One was faster beyond the repeat noise. Warm allocation
+peaks were unchanged. The benefit here is reuse across sizes.
+
+For a force loss, the gradient of the incoming cotangent is
+$L(p,W)+L(B,q)$, with $p,q$ the two cotangents of the first gradients.
+The terminal unbatched VJP can write this sum once when both are
+present. We compared that write with the original two products
+and addition on identical operands and also timed whole steps with
+an unchanged repeat. Both software stacks used public L on Si,
+S on LiF and an independent initialized `indexed_channels` on LiF
+for the 64-atom test. With the per-atom loss all six cases cleared
+the same-code and order checks. Their median speed ratio was 1.011×,
+with no consistent peak saving. At 8 and 64 atoms across both
+objectives, 10 of 24 cleared those checks, 8 were inconclusive and 6
+failed numerically. All six failures used total energy. On that loss
+28 of 72 same-code gradient comparisons also failed. See the
+[reduction controls](../../../docs/user_guide/models/recipe_devices.rst)
+before interpreting differences as evidence against a particular rewrite.
+
 ### Test the selected training graph on different poses
 
 We used two independent recipes and both releases on the same Si and
@@ -469,6 +498,41 @@ The two-hop control sped up without any lift. Use the forced comparison
 above to isolate that operation. This trial measures execution with zero
 targets. Fitted accuracy and gradients under other objectives require
 separate checks.
+
+### Does deterministic mode make the gradients reliable?
+
+Keep the same trajectories and split, add L on Si at 64 atoms, and
+use $L=E^2+\|F\|_F^2/(3N)$ on one structure. Removing the division of the
+energy by $N$ changes the energy gradient by a factor of $N^2$. Fit each
+policy separately with 512 MiB of workspace, up to 16 candidates, and
+a horizon of 3,000 calls. Use ``CUBLAS_WORKSPACE_CONFIG=:4096:8``, toggle
+deterministic algorithms and leave the component threshold at $10^{-4}$.
+Pooling the two V100 stacks gives 18 cases for each mode and workload.
+
+| Mode and step | Four-frame check | Both arms also meet FP64 limit on frame 50 | Selected on test calls | Median speedup including setup |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary E+F | 18/18 | 18/18 | 72/72 | 1.37× |
+| Deterministic E+F | 18/18 | 18/18 | 56/72 | 1.36× |
+| Ordinary training | 11/18 | 8/11 | 36/44 | 1.44× |
+| Deterministic training | 17/18 | 10/17 | 48/68 | 1.37× |
+
+The FP64 spot check, dispatch counts and timing summaries include
+only policies that passed all four comparisons at working precision.
+Each timing uses four equally frequent frames, six repeats per arm,
+and adds fitting, veto and independent test costs to the automatic
+arm once per 3,000 calls. The FP64 spot check is separate. With both
+modes available, deterministic automatic execution took a median of
+1.29× as long for E+F and 1.25× for training. All 300 recorded choices
+declined on a switch of deterministic mode.
+
+The remaining deterministic failure was reproducible on 2.5.1.
+On Si frame 40, L with 64 atoms and ``channel_products`` deviated from
+the control by $1.029\times10^{-4}$ in a parameter gradient.
+Removing the weighted lift options left this result unchanged.
+In ten other training checks that passed at working precision,
+both arms exceeded the FP64 limit on frame 50. Six of those ten
+had no selected rewrite. Retain the extra reference and test the
+loss used in the intended calculation.
 
 ### Project a shared endpoint on CPU
 

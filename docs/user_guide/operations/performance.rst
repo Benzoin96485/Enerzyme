@@ -1129,13 +1129,19 @@ cotangent,
 The pullback reads the packed cotangent once. For a force loss with
 cotangents :math:`P,Q` of :math:`\bar Y,\bar B`, the derivative with
 respect to :math:`G` is the sum of the two lifts :math:`BP+QY`.
-The other derivatives reuse the same two reductions. An absent
-cotangent leaves its disconnected path absent.
+When both terms are present, the final unbatched backward pass
+forms them in registers and writes their sum once. A request for
+further derivatives keeps both operations visible to autograd.
+An absent cotangent leaves its disconnected path absent. The other
+derivatives reuse the same two reductions.
 
 This candidate uses CUDA FP32, degrees :math:`0,\ldots,L-1` with
 :math:`L\le4`, and 16, 32, 64, 128 or 256 channels. Each degree needs
 its own scalar gate. The channel reduction can change rounding.
-Deterministic mode, autocast, unsupported layouts and insufficient
+Each edge owns its output and both pullbacks, including the sum
+over channels inside one program. This also works with deterministic
+algorithms. A subsequent sum into a shared atom needs its own
+reproducible reduction. Autocast, unsupported layouts and insufficient
 workspace retain the ordinary operations. A declined site rejects
 the entire candidate. A single weighted lift can have multiple
 consumers. Only the matrix alternative requires a private reduction.
@@ -1144,8 +1150,20 @@ Measure each lift separately **and together with the product**.
 A faster product
 can leave too little work to justify packing a small neighborhood.
 Use ``--algebra`` and inspect ``operations`` and the truncation flag.
-To include the per-edge trial, omit ``--deterministic`` from the
-example below and allow extra slots with ``--max-variants 16``.
+Allow extra slots with ``--max-variants 16``. With ``--deterministic``
+the per-edge trial remains available and the receiver matrix trial
+is excluded. Calibrate again when changing this setting.
+
+Reproducible summation can help diagnose a sensitive gradient.
+For example, in a V100 comparison of two published Allegro potentials
+and two handwritten programs, 11 of 18 training cases passed all four
+independent test frames. With deterministic algorithms, 17 passed.
+For the 11 common cases, the median time ratio of deterministic to
+ordinary automatic execution was 1.25. Six of the seven ordinary
+failures included a same-path repeat outside the limit. Repeating the
+reference is therefore an important control. A stable repeat still
+needs a precision check against the intended objective.
+
 Calibration records the combined program only after measuring that
 program. For the receiver matrix, transferring between two edge counts
 also requires the same live maximum receiver degree and a common,
@@ -1187,10 +1205,11 @@ four polar and two axial paths. Save it as :file:`rank_two.yaml`.
 
 .. code-block:: bash
 
+   CUBLAS_WORKSPACE_CONFIG=:4096:8 \
    enerzyme calibrate --recipe rank_two.yaml --dataset hcg-frames.npz \
        --device cuda --dtype float32 --mode train --deterministic \
        --frame 2 --edge-frame 6 --holdout 0 3 --test-frames 1 4 5 \
-       --algebra --max-variants 8 --workspace-mib 1024 \
+       --algebra --max-variants 16 --workspace-mib 1024 \
        --expected-calls 500 --repeats 8 --out rank_two.json
 
 For this run, the NPZ contains seven distinct HcgC frames with

@@ -127,18 +127,38 @@ def _active_trial(rule):
                 return row
 
 
+class BackendTrial:
+    """Hold one selection across autograd workers without retaining a model or a trace.
+
+    CUDA pullbacks can run outside the caller's context. Even on the
+    original thread, a later forward may have selected the same rule.
+    Capture this exact row while running the selected forward.
+    """
+
+    def __init__(self, rule, *, counts=None, counter="backward_fallback"):
+        self.row = _active_trial(rule) if rule is not None else None
+        self.counts = counts
+        self.counter = counter
+
+    def workspace(self, size):
+        if self.row is not None:
+            self.row["backend_workspace_bytes"] = max(size, self.row.get("backend_workspace_bytes", 0))
+
+    def decline(self):
+        if self.row is not None:
+            self.row.update(selected=False, reason="backend declined")
+        if self.counts is not None:
+            self.counts[self.counter] = self.counts.get(self.counter, 0) + 1
+
+
 def backend_workspace(rule, size):
     """Record the strictest live scratch requirement across all selected sites."""
-    row = _active_trial(rule)
-    if row is not None:
-        row["backend_workspace_bytes"] = max(size, row.get("backend_workspace_bytes", 0))
+    BackendTrial(rule).workspace(size)
 
 
 def declined(rule):
     """A backend guard won after selection. Never attribute that time to fusion."""
-    row = _active_trial(rule)
-    if row is not None:
-        row.update(selected=False, reason="backend declined")
+    BackendTrial(rule).decline()
 
 
 @lru_cache(maxsize=1)

@@ -237,7 +237,7 @@ def _deltas(outputs, ref, tolerance):
 
 def _require_dispatch(route, counts, name=None):
     """Do not report a refused contraction as an optimized measurement."""
-    if not counts["attempts"] or counts["executed"] != counts["attempts"]:
+    if not counts["attempts"] or counts["executed"] != counts["attempts"] or counts.get("backward_fallback"):
         raise ValueError(f"Incomplete {route} dispatch: {counts}")
     if name == "allegro" and route == "grouped" and counts.get("packed_cg") != counts["executed"]:
         raise ValueError(f"Incomplete packed coupling dispatch: {counts}")

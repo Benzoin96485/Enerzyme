@@ -96,7 +96,10 @@ def _kernel(entries, channels, endpoint, wrap):
     linecache.cache[filename] = (len(source), None, source.splitlines(True), filename)
     try:
         exec(compile(source, filename, "exec"), namespace)
-        kernel = triton.jit(namespace["row"])
+        # Each row has one edge bound. Without a gather the second
+        # shape argument is unused and usually equals the same bound.
+        dynamic = ["edges"] if endpoint >= 0 else ["edges", "centers"]
+        kernel = triton.jit(namespace["row"], do_not_specialize=dynamic)
         weakref.finalize(kernel, linecache.cache.pop, filename, None)
         return kernel
     except Exception:

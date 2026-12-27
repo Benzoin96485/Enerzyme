@@ -5,7 +5,8 @@ import triton
 import triton.language as tl
 
 from ..nn.guards import recompute_vjp
-from ..nn.md_kernels import _product_event
+from ..fusion_cost import BackendTrial
+from ..nn.md_kernels import _product_event, product_trial
 from ..ops.triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, row_input, toolchain_unavailable
 
 
@@ -241,7 +242,7 @@ def _unproject(dh, y, bank, layout):
     return dy
 
 
-def _vjp(x, y, w, i, layout, bank, source, grad):
+def _vjp(x, y, w, i, layout, bank, source, grad, trial):
     # Recompute the angular matrix instead of retaining one per layer.
     h = _project(y, bank, layout)
     dx, dh, dw = x.new_zeros(x.shape), torch.empty_like(h), w.new_empty(w.shape)
@@ -250,17 +251,19 @@ def _vjp(x, y, w, i, layout, bank, source, grad):
     except LAUNCH_ERRORS as exc:
         if not toolchain_unavailable(exc):
             raise
+        trial.decline()
         dx, dh, dw = _pullback(x, h, w, i, source, layout, grad)
     return dx, _unproject(dh, y, bank, layout), dw
 
 
 class _VJP(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x, y, w, i, layout, bank, source, grad):
+    def forward(ctx, x, y, w, i, layout, bank, source, grad, trial):
+        ctx.trial = trial
         ctx.save_for_backward(x, y, w, i, bank, source, grad)
         ctx.layout = layout
         ctx.set_materialize_grads(False)
-        result = _vjp(x, y, w, i, layout, bank, source, grad)
+        result = _vjp(x, y, w, i, layout, bank, source, grad, trial)
         # With one differentiable operand and a fixed cotangent its VJP is constant.
         if not grad.requires_grad and sum(ctx.needs_input_grad[:3]) == 1:
             ctx.mark_non_differentiable(result[ctx.needs_input_grad.index(True)])
@@ -269,7 +272,7 @@ class _VJP(torch.autograd.Function):
     @staticmethod
     def backward(ctx, p, q, r):
         if p is q is r is None:
-            return (None,) * 8
+            return (None,) * 9
         x, y, w, i, bank, source, grad = ctx.saved_tensors
         layout = ctx.layout
         if (not torch.is_grad_enabled() and not is_batched(p, q, r)
@@ -287,22 +290,26 @@ class _VJP(torch.autograd.Function):
                 dx = None if q is r is None else dx
                 dy = None if p is r is None else _unproject(dh, y, bank, layout)
                 dw = None if p is q is None else dw
-                return dx, dy, dw, None, None, None, None, dg
+                return dx, dy, dw, None, None, None, None, dg, None
             except LAUNCH_ERRORS as exc:
                 if not toolchain_unavailable(exc):
                     raise
+
+        if not torch.is_grad_enabled():
+            ctx.trial.decline()
 
         def pullback(a, b, c, g):
             left, right, weights = _pullback(a, _project(b, bank, layout), c, i, source, layout, g)
             return left, _unproject(right, b, bank, layout), weights
 
         dx, dy, dw, dg = recompute_vjp(pullback, (x, y, w, grad), (p, q, r))
-        return dx, dy, dw, None, None, None, None, dg
+        return dx, dy, dw, None, None, None, None, dg, None
 
 
 class _ProductSum(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, y, w, i, n, layout, bank, source):
+        ctx.trial = BackendTrial("recipe_contractions", counts=product_trial())
         ctx.save_for_backward(x, y, w, i, bank, source)
         ctx.layout = layout
         out = x.new_zeros((n, layout.output))
@@ -316,10 +323,11 @@ class _ProductSum(torch.autograd.Function):
     def backward(ctx, grad):
         x, y, w, i, bank, source = ctx.saved_tensors
         if is_batched(grad) or torch.are_deterministic_algorithms_enabled():
+            ctx.trial.decline()
             dx, dh, dw = _pullback(x, _project(y, bank, ctx.layout), w, i, source, ctx.layout, grad)
             return dx, _unproject(dh, y, bank, ctx.layout), dw, None, None, None, None, None
         vjp = _VJP.apply if torch.is_grad_enabled() else _vjp
-        return (*vjp(x, y, w, i, ctx.layout, bank, source, grad), None, None, None, None, None)
+        return (*vjp(x, y, w, i, ctx.layout, bank, source, grad, ctx.trial), None, None, None, None, None)
 
 
 def fused(x, y, w, i, n, layout, bank, source):

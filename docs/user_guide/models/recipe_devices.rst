@@ -346,6 +346,46 @@ the FP64 gradient budget on every call. The checks passed with
 :math:`(E/N)^2` in place of :math:`E^2`. These are two different
 training objectives. Use the one that will drive the optimizer.
 
+Which reduction changed the result?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To separate a code change from variability, repeat **each** implementation
+against itself as well as the other implementation. On Allegro OAM L
+(Si, 8 and 64 atoms) and S (LiF, 64 atoms), we changed only the reuse
+of compiled kernels across edge counts. For each setting we compared
+18 old repeats, 18 old/new pairs and 18 new repeats across two V100
+software stacks. They share observations. The total-energy objective
+above gave these gradient failures at the same :math:`10^{-4}` limit.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Reduction order fixed in
+     - Old repeat
+     - Old/new
+     - New repeat
+   * - Neither part
+     - 12
+     - 14
+     - 13
+   * - Only the polynomial's indexed pullback
+     - 13
+     - 13
+     - 12
+   * - Only the other indexed sums in PyTorch
+     - 2
+     - 3
+     - 4
+   * - Both
+     - 0
+     - 0
+     - 0
+
+All 216 energy and force checks passed. The last row gave zero
+measured gradient differences. These are local controls on a fixed
+step. Validate the chosen precision against FP64 separately and
+recalibrate before using a different deterministic setting.
+
 Does normalization help with nonzero labels?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

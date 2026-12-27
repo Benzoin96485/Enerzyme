@@ -246,6 +246,42 @@ replay is still important. The profile indexes records by graph ID and
 then checks the target and workload under the matching rules above.
 Duplicate measurements at a single shape still fail.
 
+The edge count can be a runtime bound in a generated polynomial
+row or a ``weighted_lift``. Test this by changing only the divisibility
+of the count. Preserve specialization of the feature layout and of
+the number of indexed centers. These can affect memory access widths.
+A lower count of compiled kernels tells us about reuse. Measure first
+use and steady-state time separately.
+
+For a bilinear lift :math:`L(B,W)`, let :math:`G` denote the output
+cotangent. A force loss differentiates the two gradients of
+:math:`\langle G,L(B,W)\rangle`. Its mixed contribution to the
+cotangent of :math:`G` is
+
+.. math::
+
+   \bar G = L(P,W) + L(B,Q),
+
+where :math:`P,Q` are the cotangents of the basis and gate gradients.
+The CUDA terminal backward writes this sum once with contraction
+disabled. Check it on the **same operands** against the separate
+products and addition. Also compare ordinary repeats of the full step.
+Scatter into a shared atom can change the operands before they reach
+the lift. Tests in :file:`test/compiler/test_weighted_lift.py` also
+request a further derivative, a batched VJP and a missing term. A
+compiler failure after the forward pass must preserve the derivatives
+and mark the trial as declined.
+
+A CUDA backward may run on a worker that has no access to the caller's
+context variables. Even when the thread is unchanged, two forwards can
+precede either backward. For a trial with a late guard, capture a
+``BackendTrial`` in the forward and pass it along any differentiable
+pullback. It refers to one selection record and optional counters.
+Use ``trial.workspace(bytes)`` for a requirement that becomes known
+during differentiation. Use ``trial.decline()`` before a late fallback.
+Check that the original forward loses credit and that a second forward
+or a nested trace remains unchanged.
+
 For a single periodic system, ``mp.calibration`` treats positions, cell
 and Cartesian image offsets as independent variables. Their three
 virial contributions give the affine derivative, divided by the absolute

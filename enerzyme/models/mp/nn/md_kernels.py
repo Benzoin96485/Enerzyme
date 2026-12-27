@@ -198,6 +198,12 @@ def channel_schedule(*, receiver=False):
     return active[0] if active else "joint"
 
 
+def product_trial():
+    """Retain the explicit dispatch counter with the corresponding forward."""
+    active = _products.get()
+    return active[1] if active else None
+
+
 def lift_trial():
     """Counters for the explicit joint lift and polynomial replay control."""
     active = _products.get()

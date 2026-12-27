@@ -773,13 +773,14 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
     )
     # A backend with an unconditional veto must not consume a search
     # slot. Keep the runtime checks in case the execution context changes.
-    matrix = algebra and workspace_bytes is not None and not torch.are_deterministic_algorithms_enabled()
+    per_edge = algebra and workspace_bytes is not None
+    matrix = per_edge and not torch.are_deterministic_algorithms_enabled()
     angular = matrix and (recorded is None or "angular_bmm" in recorded) and any(
         op.kind == "angular_bilinear" for p in programs.values() for op in p.ops
     )
-    lifts = matrix and any(op.kind in ("weighted_channels", "degree_modulate")
-                           for p in programs.values() for op in p.ops)
-    moments = lifts and (recorded is None or "receiver_moments_bmm" in recorded)
+    lifts = per_edge and any(op.kind in ("weighted_channels", "degree_modulate")
+                             for p in programs.values() for op in p.ops)
+    moments = matrix and lifts and (recorded is None or "receiver_moments_bmm" in recorded)
     cuda = (channels or lifts) and any(p.is_cuda and p.dtype == torch.float32 for p in model.parameters())
     rows = cuda and lifts and (recorded is None or "weighted_lift" in recorded)
     if not candidates and not channels and not angular and not moments and not rows:

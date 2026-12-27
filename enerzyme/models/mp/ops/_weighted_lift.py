@@ -25,9 +25,9 @@ def channel_lift(layer, basis, weights, *, budget=None):
 
 def weighted_lift(basis, weights, widths, channels, *, features=None, budget=None):
     """Lift scalar gates into contiguous degree blocks, or decline this layout."""
-    if (torch.compiler.is_compiling() or torch.jit.is_tracing()
-            or torch.are_deterministic_algorithms_enabled()
-            or not supported(widths, channels)):
+    # Each edge owns its output and both local pullbacks. The channel
+    # reduction stays within one program even in deterministic mode.
+    if torch.compiler.is_compiling() or torch.jit.is_tracing() or not supported(widths, channels):
         return
     tensors = (basis, weights) if features is None else (basis, weights, features)
     if (any(type(t) not in (torch.Tensor, torch.nn.Parameter) or t.is_nested or t.layout != torch.strided
@@ -57,7 +57,11 @@ def weighted_lift(basis, weights, widths, channels, *, features=None, budget=Non
     if features is not None:
         weights = (weights.unflatten(-1, (channels, levels)) * features.unsqueeze(-1)).flatten(1)
     try:
-        return Lift.apply(basis, weights)
+        from ..fusion_cost import BackendTrial
+
+        trial = BackendTrial("recipe_contractions" if budget is not None else None,
+                             counts=lift_trial(), counter="lift_fallback")
+        return Lift.apply(basis, weights, trial)
     except LAUNCH_ERRORS as exc:
         if not toolchain_unavailable(exc):
             raise

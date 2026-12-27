@@ -928,16 +928,21 @@ def test_mixed_product_rebuild_in_inference_mode():
     x, y, w, g = (torch.full((1, 1), v, dtype=torch.double, requires_grad=True) for v in (1., 2., 3., 4.))
     args = x, y, w, g
 
+    counts = {}
+
     def vjp(x, y, w, g):
-        return kernels._VJP.apply(x, y, w, None, layout, x.new_ones(1, 1), None, g)
+        trial = kernels.BackendTrial(None, counts=counts)
+        return kernels._VJP.apply(x, y, w, None, layout, x.new_ones(1, 1), None, g, trial)
 
     with patch.object(kernels, "_launch", side_effect=FileNotFoundError("ptxas")):
         assert torch.autograd.gradcheck(vjp, args, fast_mode=True)
+        counts.clear()
         dx, dy, dw = vjp(*args)
         loss = (dx + dy + dw).sum()
         reference = torch.autograd.grad(((y * w + x * w + x * y) * g).sum(), args)
         with torch.inference_mode():
             actual = torch.autograd.grad(loss, args)
+        assert counts["backward_fallback"] == 2
     torch.testing.assert_close(actual, reference)
 
 
