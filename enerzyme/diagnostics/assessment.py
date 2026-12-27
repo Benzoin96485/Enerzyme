@@ -1443,9 +1443,9 @@ def compare_assessments(baseline, candidate):
             same_weights = True
     else:  # Earlier reports identify the definition by its configuration.
         identity = ("architecture", "config_sha256", "ff_id", "block_backend", "test_mode")
-    conversions = ("energy_scale", "energy_shift") if "energy_mae_per_atom" in baseline["metrics"] else ("energy_scale",)
+    conversions = _normalization_keys(baseline, baseline["metrics"])
     if (baseline["metrics"] and same_weights and all(a.get(k) == b.get(k) for k in identity)
-            and any(baseline.get(k) != candidate.get(k) for k in conversions)):
+            and any(baseline.get(k) != candidate.get(k) for k, _ in conversions)):
         raise ValueError("Use the same --energy-scale and --energy-shift for the same model and weights.")
     # Only a shared program gives parameter names the same meaning. Older
     # reports record just the all-frozen flag checked above.
@@ -1537,20 +1537,26 @@ def add_arguments(subparsers):
     verdict.add_argument("--baseline", type=Path, help="compare a saved report on the same limits and inputs")
 
 
+def _normalization_keys(report, metrics):
+    """Conversions affecting the selected observables, including supervised derivatives."""
+    loss = report.get("sample", {}).get("training_loss") or {}
+    targets = loss.get("mean_square", {}) if any(k.endswith("_dL") for k in metrics) else {}
+    if targets or any(k not in ("median_ms", "incremental_peak_mib", "cutoff_flips", "contact_unresolved")
+                      and not k.endswith("_dL") for k in metrics):
+        yield "energy_scale", "std"
+    if "energy_mae_per_atom" in metrics or {"E", "E_per_atom"}.intersection(targets):
+        yield "energy_shift", "mean"
+
+
 def _unused_normalization(report, metrics):
     """Which unconfirmed defaults affect these measurements? Older files lack explicit unit choices."""
     stats = report.get("unused_normalization", report["model"].get("normalization", {}))
     unused = {}
-    loss = report.get("sample", {}).get("training_loss") or {}
-    targets = loss.get("mean_square", {}) if any(k.endswith("_dL") for k in metrics) else {}
-    scaled = any(k not in ("median_ms", "incremental_peak_mib", "cutoff_flips", "contact_unresolved")
-                 and not k.endswith("_dL") for k in metrics)
-    std = stats.get("std", 1)
-    if report.get("energy_scale") == 1 and 0 < std != 1 and (targets or scaled):
-        unused["std"] = stats["std"]
-    if (report.get("energy_shift") == 0 and stats.get("mean", 0) != 0
-            and ("energy_mae_per_atom" in metrics or {"E", "E_per_atom"}.intersection(targets))):
-        unused["mean"] = stats["mean"]
+    for key, name in _normalization_keys(report, metrics):
+        default = 1 if name == "std" else 0
+        if (report.get(key) == default and stats.get(name, default) != default
+                and (name != "std" or stats[name] > 0)):
+            unused[name] = stats[name]
     return unused
 
 

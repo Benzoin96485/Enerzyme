@@ -7,18 +7,16 @@ from pathlib import Path
 from statistics import median
 
 from enerzyme.diagnostics import compare_assessments
-from enerzyme.diagnostics.assessment import _unused_normalization
+from enerzyme.diagnostics.assessment import _normalization_keys, _unused_normalization
 
 _NO_PARAMETERS = sha256().hexdigest()
 
 
-def _units(report):
+def _units(report, metrics):
     """Allow run-specific normalization, but catch a dropped conversion within a design."""
     stats = report["model"].get("normalization", {})
-    keys = [("energy_scale", "std")]
-    if "energy_mae_per_atom" in report["metrics"]:
-        keys.append(("energy_shift", "mean"))
-    return [name if name in stats and report.get(k) == stats[name] else report.get(k) for k, name in keys]
+    return [name if name in stats and report.get(k) == stats[name] else report.get(k)
+            for k, name in _normalization_keys(report, metrics)]
 
 
 def summarize(pairs, metrics):
@@ -59,7 +57,7 @@ def summarize(pairs, metrics):
                 status=report["status"], tensors_sha256=digest,
                 fit=fit, fit_id_matches=matches, trajectory_fit_id_matches=trajectory,
                 policy_graph_matches=policy, policy_reordered_graph_matches=reordered,
-                policy_input_graph_matches=cast, units=_units(report),
+                policy_input_graph_matches=cast, units=_units(report, metrics),
                 **{k: report.get(k, []) for k in ("exceeded", "invalid", "review", "missing")},
             )
             if not digest or model.get("weights", "").startswith("untrained"):
@@ -85,7 +83,7 @@ def summarize(pairs, metrics):
             definition = ("definition_sha256" if model.get("definition_sha256")
                           and ref["model"].get("definition_sha256") else "config_sha256")
             if (ref["trainable_parameters"] != report["trainable_parameters"]
-                    or _units(ref) != _units(report)
+                    or _units(ref, metrics) != _units(report, metrics)
                     or any(ref["model"].get(k) != model.get(k) for k in
                            ("architecture", definition, "program_sha256", "options_sha256",
                             "ff_id", "block_backend", "test_mode", "weights"))):

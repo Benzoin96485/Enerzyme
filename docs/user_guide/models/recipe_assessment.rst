@@ -431,6 +431,10 @@ Code 0 means the available records agree. Inspect the verdicts and
   the relevant statistic, an unconfirmed default blocks aggregation
   for affected metrics. For example, a missing total-energy offset
   affects ``energy_mae_per_atom`` but leaves ``force_mae`` unchanged.
+  Across independent fits, the paired summary checks conversions
+  for the requested metrics. A timing-only comparison can use different
+  scales. A force comparison needs the scale, and an energy comparison
+  also needs the offset. The training objective must still match.
   Use each fit's own conversion. If the readout already returns physical
   units, confirm this explicitly with ``--energy-scale 1 --energy-shift 0``.
   Older reports cannot distinguish these arguments from omitted ones.

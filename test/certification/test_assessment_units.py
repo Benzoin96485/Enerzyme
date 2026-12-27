@@ -111,6 +111,26 @@ def test_pairs_surface_unused_checkpoint_units_only_for_affected_metrics(tmp_pat
     assert not compare(raw, "symmetry_Fa")["summary"]
 
 
+def test_paired_units_follow_the_selected_mae_and_cost_across_fits(tmp_path):
+    from example.compiler.paired import summarize
+
+    def pair(seed, shift=0., scale=1.):
+        path = tmp_path / f"{seed}.pt"
+        torch.save(dict(model=load_model(MODEL, init_seed=seed).state_dict(), seed=seed), path)
+        reports = [assess(p, checkpoint=path, dataset=dict(WATER, E=1.), repeats=1,
+                          energy_scale=scale, energy_shift=shift)
+                   for p in (MODEL, EXAMPLES / "exchange_unwindowed.yaml")]
+        return str(seed), *reports
+
+    first = pair(3)
+    shifted = [first, pair(7, shift=17.)]
+    assert summarize(shifted, ["force_mae", "median_ms"])["summary"]
+    assert not summarize(shifted, ["energy_mae_per_atom"])["summary"]
+    scaled = [first, pair(8, scale=2.)]
+    assert summarize(scaled, ["median_ms"])["summary"]
+    assert not summarize(scaled, ["force_mae"])["summary"]
+
+
 def test_live_weights_cannot_claim_a_previous_fit(tmp_path):
     from example.compiler.paired import summarize
 

@@ -956,6 +956,13 @@ does not record these switches. Remeasure if you overrode them.
 The report checks the environment when applying the policy. Reapply
 after a change, including a change made inside a context manager.
 
+On a five-atom FP32 example in eval mode, ScalarNet used one
+Flash call by default on CPU and one efficient attention call on
+V100. Switching to the math implementation changed force components
+by up to :math:`9.8\times10^{-8}` on both PyTorch 2.5.1 and 2.13.0.
+Same-setting repeats agreed in this test. Even when a backend switch
+has no effect on one shape, replay it on the deployment shapes.
+
 Both ``compile_rotation_precision`` and ``apply_rotation_precision``
 keep input fingerprints on the returned Python module. Passing that
 module directly to ``assess`` reports ``precision_policy.source`` as
