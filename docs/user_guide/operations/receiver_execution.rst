@@ -906,6 +906,43 @@ all their held-out cases. The V100 training medians for NequIP, MACE
 and BOTNet were 51.64 → 40.38, 40.51 → 34.13 and 39.25 → 27.35 ms
 respectively. This checks two software environments on one GPU family.
 
+For FP64 we checked the same **procedure** on two installations of
+NequIP-S, NequIP-M and MACE. Each used nine model and input pairs
+in both frozen and force-training mode with 32 MiB of workspace.
+Two additional NequIP-M runs on HcgC allowed 128 MiB. Each run
+calibrated two poses, saved the profile, reloaded it and evaluated
+four unseen poses. The measured intervals were 10 to 22 edges wide.
+
+.. list-table:: New FP64 poses on the same V100 family
+   :header-rows: 1
+
+   * - PyTorch
+     - Accepted intervals
+     - Hits strictly inside
+     - Hits at a measured count
+     - Hits outside
+     - Interior hits paying back in 1,000 calls
+   * - 2.13.0
+     - 15/20
+     - 24/32
+     - 21/28
+     - 0/20
+     - 14/24
+   * - 2.5.1
+     - 11/20
+     - 17/32
+     - 18/28
+     - 0/20
+     - 12/17
+
+All 240 poses including the calibration inputs passed the numerical
+checks. Each strictly interior hit beat the ordinary recipe in both
+execution orders. The last column charges calibration, installing
+the saved plan and the first call. It projects subsequent calls at
+that workload. Actual trajectories visit multiple sizes. Measure
+the distribution of hits and the cost of fallbacks on those inputs
+before choosing a policy.
+
 .. _channel-holdout:
 
 Testing channel products on unseen inputs
