@@ -1926,7 +1926,8 @@ def test_scalar_cusp_tracks_live_packed_inputs_and_reused_blocks():
 
 
 @pytest.mark.parametrize("reference", [None, "cpu"])
-def test_nonfinite_force_loss_is_a_witness_even_when_forces_are_finite(reference):
+def test_nonfinite_force_loss_is_a_witness_even_when_forces_are_finite(reference, monkeypatch, tmp_path, capsys):
+    from enerzyme.diagnostics import compare_assessments
     from enerzyme.diagnostics.assessment import _summary
 
     spec = yaml.safe_load((EXAMPLE.parents[2] / "enerzyme/config/recipes/moment_normalization.yaml").read_text())
@@ -1951,6 +1952,23 @@ def test_nonfinite_force_loss_is_a_witness_even_when_forces_are_finite(reference
     assert witness["kind"] == "gradient" and witness["value"] == "nan"
     assert witness["name"] in _summary(report)
     json.dumps(report, allow_nan=False)
+    with pytest.raises(ValueError, match="Incomplete gradient coverage"):
+        compare_assessments(report, report)
+
+    if reference is None:
+        # A failed backward has no timing to pair. Keep its diagnostic and exit code.
+        source, data, baseline, output = (tmp_path / f for f in ("model.yaml", "atoms.json", "base.json", "out.json"))
+        source.write_text(yaml.safe_dump(spec))
+        data.write_text(json.dumps(graph))
+        baseline.write_text(json.dumps(assess(EXAMPLE, **options)))
+        monkeypatch.setattr(sys, "argv", ["enerzyme", "assess", str(source), "--dataset", str(data),
+                                          "--mode", "train", "--repeats", "1", "--init-seed", "43",
+                                          "--baseline", str(baseline), "--output", str(output), "--require-pass", "--json"])
+        assert main() == 1
+        saved = json.loads(output.read_text())
+        assert saved == json.loads(capsys.readouterr().out)
+        assert saved["status"] == "fail" and saved["sample"]["training_gradients"]["failure"] == witness
+        assert "comparison" not in saved and "train" in saved["comparison_skipped"].lower()
 
 
 @pytest.mark.parametrize("periodic", [False, True])

@@ -860,10 +860,15 @@ recorded seed for a randomized action.
 A failure stops model evaluations. Remaining inputs and labels are still
 validated and hashed. Earlier violations count, but a truncated run
 supplies neither mean label errors nor timings and cannot be compared to
-a baseline. With ``--baseline``, the CLI still writes the failing report
-and records ``comparison_skipped``. A malformed graph or an unusable
-reference is an assessment error. Such an error leaves the target
-undecided.
+a baseline.
+
+With ``--baseline``, the CLI saves the failing report even if the first
+nonfinite value appears only during training. Look for
+``sample.training_gradients.failure`` when the predictions are finite.
+In both cases the report includes ``comparison_skipped`` and no speed
+ratio between models. With ``--require-pass`` the exit code is 1.
+A malformed graph or an unusable reference returns 2 and leaves the
+target undecided.
 
 For example, keep the inputs and limits fixed while comparing two
 complete definitions. These two commands run without a checkpoint.

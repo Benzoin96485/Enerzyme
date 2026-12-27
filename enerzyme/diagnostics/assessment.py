@@ -1188,6 +1188,16 @@ def _check_saved_verdict(r):
             raise ValueError("Missing sample reference_target.")
 
 
+def _comparison_failure(report):
+    # Nonfinite targets are observations worth saving, even when they
+    # make a paired estimate impossible.
+    invalid = report.get("invalid", ())
+    if "prediction" in invalid:
+        return "Incomplete target predictions. Inspect sample.prediction_failure."
+    if "training_gradients" in invalid:
+        return "Incomplete gradient coverage. Inspect sample.training_gradients.failure."
+
+
 def compare_assessments(baseline, candidate):
     """Compare fixed assessments without ranking models or pooling targets.
 
@@ -1207,8 +1217,8 @@ def compare_assessments(baseline, candidate):
                        for k, v in r["metrics"].items())):
             raise ValueError("Expected an assessment report.")
         _check_saved_verdict(r)
-        if "prediction_failure" in r.get("sample", {}):
-            raise ValueError("Incomplete target predictions. Inspect sample.prediction_failure.")
+        if failure := _comparison_failure(r):
+            raise ValueError(failure)
     if baseline["symmetry"] != candidate["symmetry"]:
         raise ValueError("Use the same symmetry group.")
     if baseline.get("graph_radius") != candidate.get("graph_radius"):
@@ -1628,10 +1638,8 @@ def run(args):
         )
         if args.baseline:
             baseline = json.loads(args.baseline.read_text(encoding="utf8"))
-            # A bad target prediction still needs its own reproducible witness,
-            # even though a partial run has no valid paired differences.
-            if "prediction_failure" in report.get("sample", {}):
-                report["comparison_skipped"] = "Incomplete target predictions."
+            if failure := _comparison_failure(report):
+                report["comparison_skipped"] = failure
             else:
                 report["comparison"] = compare_assessments(baseline, report)
         encoded = json.dumps(report, allow_nan=False, indent=2)
