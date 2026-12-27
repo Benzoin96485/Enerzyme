@@ -179,5 +179,6 @@ your edited file. In the original hand calculation,
 replace ``sum_receiver`` with ``mean_receiver`` and predict the new
 value of atom 0 before checking :ref:`the reduction formula <eq-reduce>`.
 
-Continue with :doc:`recipe_design` for vector states, attention and SO(2)
-convolutions, or find a row and its equation in :doc:`recipe_operators`.
+Check your edited file with :doc:`recipe_assessment`. Continue with
+:doc:`recipe_design` for vector states, attention and SO(2) convolutions,
+or find a row and its equation in :doc:`recipe_operators`.

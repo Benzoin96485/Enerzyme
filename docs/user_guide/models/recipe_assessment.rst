@@ -1,157 +1,113 @@
 Evaluate a new potential
 ========================
 
-Use ``enerzyme assess`` to decide which questions a **fixed design** has
-answered. It accepts a named model, a Modelhub file or a standalone recipe.
-Python also accepts the definition as a dictionary or a built model. The
-command runs the model you supply. It never fits weights, edits your model
-or chooses an architecture.
-
-Pass a training configuration directly, for example
-``enerzyme assess train.yaml --ff FF02 --output source.json``.
-The Python entry point also accepts the object returned by
-``YamlHandler.read_yaml()``. A Modelhub file with an inline recipe
-may use YAML merge defaults and numeric keys in data settings.
-The file reader rejects explicit duplicate keys before selecting any
-model. Pass the file itself for this check. A dictionary may already
-have lost a repeated key. A nondefault ``--ff`` requires a Modelhub
-document. Standalone recipes use string keys.
-
-To check that two runs selected the same network, compare
-``model.definition_sha256`` and ``model.tensors_sha256``. The full file
-fingerprint can differ when unrelated training settings change.
-
-To compare two designs, keep their training and evaluation protocols
-fixed. Give a research program the JSON from ``assess``, including
-unresolved checks and costs. Keep labels and speed as separate
-outcomes. The example below shows why both matter.
+Run ``enerzyme assess`` on the definition you edited. Start with the
+source. Once you have trained the model, test it on held-out data.
+The command checks one fixed model and never fits weights.
 
 Start with the definition
 -------------------------
 
-Start in an empty directory with an installed copy of Enerzyme.
-Copy a small vector network you can edit and compare it with SchNet.
+**Standalone recipe.** If you already have ``my_model.yaml``, run the
+second command. To try the example in an empty directory, run both.
 
 .. code-block:: bash
 
    enerzyme examples recipes/vector.yaml --output my_model.yaml
-   enerzyme assess schnet --block-backend recipe --output baseline.json
-   enerzyme assess my_model.yaml --baseline baseline.json --output design.json
+   enerzyme assess my_model.yaml --output source.json
 
-The first two reports cover source checks only. Without data,
-``comparison.candidate_minus_baseline`` is empty. Read
-``comparison.total_parameter_change`` for the difference in model size
-in parameters. The older ``comparison.parameter_change`` field counts
-only parameters marked trainable on input. Freezing part of a model
-can change that count while keeping every weight. Each tied parameter
-is counted once. Reports saved before the total was recorded omit
-the size comparison.
+**Named Core with your own layers.** Pass your training file and the
+force field ID you edited. In the bundled example, ``FF15`` selects
+PaiNN. Inspection works even when the entry is inactive. With your
+own file, skip the first command and use your ID.
 
-Both models use seed 105 and have different untrained weights. For a
-first test of the candidate on three water geometries, run
+.. code-block:: bash
+
+   enerzyme examples train.yaml --output train.yaml
+   enerzyme assess train.yaml --ff FF15 --output named.json
+
+You can also pass a preset name such as ``schnet`` to check its defaults.
+Read the first line for the model, weight source and parameter count.
+Without ``--checkpoint`` the CLI uses untrained weights (seed 105), even
+if your training file sets ``pretrain_path``. Source checks cover
+symmetry, permutation, the force path through the energy, applicable
+compiler rewrites and local continuity at graph changes.
+
+.. _assessment-verdict:
+
+Use the result in a workflow
+-----------------------------
+
+* **pass** covers only the checks and limits you requested. In the vector
+  example, ``source checks only`` means no model outputs were measured.
+* **review** leaves a question open. Inspect ``review`` and ``missing``.
+  For example, ``FF02`` in the bundled file reads an external input,
+  ``Qa_xTB``. Follow ``contracts.E.issues`` to the layer that needs it.
+  An unresolved rotation check alone cannot establish a violation.
+* **fail** means a limit was exceeded or a prediction, training loss
+  or gradient was nonfinite. Start with the ``Exceeded`` lines or the
+  JSON fields ``exceeded`` and ``invalid``. A failure can coexist with
+  missing evidence.
+
+Use ``--output`` with a new filename to save the full report. ``--json``
+prints it to the terminal. For automated checks add ``--require-pass``.
+Then a pass exits with code 0, a review or failure with 1 and an invalid
+request with 2. See `Locate a failed measurement`_ for the frame and
+component behind a violation.
+
+**No checkpoint yet?** Try the standalone vector recipe on three water
+geometries. The largest force change under the tested transformations,
+``symmetry_Fa``, measures sensitivity. Accuracy needs labels.
 
 .. code-block:: bash
 
    enerzyme examples water.extxyz --output poses.extxyz
-   enerzyme assess my_model.yaml --dataset poses.extxyz --all-frames --output observed.json
+   enerzyme assess my_model.yaml --dataset poses.extxyz --all-frames \
+       --output observed.json
 
-Inspect ``symmetry_Fa`` for the largest change in forces under the
-tested transformations. A pass here says nothing about accuracy, speed
-or MD stability. See `Use the result in a workflow`_ for the verdicts.
-Run ``enerzyme assess --help`` for the budget names. A requested
-measurement that is missing prevents a pass.
+Test a checkpoint against labels
+--------------------------------
 
-Read the ``Exceeded`` lines first. A limit on the discrepancy from
-FP64 energy can point to a different frame than the worst force
-residual. The report keeps both. For an ensemble, replay the member
-selected by the failed check. Two norms that print identically can
-lie on opposite sides of a strict bound. See
-:doc:`recipe_devices` for comparisons with a drifting reference.
+Choose limits in the units of your data before comparing models. Replace
+the files below with your definition, fitted checkpoint and held-out
+frames. For the PaiNN example, substitute ``train.yaml --ff FF15`` for
+``my_model.yaml``. The force limit is illustrative.
 
-The report checks the output symmetry, permutation behavior, the force
-path through the energy, static recipe rewrites where applicable and
-local continuity at graph changes. An individual proof has a scope and
-assumptions. For example, real arithmetic, ideal coefficients and a graph
-that transforms with the input are stronger conditions than an actual
-FP32 deployment provides. Use ``--symmetry 'SE(3)'`` when the task allows
-a distinction between mirror images. The default ``E(3)`` includes inversion.
+.. code-block:: bash
 
-When an output needs review, read ``contracts.E.issues`` or
-``contracts.Fa.issues`` when present. Each distinct failed premise gives
-an ``operation``, affected ``actions``, a representative ``trace`` and
-the number of live ``occurrences``. A componentwise L1 norm of a
-Cartesian vector, for example, can preserve inversion while breaking
-rotation. Follow the path to the head before modifying any input shared
-with other operations. Force and compiler checks expose their own
-``issues`` when a local cause is known. Unsupported code can leave a
-check open without supplying a path.
+   enerzyme assess my_model.yaml --checkpoint trained.pt \
+       --dataset heldout.npz --all-frames --limit force_mae=0.05 \
+       --require-pass --output test.json
 
-For a recipe with a compiled layer plan, a transfer of these contracts
-requires checking the actual lowered operations, layer descriptors and
-runtime guards. See ``contracts.rewrites.layer_transfers`` for the
-verified regions. A change to a descriptor invalidates the transfer.
-Dynamic dispatch and mixed precision need separate evidence. See
-:doc:`../operations/receiver_execution` for the memory schedules.
+``force_mae`` averages absolute force component errors over all selected
+atoms. In NPZ files use ``R`` for coordinates, ``z`` for atomic numbers
+and ``F`` for forces. Without ``--all-frames`` or ``--frames``, only frame 0
+contributes. Check the :ref:`input fields and units <assessment-inputs>`
+and any ``unused_normalization`` warning before interpreting the result.
 
-For a named Core that still runs its native implementation,
-``native_layers`` checks just the static layer plan. It uses the
-registered adapter as a trusted description of which fields each
-projection consumes, checks the paths and shared weights on the live
-model, and installs no new blocks on that model. It provides no proof
-of an arbitrary native Python implementation. Changing a projection,
-its activation, the schedule or a hook can invalidate the evidence.
-Reassess the deployed model after an edit.
+To compare a second design, repeat the command with its own definition,
+checkpoint and output filename. Add ``--baseline test.json``. Keep the
+same data, limits and measurement settings. Read both verdicts before
+``comparison.candidate_minus_baseline``. A negative ``force_mae`` difference
+means lower error. Compare latency separately. For multiple training
+seeds, :ref:`compare matched pairs <assessment-pairs>`.
 
 How much checking is enough?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Spend the next measurement on a decision the current evidence cannot
-settle. A smaller certified upper bound can leave both predicted forces
-and a model selection decision unchanged.
+Run ``enerzyme assess --help`` for the available limits. Choose the next
+measurement according to what could change your decision.
 
-.. list-table::
-   :header-rows: 1
-   :widths: 30 42 28
-
-   * - Observation
-     - Next measurement
-     - What would change the decision?
-   * - A bias, count or normalizer survives deletion of an edge.
-     - Inspect its path and probe the actual cutoff on a held-out trajectory.
-     - A persistent work residual above the application limit.
-   * - A force path is conditional.
-     - Inspect ``sample.gradient_probe``. Check a second geometry near
-       the reported operation before changing a derivative.
-     - A missing contribution of relevant size.
-   * - Forces repeat precisely but are sensitive to precision.
-     - Compare the original predictions with :ref:`a repeated FP64 control <original-pose-budget>`.
-     - A prediction gap above the intended limit with a stable control.
-   * - The same pose changes on another device.
-     - Compare the repeat, edge reversal and cutoff diagnostics.
-       Check identical stored weights and coefficients first.
-     - A device gap larger than repeat noise and the chosen limit.
-   * - A transformation error persists on both devices.
-     - Try FP64 with the same coefficients, then rebuild only recognized tables.
-       Recheck label errors after each change.
-     - A useful reduction in error at an acceptable cost.
-   * - The same design wins on one graph.
-     - Measure training, frozen inference and memory over representative
-       graph sizes, with identical controls for the baseline.
-     - A gain that survives setup costs and the target workload mix.
-
-Use :doc:`recipe_certification` for a specific remaining question. For
-example, a measured violation already disproves a proposed limit on
-that input. A slow all-orientation enclosure may be useful if the
-samples meet the limit and a guarantee is required for a supported
-fixed graph. Its cost and assumptions make it a poor first test of
-a new architecture.
-
-For a memory-limited training run, check ``local_energy_tiles`` in
-the JSON report. It answers a separate question about execution.
-If the typed dependencies and live pipeline permit it,
-:ref:`recompute atomic energies by receiver <local-energy-tiles>`.
-A second gather of a neighbor's pooled state can prevent that plan
-even when every symmetry and accuracy check passes.
+* **A new interaction.** Follow `A specific design decision`_ from a
+  single YAML edit to measured errors at a neighbor cutoff.
+* **An unreliable force loss.** :ref:`Check the training objective
+  <recipe-energy-objective>` and the gradients of each term.
+* **A deployment change.** Test :ref:`neighbor changes <assessment-contacts>`,
+  :ref:`periodic stress <assessment-stress>` or
+  :doc:`precision and timing on the target device <recipe_devices>`.
+* **An unresolved check.** `Trace a source check`_ to its assumptions.
+  Use :doc:`recipe_certification` for a specific remaining question.
+  One measured violation already disproves a limit on that input.
 
 A specific design decision
 --------------------------
@@ -379,6 +335,11 @@ The accuracy result is mixed. Subtracting the two separate median
 energy errors would suggest an improvement of 0.0377 kcal/mol per
 atom. The median of the paired changes is **+0.0215**. Keep the run
 identifiers and report individual differences before summarizing them.
+
+.. _assessment-pairs:
+
+Compare several training seeds
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 From the repository root, use the full JSON reports written by
 ``enerzyme assess --output``. For example, if ``A`` contains one
@@ -904,46 +865,52 @@ update and normalization. Treat it as a design choice and validate
 against labels. This study used initialized parameters and gives no
 evidence of predictive accuracy.
 
-Use the result in a workflow
------------------------------
+Read a detailed report
+----------------------
 
-.. list-table::
-   :header-rows: 1
-   :widths: 14 42 44
+Check the selected model
+~~~~~~~~~~~~~~~~~~~~~~~~
 
-   * - Status
-     - Meaning
-     - Next decision
-   * - ``fail``
-     - A measured quantity exceeds a supplied limit, a target prediction
-       is non-finite or a training control finds a non-finite loss or gradient.
-     - Inspect ``exceeded`` for budget violations and ``invalid`` for
-       failed numerical checks. Read the witness and any missing evidence.
-   * - ``review``
-     - A required measurement is missing, coverage is incomplete or a
-       source rule remains open.
-     - Inspect ``missing`` and ``review``. Distinguish unsupported operators
-       from an observed defect.
-   * - ``pass``
-     - The requested limits and source checks passed within scope.
-     - Check which limits, targets, samples and assumptions were recorded
-       before making a claim.
+A nondefault ``--ff`` requires a Modelhub document. The reader accepts
+YAML merge defaults and numeric keys in Modelhub data settings. Standalone
+recipes use string keys. Python also accepts a built model or a dictionary
+such as the result of ``YamlHandler.read_yaml()``. Pass the file itself
+to detect duplicate keys before a dictionary discards them.
 
-With ``--require-pass``, a review or failure exits with code 1. An invalid
-request exits with code 2. Each JSON report contains the model digest,
-limits, parameter count and, when measured, input and label digests,
-hardware and numeric settings. Compare reports from matched experiments.
-The comparison rechecks the saved verdict against its limits, recorded
-measurements and source checks. It cannot authenticate a file or recover
-deleted measurements. Rerun the assessment after changing any inputs or
-limits.
+Compare ``model.definition_sha256`` for the selected configuration and
+``model.tensors_sha256`` for its tensors. Unrelated training settings
+can change the full file fingerprint. Without data,
+``comparison.candidate_minus_baseline`` is empty. Use
+``comparison.total_parameter_change`` for the change in model size,
+counting tied parameters once. Older reports can lack this field.
+``comparison.parameter_change`` counts only trainable parameters.
 
-To reproduce a specific violation, first look up the action and field
-in ``sample.control_maxima``. A rotation limit can fail on a different
-frame from the largest inversion error. The summary lists locations for
-the exceeded limits. When two actions tie, ``sample.fp64_control``
-replays the same action as the force witness, even if a different frame
-had too few atoms for a distinct shuffle.
+Trace a source check
+~~~~~~~~~~~~~~~~~~~~
+
+The default ``E(3)`` includes inversion. Use ``--symmetry 'SE(3)'`` when
+the task allows a distinction between mirror images. In
+``contracts.E.issues`` or ``contracts.Fa.issues``, follow the ``trace`` from
+a failed ``operation`` to the affected head. Check ``actions`` and
+``occurrences`` before editing a shared input. Unsupported code can
+leave a check open without a trace.
+
+For a compiled recipe, ``contracts.rewrites.layer_transfers`` identifies
+the verified regions. For a native Core, ``native_layers`` covers only
+the static layer plan and relies on the registered adapter. Reassess
+after changing projections, the schedule or hooks. Real arithmetic,
+ideal tables and static checks leave deployment precision and dynamic
+dispatch to be tested. Check ``local_energy_tiles`` separately for
+:ref:`receiver-based training <local-energy-tiles>`.
+
+Locate a failed measurement
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a failed label check, the terminal lists the largest signed residual,
+its frame and the relevant atom and direction or stress component.
+The limit still applies to the aggregate error. For a transformation,
+look up the action and field in ``sample.control_maxima``. The worst
+rotation can occur on a different frame from the worst inversion.
 
 For an ensemble, ``sample.fp64_predictions.fp64_Fa`` identifies the
 member with the largest force error norm and the signed difference at
@@ -976,10 +943,13 @@ ratio between models. With ``--require-pass`` the exit code is 1.
 A malformed graph or an unusable reference returns 2 and leaves the
 target undecided.
 
-With labels or timing, ``comparison.candidate_minus_baseline`` also
-contains signed differences in each measured metric. A negative value
-means a smaller error, lower latency or lower peak allocation. Read the
-individual verdicts first. The comparison has no aggregate score.
+Check that the runs are comparable
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The comparison rechecks the saved verdict against its limits, recorded
+measurements and source checks. It cannot authenticate a file or recover
+deleted measurements. Rerun the assessment after changing inputs or
+limits.
 
 An inconclusive training step cannot erase a verified gradient
 violation on another step. Similarly, incompatible optional fields
@@ -1016,24 +986,6 @@ selection on a new size can explain a missing speedup. See
 :ref:`fusion-warmup` for the distinction between a policy choice
 and a kernel launch.
 
-For a deployment decision replace the example recipe with your own
-definition. Use its fitted checkpoint, held-out data and explicit limits.
-
-.. code-block:: bash
-
-   enerzyme assess my_model.yaml --checkpoint trained.pt \
-       --dataset heldout.npz --all-frames --device cuda --reference-device cpu \
-       --limit force_mae=0.05 --limit device_Fa=1e-4 --json --require-pass
-
-Omit ``--json`` to see the decision in the terminal. When an average
-exceeds a limit, the summary prints both values at enough precision
-to distinguish them. For a failed label check, it also identifies
-the largest signed residual, its frame and, where relevant, the atom
-and Cartesian direction or the stress component. This is a useful
-example to inspect. The limit still applies to the aggregate error
-across the selected frames. The symmetry line can identify a different
-frame because it measures the change under a transformation.
-
 For a checkpoint trained on normalized energies
 :math:`(E-\mu)/s`, use ``--energy-scale std --energy-shift mean``
 when the stored statistics describe that transformation. With raw
@@ -1043,9 +995,6 @@ shows the conversion and points out unused nontrivial statistics.
 A model can also include the conversion in its readout. Check the fit
 before applying a second conversion. Changing the scale of the same
 predictor cannot count as an improvement in symmetry error.
-
-Choose limits in the units of your application. The next two pages cover
-the measurements and what to do when one fails.
 
 .. toctree::
    :maxdepth: 1

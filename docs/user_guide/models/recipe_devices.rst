@@ -1,9 +1,11 @@
 Compare execution on different devices
 =======================================
 
-Apply these checks to a fixed model on the same graphs. Start with
-:doc:`recipe_assessment` to compare designs and :doc:`recipe_measurements`
-to select inputs, units and the subset of controls.
+Keep the model and :ref:`input graphs <assessment-inputs>` fixed.
+For a failed force budget, :ref:`compare with FP64 <original-pose-budget>`.
+For a training discrepancy, :ref:`trace the batch <trace-failed-batch>`.
+Return to the :ref:`assessment verdict <assessment-verdict>` before
+comparing designs.
 
 Compare training gradients across devices
 ------------------------------------------
@@ -708,7 +710,7 @@ construction is included. For end-to-end MD see
 :doc:`../operations/receiver_execution`.
 
 Diagnose a difference between compiler versions
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 If changing the software stack changes the answer on the **same**
 device, first load the same weights and buffers, keep the graph fixed

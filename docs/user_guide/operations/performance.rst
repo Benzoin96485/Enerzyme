@@ -1125,7 +1125,7 @@ A fallback is a valid accuracy check and remains part of the latency.
 .. _frozen-geometry-replay:
 
 Try three optional kernels during frozen CUDA replay
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 For repeated FP32 energy, force and stress steps, benchmark the same
 frozen snapshot with and without each change. These trials are opt-in.

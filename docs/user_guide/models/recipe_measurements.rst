@@ -1,8 +1,10 @@
 Measure accuracy, continuity and stress
 ========================================
 
-Use :doc:`recipe_assessment` for the verdict and :doc:`recipe_devices`
-to compare training gradients, timing and precision.
+Use :ref:`the assessment verdict <assessment-verdict>` to decide which
+measurement needs attention. For a single geometry see
+`Input fields and metric definitions`_. For a trajectory see
+`Probe a changing neighbor list`_ or `Include periodic stress`_.
 
 Choose the data and limits
 ---------------------------
@@ -65,6 +67,11 @@ Both error columns are in kcal/(mol Å). With a limit between these two
 maxima the reduced check would miss a violation. These times include
 diagnostics and synchronization on single molecules. Use ``median_ms``
 to compare the potential execution time.
+
+.. _assessment-inputs:
+
+Input fields and metric definitions
+-----------------------------------
 
 * **Inputs.** A dataset is graph JSON, JSON Lines, XYZ, extended XYZ or
   NPZ with ``R[frames,atoms,3]`` and ``z[atoms]``.
@@ -389,6 +396,8 @@ the model meets a numerical budget when batch size changes. Repeat
 the test with a trained checkpoint, realistic fragment IDs and the
 intended collator.
 
+.. _assessment-contacts:
+
 Probe a changing neighbor list
 ------------------------------
 
@@ -708,6 +717,8 @@ For periodic inputs the built-in probe needs a finite list radius for
 these terms. For a model reading the cell or PBC flags directly, use
 ``--stress`` or a callback that supplies those fields. Image offsets
 alone cannot represent a volume-dependent tail correction.
+
+.. _assessment-stress:
 
 Include periodic stress
 -----------------------

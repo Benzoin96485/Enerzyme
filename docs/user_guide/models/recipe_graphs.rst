@@ -266,7 +266,7 @@ the angular rows, destination filters and destination indices.
 .. _recipe-angle-example:
 
 Build an angular update from two directed edges
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 This complete network uses the ordinary embedding and readout. Run
 ``enerzyme assess example/compiler/angle_sum.yaml`` to check the graph
