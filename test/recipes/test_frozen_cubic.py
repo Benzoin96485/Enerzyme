@@ -17,6 +17,12 @@ from enerzyme.models.mp.recipe import cubic
 from enerzyme.models.mp.recipe.cubic import FrozenCubic
 
 
+DEVICES = [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA")),
+]
+
+
 @traceable_e3nn_kernels()
 def _block(*, reuse=False, other=False, weighted=False):
     ir = o3.Irreps("3x0e+3x1o")
@@ -34,16 +40,17 @@ def _block(*, reuse=False, other=False, weighted=False):
 
 
 def _freeze(fn):
-    ids = torch.arange(2)
+    ids = torch.arange(2, device=fn.alpha.tp.weight.device)
     return freeze_block(fn, FrozenCSR(ids, ids, 2))
 
 
-def test_channelwise_cubic_primal_adjoint_and_second_derivatives():
+@pytest.mark.parametrize("device", DEVICES)
+def test_channelwise_cubic_primal_adjoint_and_second_derivatives(device):
     torch.manual_seed(724)
-    original = _block()
+    original = _block().to(device)
     frozen = _freeze(original)
     assert frozen.fixed_ops == (("cubic", ("alpha", "beta")),)
-    x = torch.randn(2, 24, dtype=torch.double)[:, ::2].requires_grad_()
+    x = torch.randn(2, 24, dtype=torch.double, device=device)[:, ::2].requires_grad_()
     with patch.object(cubic, "_jacobian", wraps=cubic._jacobian) as compute:
         y = frozen(x)
         compute.assert_called_once()
@@ -59,6 +66,17 @@ def test_channelwise_cubic_primal_adjoint_and_second_derivatives():
     torch.testing.assert_close(derivatives(y), derivatives(base), rtol=1e-12, atol=1e-12)
     assert torch.autograd.gradcheck(frozen, (x,), fast_mode=True)
     assert torch.autograd.gradgradcheck(frozen, (x,), fast_mode=True)
+    seeds = torch.randn_like(y).expand(2, *y.shape)
+    batched, = torch.autograd.grad(frozen(x), x, seeds, is_grads_batched=True)
+    expected, = torch.autograd.grad(original(x), x, seeds[0])
+    torch.testing.assert_close(batched, expected.expand_as(batched), atol=1e-12, rtol=1e-12)
+    with patch.object(cubic, "_jacobian", side_effect=AssertionError):
+        # Forward AD needs a primal and tangent implementation.
+        direction = torch.randn_like(x)
+        torch.testing.assert_close(
+            torch.func.jvp(frozen, (x,), (direction,)),
+            torch.func.jvp(original, (x,), (direction,)),
+        )
     with pytest.raises(ValueError, match="rebuild"):
         frozen.load_state_dict(original.state_dict())
 
@@ -94,15 +112,21 @@ def test_cubic_keeps_fallback_for_instrumentation_and_state_changes():
 
 
 @pytest.mark.parametrize("fixed", [False, True])
-def test_freeze_recipe_cubic_energy_and_forces(fixed):
+@pytest.mark.parametrize("device", DEVICES)
+def test_freeze_recipe_cubic_energy_and_forces(fixed, device):
     spec = Path(__file__).parents[2] / "enerzyme/config/recipes/cluster_correlation.yaml"
     torch.manual_seed(867)
-    model = build("recipe", *recipe_pipeline(spec)).double().eval()
-    data = make_batch(random_molecules(537, [4, 6]), torch.double)
+    model = build("recipe", *recipe_pipeline(spec)).to(device, torch.double).eval()
+
+    def frame(seed, sizes):
+        data = make_batch(random_molecules(seed, sizes), torch.double)
+        return {k: v.to(device) if torch.is_tensor(v) else v for k, v in data.items()}
+
+    data = frame(537, [4, 6])
     frozen = freeze_recipe(model, data if fixed else None)
     assert dict(frozen.blocks[0].fn.fixed_ops)["cubic"] == ("op_square", "op_third")
     assert not hasattr(model.blocks[0].fn, "fixed_ops")
-    for batch in (data, make_batch(random_molecules(403, [5]), torch.double)):
+    for batch in (data, frame(403, [5])):
         def run(net):
             out = net(dict(batch, Ra=batch["Ra"].detach().requires_grad_()))
             return out["E"], out["Fa"]

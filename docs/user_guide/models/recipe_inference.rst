@@ -180,7 +180,8 @@ tensor. Both operators must have unweighted ``uuu`` paths, identical
 channel multiplicities and traceable unmodified e3nn kernels. Dynamic
 weights, other consumers and incompatible layouts keep their original
 calls. This optimization targets small coefficient tables in eager
-FP64 on CPU. It caps the size of the basis probes and the per-call
+FP64 on CPU and CUDA. Prepare it before graph capture. It caps
+the size of the basis probes and the per-call
 Jacobian. Check ``fixed_ops`` for the plan, then measure a typical batch.
 
 In a single-threaded test on packed pairs of 14, 48 or 160 atoms,
@@ -188,8 +189,11 @@ the ordinary-to-snapshot median paired time ratios for energy and
 forces ranged from 1.26 to 1.48 after warmup. The packed constants used
 14,656 bytes. Building the entire snapshot took 75 to 224 ms across
 two PyTorch environments. Charging setup to 36 calls gave ratios from
-0.67 to 1.12. Reuse the snapshot across frames and include preparation
-in a short-run budget.
+0.67 to 1.12 on CPU. In the equivalent V100 test the warm ratios
+ranged from 1.62 to 1.78, and ratios with setup ranged from 1.22 to
+1.39. The two tests used PyTorch 2.5.1 and 2.13.0 with identical
+FP64 parameters across stacks. These are measurements of a small
+synthetic program. Include preparation in a short-run budget.
 
 .. _recipe-live-rows:
 

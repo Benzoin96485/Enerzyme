@@ -134,7 +134,8 @@ def _plan(first, second):
         not p.irreps_in1 or not p.irreps_out or not q.irreps_out
         or p.irreps_in1 != p.irreps_in2 or p.irreps_in1 != q.irreps_in2
         or p.irreps_out != q.irreps_in1
-        or p.weight.device.type != "cpu" or torch.is_autocast_enabled("cpu")
+        or p.weight.device.type not in ("cpu", "cuda") or torch.is_autocast_enabled(p.weight.device.type)
+        or (p.weight.is_cuda and torch.cuda.is_current_stream_capturing())
         or p.weight_numel or q.weight_numel
         or any(i.connection_mode != "uuu" or i.has_weight for i in chain(p.instructions, q.instructions))
         or any(t.dtype != torch.float64 or t.device != p.weight.device or t.requires_grad or t.is_inference()
