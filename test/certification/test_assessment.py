@@ -373,6 +373,22 @@ def test_measured_rotation_limits_do_not_include_inversion_or_other_actions():
     assert f"on frame {location}" in line
 
 
+def test_summary_groups_repeated_paths_without_hiding_distinct_problems():
+    from enerzyme.diagnostics.assessment import _summary
+
+    spec = design(False)
+    for name in ("second", "third", "fourth"):
+        spec["blocks"][name] = deepcopy(spec["blocks"]["exchange"])
+    spec["schedule"] = list(spec["blocks"])
+    last = spec["blocks"]["fourth"]["ops"]
+    last[0][0] = "unprotected"
+    last[2][2] = "unprotected"
+    report = assess(spec)
+    assert len(report["continuity"]["issues"]) == 4
+    text = _summary(report)
+    assert text.count("affine_bias") == 2 and "(3 checks)" in text and "unprotected" in text
+
+
 def test_new_design_keeps_source_obligations_separate_from_contacts(tmp_path):
     case = design(False)
     original = deepcopy(case)

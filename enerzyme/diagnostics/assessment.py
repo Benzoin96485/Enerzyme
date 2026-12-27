@@ -1722,12 +1722,20 @@ def _summary(report):
     if sites := risks.get("axial_cusps"):
         lines.append(f"  Check {len(sites)} axial projection sites near zero, starting at {sites[0]}.")
     lines.append(f"Local topology  {boundary['status']}")
-    for issue in boundary["issues"][:3]:
+    # A stack of repeated blocks can otherwise exhaust all three lines
+    # with the same path. The detailed report keeps every block witness.
+    paths = Counter()
+    for issue in boundary["issues"]:
         row = issue["witness"]
         leg = f"leg={row['leg']}" if row.get("leg") else ""
         cutoff = f"cutoff={row['cutoff']}" if row.get("cutoff") is not None else ""
         cause = " ".join(filter(None, (row.get("graph"), leg, cutoff, row.get("role"), row["reason"])))
-        lines.append(f"  {cause}  {' -> '.join(row.get('path', []))}  {issue['advice'] or ''}".rstrip())
+        path = f"{cause}  {' -> '.join(row.get('path', []))}  {issue['advice'] or ''}".rstrip()
+        paths[path] += issue["count"]
+    for path, count in list(paths.items())[:3]:
+        lines.append(f"  {path}" + (f"  ({count} checks)" if count > 1 else ""))
+    if len(paths) > 3:
+        lines.append(f"  {len(paths) - 3} more paths in continuity.issues")
     if "swaps" in report:
         obs = report["swaps"]
         lines.append(f"Directed rank-{obs['max_neighbors']} swaps  {obs['probed']}/{obs['replacements']} tested"
