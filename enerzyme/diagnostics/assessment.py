@@ -44,6 +44,8 @@ _LIMITS = {
 }
 METRICS = tuple(name for group in _LIMITS.values() for name in group)
 _LIMIT_NAMES = (*METRICS, *_ACTION_METRICS)
+# These reductions have no per-frame values in the saved evidence.
+_STREAMED = (*_LABEL_METRICS, "cutoff_flips", *_LIMITS["--reference-device"], *_LIMITS["--mode md"])
 
 
 def _boundaries(report):
@@ -690,19 +692,12 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             metrics["force_mae"] = errors["Fa"] / (3 * atoms)
         if "stress" in fields:
             metrics["stress_mae"] = errors["stress"] / (9 * n)
-    witnesses = {}
-    for field in (observables if checked else ()):
-        metrics[f"repeat_{field}"] = maxima["repeat"][field]["value"]
-        action = max((k for k in _ACTIONS if k in maxima), key=lambda k: maxima[k][field]["value"])
-        key = f"symmetry_{field}"
-        metrics[key] = maxima[action][field]["value"]
-        witnesses[key] = dict(frame=maxima[action][field]["frame"], action=action)
     result = dict(mode=mode, frames=n, atoms=atoms, directed_pairs=count, graphs_sha256=inputs.hexdigest(),
                   frozen=not any(p.requires_grad for p in model.parameters()),
                   labels=fields, labels_sha256=targets.hexdigest() if fields else None,
                   label_errors="untrained" if initialized else "measured" if fields else "unavailable",
                   nonzero_force_controls=nonzero,
-                  symmetry_witnesses=witnesses, control_maxima=maxima, checked_frames=checked,
+                  control_maxima=maxima, checked_frames=checked,
                   target=numerical_target(device), **_dtypes(model, (device, dtype)))
     if failure is not None:
         result.update(prediction_failure=failure, label_errors="incomplete")
@@ -729,13 +724,6 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         elif checked < 2:
             batch_check["reason"] = "Select at least two control frames."
         result["batch_check"] = batch_check
-        # A measured violation survives a missing or disconnected reverse order.
-        if "E" in batch_check:
-            metrics.update(batch_E=batch_check["E"]["value"], batch_Fa=batch_check["Fa"]["value"])
-            cross = batch_check.get("cross_Fa")
-            if cross and ("disconnected" not in batch_check
-                          or cross["value"] > limits.get("batch_cross_Fa", math.inf)):
-                metrics["batch_cross_Fa"] = cross["value"]
     if mode == "train":
         result["training_objective"] = "supervised" if loss_weights else "zero_target"
     if loss_weights:
@@ -765,7 +753,6 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     if gradients is not None:
         result["training_gradients"] = {**gradient_issue, **gradients}
         if gradients:
-            metrics.update({k: row["worst"]["error"] for k, row in gradients.items()})
             result["training_gradients"]["repetitions"] = max(2, repeats)
         if signals:
             result["loss_signals"] = signals
@@ -775,9 +762,6 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     if train_batch_size > 1:
         result["train_batch_size"] = train_batch_size
     if timings and len(timings) * train_batch_size == checked:
-        metrics["median_ms"] = median(t["median_ms"] for t in timings)
-        if device.type == "cuda":
-            metrics["incremental_peak_mib"] = max(t["incremental_peak_mib"] for t in timings)
         result["timing"] = dict(mode=mode, repeats=repeats, graphs=timings)
         if mode == "md":
             ratios = (row["disabled"]["median_ms"] / row["median_ms"] for row in timings)
@@ -858,24 +842,121 @@ def _check_limits(limits):
             raise ValueError(f"Unknown metric or invalid upper limit for {key}.")
 
 
-def _verdict(report, metrics, limits, missing, review):
-    """Apply the same absolute budgets and source checks to live and saved observations."""
-    failed = [k for k, threshold in limits.items() if k in metrics and metrics[k] > threshold]
-    missing = [*missing, *(k for k in limits if k not in metrics)]
-    review = [k for k, v in report["contracts"].items() if v["status"] != "certified"] + review
+def _verdict(report):
+    """Derive the same metrics, coverage and decision from live or archived observations."""
+    limits, model = report["limits"], report.get("model", {})
+    sample, boundary = report.get("sample", {}), report["continuity"]
+    contacts, swaps = report.get("contacts"), report.get("swaps")
+    metrics = {k: v for k, v in report["metrics"].items() if k in _STREAMED}
+    missing, invalid = [], []
+    review = [k for k, v in report["contracts"].items() if v["status"] != "certified"]
+
+    if swaps:
+        if not _swap_coverage(swaps):
+            missing.append("swap_coverage")
+        metrics.update({k: v[k] for k, v in swaps["worst"].items()})
+    if contacts:
+        if contacts["coverage"] != "complete":
+            missing.append("contact_coverage")
+        elif "input_resolution" in contacts:
+            bracket = contacts["input_resolution"]["summary"][-1]
+            metrics["contact_unresolved"] = bracket["tested"] - bracket["resolved"]
+        if contacts["isolated"] or contacts["coincident_groups"]:
+            fine = contacts["summary"][-1]
+            metrics.update(contact_work=fine["max_jump"], contact_dF=fine["max_dF"])
+            if "max_dstress" in fine:
+                metrics["contact_dstress"] = fine["max_dstress"]
+
+    maxima = sample.get("control_maxima", {})
+    witnesses = {}
+    for field, row in maxima.get("repeat", {}).items():
+        metrics[f"repeat_{field}"] = row["value"]
+        action = max((k for k in _ACTIONS if k in maxima), key=lambda k: maxima[k][field]["value"])
+        metrics[f"symmetry_{field}"] = maxima[action][field]["value"]
+        witnesses[f"symmetry_{field}"] = dict(frame=maxima[action][field]["frame"], action=action)
+    if sample:
+        report = dict(report, sample=dict(sample, symmetry_witnesses=witnesses))
+    for key in limits:
+        if key in _ACTION_METRICS:
+            action, field = _ACTION_METRICS[key]
+            if row := maxima.get(action, {}).get(field):
+                metrics[key] = row["value"]
+        elif key in sample.get("fp64_predictions", {}):
+            metrics[key] = sample["fp64_predictions"][key]["value"]
+
+    batch = sample.get("batch_check", {})
+    if "E" in batch:
+        metrics.update(batch_E=batch["E"]["value"], batch_Fa=batch["Fa"]["value"])
+        cross = batch.get("cross_Fa")
+        # A measured violation survives a missing or disconnected reverse order.
+        if cross and ("disconnected" not in batch or cross["value"] > limits.get("batch_cross_Fa", math.inf)):
+            metrics["batch_cross_Fa"] = cross["value"]
+    if "reason" in batch or ("disconnected" in batch and "batch_cross_Fa" in metrics):
+        missing.append("batch_check")
+    if "disconnected" in batch and "batch_cross_Fa" not in limits:
+        missing.append("batch_cross_Fa")
+    gradients = sample.get("training_gradients", {})
+    metrics.update({k: row["worst"]["error"] for k, row in gradients.items() if k.endswith("_dL")})
+    if "reason" in gradients:
+        missing.append("training_gradients")
+    for key, row in sample.get("loss_signals", {}).items():
+        if not row["active"]:
+            missing.append(f"{key}_loss_signal")
+    if "short_pair_issue" in sample or (
+            report.get("graph_radius") is None and boundary.get("input_pair_consumers")
+            and "first_noncomplete_graph" in sample):
+        missing.append("input_pair_coverage")
+    if timings := sample.get("timing", {}).get("graphs"):
+        if len(timings) * sample.get("train_batch_size", 1) != sample["checked_frames"]:
+            raise ValueError("Incomplete timing coverage. Check train_batch_size and controls.")
+        metrics["median_ms"] = median(t["median_ms"] for t in timings)
+        if timings[0].get("incremental_peak_mib") is not None:
+            metrics["incremental_peak_mib"] = max(t["incremental_peak_mib"] for t in timings)
+
+    for key, row in sample.get("partial_references", {}).items():
+        review.append(_REPEATED[key][1])
+        # A stable counterexample survives drift elsewhere. Partial evidence cannot prove a pass.
+        if row is not None and _comparison_gap(row) > limits.get(key, math.inf):
+            metrics[key] = _comparison_gap(row)
+        else:
+            metrics.pop(key, None)
+    if "first_periodic_molecular_graph" in sample:
+        review.append("molecular_pairs_in_cell")
+    trajectory = contacts or swaps or {}
+    if model.get("weights_changed") and (sample.get("labels") or trajectory):
+        review.append("weights_changed")
+    if model.get("fit", {}).get("train_valid_overlap"):
+        review.append("fit_split_overlap")
+    if sample.get("label_errors") == "measured" and any(sample.get("fit_id_matches", {}).values()):
+        review.append("checkpoint_frame_overlap")
+    if any(trajectory.get("fit_id_matches", {}).values()):
+        review.append("checkpoint_trajectory_overlap")
+    if any(any(sample.get(k, {}).values()) for k in (
+            "policy_graph_matches", "policy_reordered_graph_matches", "policy_input_graph_matches")):
+        review.append("precision_policy_overlap")
+    if (sample.get("checked_frames") and sample.get("nonzero_force_controls") == 0
+            and metrics["symmetry_Fa"] == metrics["repeat_Fa"] == 0):
+        review.append("zero_force_controls")
+    if (sample or trajectory) and any(term.get("requires") == "one_direction_per_pair"
+                                      for group in ("pair_energies", "input_pair_consumers")
+                                      for term in boundary.get(group, ())):
+        review.append("pair_counting")
     if report.get("embedding_inputs"):
         review.append("fixed_embedding_inputs")
     if "unsupported" in report:
         review.append("unsupported")
-    if report["continuity"]["status"] != "guarded":
+    if boundary["status"] != "guarded":
         review.append("continuity")
-    invalid = []
-    if "prediction_failure" in report.get("sample", {}):
+    if "prediction_failure" in sample:
         invalid.append("prediction")
-    if "failure" in report.get("sample", {}).get("training_gradients", {}):
+    if "failure" in gradients:
         invalid.append("training_gradients")
+    if not all(map(math.isfinite, metrics.values())):
+        raise ValueError("Nonfinite assessment metric.")
+    failed = [k for k, threshold in limits.items() if k in metrics and metrics[k] > threshold]
+    missing.extend(k for k in limits if k not in metrics)
     status = "fail" if failed or invalid else "review" if missing or review else "pass"
-    return dict(exceeded=failed, invalid=invalid, missing=missing, review=review, status=status)
+    return dict(report, metrics=metrics, exceeded=failed, invalid=invalid, missing=missing, review=review, status=status)
 
 
 def assess(source, *, dataset=None, indices=None, all_frames=False, control_indices=None, checkpoint=None, init_seed=None,
@@ -1031,7 +1112,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             trainable += p.numel()
     weights_source = proof.metadata.setdefault("weights", "caller supplied")
     report = dict(schema=1, model=proof.metadata, total_parameters=total, trainable_parameters=trainable,
-                  symmetry=symmetry,
+                  symmetry=symmetry, limits=limits, metrics={},
                   max_neighbors=max_neighbors, graph_radius=graph_radius,
                   contracts=proof.checks, scope="source rules and requested observations only",
                   assumptions=proof.assumptions,
@@ -1067,28 +1148,10 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     risks = {k: branches[k] for k in ("scalar_cusps", "axial_cusps") if branches.get(k)}
     if risks:
         report["branch_risks"] = risks
-    metrics = {}
-    missing = []
     if trajectory is not None:
         boundary, obs = _contacts(model, trajectory, cutoff, energy_scale, max_probes, external, stress,
                                   max_neighbors, splits)
-        if max_neighbors is not None:
-            report["swaps"] = obs
-            if not _swap_coverage(obs):
-                missing.append("swap_coverage")
-            metrics.update({k: v[k] for k, v in obs["worst"].items()})
-        else:
-            report["contacts"] = obs
-            if obs["coverage"] != "complete":
-                missing.append("contact_coverage")
-            elif "input_resolution" in obs:
-                bracket = obs["input_resolution"]["summary"][-1]
-                metrics["contact_unresolved"] = bracket["tested"] - bracket["resolved"]
-            if obs["isolated"] or obs["coincident_groups"]:
-                fine = obs["summary"][-1]
-                metrics.update(contact_work=fine["max_jump"], contact_dF=fine["max_dF"])
-                if "max_dstress" in fine:
-                    metrics["contact_dstress"] = fine["max_dstress"]
+        report["swaps" if max_neighbors is not None else "contacts"] = obs
     else:
         boundary = explain_continuity(model, suggest=True, max_neighbors=max_neighbors, external_cutoff=external)
     report["continuity"] = _boundaries(boundary)
@@ -1104,7 +1167,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         from ..models.mp.nn.md_kernels import md_inference_kernels
 
         with md_inference_kernels() if mode == "md" else nullcontext():
-            report["sample"], values = _samples(
+            report["sample"], report["metrics"] = _samples(
                 model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
                 initialized, repeats, mode, reference_device, proof, compare_fp64, observables, loss_weights, check_batch,
                 train_batch_size, _policy_graphs(policies),
@@ -1115,71 +1178,13 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             report["sample"]["first_periodic_molecular_graph"] = periodic[0]
         if splits:
             report["sample"]["fit_id_matches"] = _split_matches(splits, source_ids, indices, all_frames)
-        batch = report["sample"].get("batch_check", {})
-        if "reason" in batch or ("disconnected" in batch and "batch_cross_Fa" in values):
-            missing.append("batch_check")
-        if "disconnected" in batch and "batch_cross_Fa" not in limits:
-            missing.append("batch_cross_Fa")
-        if "reason" in report["sample"].get("training_gradients", {}):
-            missing.append("training_gradients")
-        for key, row in report["sample"].get("loss_signals", {}).items():
-            if not row["active"]:
-                missing.append(f"{key}_loss_signal")
-        if ("short_pair_issue" in report["sample"] or
-                external is None and boundary.get("input_pair_consumers") and "first_noncomplete_graph" in report["sample"]):
-            missing.append("input_pair_coverage")
-        metrics.update(values)
-        for key in limits:
-            if key in _ACTION_METRICS:
-                action, field = _ACTION_METRICS[key]
-                # A missing action (such as inversion for SE(3)) gives no evidence.
-                row = report["sample"]["control_maxima"].get(action, {}).get(field)
-                if row:
-                    metrics[key] = row["value"]
-    if not all(map(math.isfinite, metrics.values())):
-        raise ValueError("Nonfinite assessment metric.")
-    sample = report.get("sample", {})
-    review = []
-    for key, row in sample.get("fp64_predictions", {}).items():
-        if key in limits:
-            metrics[key] = row["value"]
-    for key, row in sample.get("partial_references", {}).items():
-        review.append(_REPEATED[key][1])
-        # A stable counterexample disproves a limit, even when other
-        # references drift. Partial coverage can never establish a pass.
-        if row is not None and _comparison_gap(row) > limits.get(key, math.inf):
-            metrics[key] = _comparison_gap(row)
-        else:
-            metrics.pop(key, None)
-    if "first_periodic_molecular_graph" in sample:
-        review.append("molecular_pairs_in_cell")
-    if proof.metadata.get("weights_changed") and (sample.get("labels") or trajectory is not None):
-        review.append("weights_changed")
-    if proof.metadata.get("fit", {}).get("train_valid_overlap"):
-        review.append("fit_split_overlap")
-    if sample.get("label_errors") == "measured" and any(sample.get("fit_id_matches", {}).values()):
-        review.append("checkpoint_frame_overlap")
-    if trajectory is not None and any(obs.get("fit_id_matches", {}).values()):
-        review.append("checkpoint_trajectory_overlap")
-    if (any(sample.get("policy_graph_matches", {}).values())
-            or any(sample.get("policy_reordered_graph_matches", {}).values())
-            or any(sample.get("policy_input_graph_matches", {}).values())):
-        review.append("precision_policy_overlap")
-    if (dataset is not None and sample["checked_frames"] and not sample["nonzero_force_controls"]
-            and metrics["symmetry_Fa"] == metrics["repeat_Fa"] == 0):
-        review.append("zero_force_controls")
-    if (dataset is not None or trajectory is not None) and any(
-        term.get("requires") == "one_direction_per_pair"
-        for group in ("pair_energies", "input_pair_consumers") for term in report["continuity"][group]
-    ):
-        # Built-in graphs and contact probes include both directions.
-        # An explicit half list still needs an independent Core contract.
-        review.append("pair_counting")
     if proof.status == "unsupported":
         report["unsupported"] = proof.evidence.get("reason")
+    report = _verdict(report)
     if stats:
-        report["unused_normalization"] = {k: v for k, v in _unused_normalization(report, metrics).items() if implicit[k]}
-    return dict(report, metrics=metrics, limits=limits, **_verdict(report, metrics, limits, missing, review))
+        unused = _unused_normalization(report, report["metrics"])
+        report["unused_normalization"] = {k: v for k, v in unused.items() if implicit[k]}
+    return report
 
 
 def _same_device(sample):
@@ -1208,17 +1213,15 @@ def _check_saved_verdict(r):
         raise ValueError("Missing assessment decision fields.")
     if "unsupported" not in r and not {"E", "Fa", "gradient_consistency"} <= r["contracts"].keys():
         raise ValueError("Missing assessment contracts.")
-    # Keep independently recorded coverage gaps. Recompute the flags derived
-    # from limits and contracts. Early schema 1 reports did not have invalid.
-    missing = [k for k in r["missing"] if k not in r["limits"]]
-    review = [k for k in r["review"] if k not in r["contracts"] and k not in ("unsupported", "continuity", "fixed_embedding_inputs")]
-    expected = _verdict(r, r["metrics"], r["limits"], missing, review)
+    try:
+        expected = _verdict(r)
+    except (AttributeError, KeyError, IndexError, TypeError, ArithmeticError) as exc:
+        raise ValueError("Incomplete assessment evidence. Reassess with the recorded inputs.") from exc
+    if "swap_coverage" in expected["missing"]:
+        raise ValueError("Incomplete neighbor swap coverage. Examine every replacement before comparing.")
     if r["status"] != expected["status"] or any(
             sorted(r.get(k, [])) != sorted(expected[k]) for k in ("exceeded", "invalid", "missing", "review")):
         raise ValueError("Stale assessment verdict. Reassess with the recorded limits and inputs.")
-    for prefix, section in (("contact_", "contacts"), ("swap_", "swaps")):
-        if any(k.startswith(prefix) for k in r["metrics"]) and not r.get(section):
-            raise ValueError(f"Missing {section} evidence.")
     if sample or any(not k.startswith(("contact_", "swap_")) for k in r["metrics"]):
         if not (sample.get("target") and sample.get("graphs_sha256") and sample.get("dtype")):
             raise ValueError("Missing sample target, graphs_sha256 or dtype.")
@@ -1226,6 +1229,22 @@ def _check_saved_verdict(r):
             raise ValueError("Missing sample labels_sha256.")
         if any(k.startswith("device_") for k in r["metrics"]) and not sample.get("reference_target"):
             raise ValueError("Missing sample reference_target.")
+
+    if failure := _comparison_failure(expected):
+        raise ValueError(failure)
+    if sample.get("partial_references"):
+        raise ValueError("Incomplete reference coverage. Compare on common stable controls.")
+    metrics = r["metrics"]
+    gradients = any(k.endswith("_dL") or k == "median_ms" for k in metrics)
+    incomplete_batch = {"reason", "disconnected"}.intersection(sample.get("batch_check", {}))
+    if (incomplete_batch and any(k.startswith("batch_") for k in metrics)
+            or "training_gradients" in expected["missing"] and gradients):
+        raise ValueError("Incomplete gradient or batch coverage. Compare on common valid controls.")
+    if gradients and any(key.endswith("_loss_signal") for key in expected["missing"]):
+        raise ValueError("Incomplete gradient coverage. Check the loss signals for each term.")
+    if (expected["metrics"] != metrics or "symmetry_witnesses" in sample
+            and sample["symmetry_witnesses"] != expected["sample"]["symmetry_witnesses"]):
+        raise ValueError("Stale assessment metrics. Reassess with the recorded limits and inputs.")
 
 
 def _comparison_failure(report):
@@ -1259,9 +1278,6 @@ def compare_assessments(baseline, candidate):
                 or any(k not in _LIMIT_NAMES or type(v) not in (float, int) or not math.isfinite(v) or v < 0
                        for k, v in r["metrics"].items())):
             raise ValueError("Expected an assessment report.")
-        _check_saved_verdict(r)
-        if failure := _comparison_failure(r):
-            raise ValueError(failure)
     if baseline["symmetry"] != candidate["symmetry"]:
         raise ValueError("Use the same symmetry group.")
     if baseline.get("graph_radius") != candidate.get("graph_radius"):
@@ -1336,19 +1352,10 @@ def compare_assessments(baseline, candidate):
         if not x.get("probed") or any(k not in x or x[k] != y.get(k) for k in (
                 "trajectory_sha256", "frames", "cutoff", "max_neighbors", "probed", "probes_sha256", "target", "dtype")):
             raise ValueError("Use the same neighbor swap probes, input cap and target.")
-        if not all(map(_swap_coverage, (x, y))):
-            raise ValueError("Incomplete neighbor swap coverage. Examine every replacement before comparing.")
+    for r in (baseline, candidate):
+        _check_saved_verdict(r)
     if baseline["metrics"].keys() != candidate["metrics"].keys():
         raise ValueError("Missing comparison evidence. Check weights, labels and timing options.")
-    for report in (baseline, candidate):
-        sample = report.get("sample", {})
-        if sample.get("partial_references"):
-            raise ValueError("Incomplete reference coverage. Compare on common stable controls.")
-        if (({"reason", "disconnected"}.intersection(sample.get("batch_check", {}))
-                and any(k.startswith("batch_") for k in report["metrics"]))
-                or ({"failure", "reason"}.intersection(sample.get("training_gradients", {}))
-                    and any(k.endswith("_dL") or k == "median_ms" for k in report["metrics"]))):
-            raise ValueError("Incomplete gradient or batch coverage. Compare on common valid controls.")
     # Distinct fits can need distinct conversions. Changing the units of
     # one fixed predictor cannot establish a smaller error.
     a, b = baseline.get("model", {}), candidate.get("model", {})
@@ -1374,14 +1381,6 @@ def compare_assessments(baseline, candidate):
         masks = [r.get("sample", {}).get("trainable_parameters_sha256") for r in (baseline, candidate)]
         if all(masks) and masks[0] != masks[1]:
             raise ValueError("Use the same trainable parameters for the same program.")
-    # A trainable energy offset can produce a combined gradient even if
-    # the force term has no path to any optimized parameter.
-    for report in (baseline, candidate):
-        sample = report.get("sample", {})
-        if (sample.get("mode") == "train"
-                and any(k.endswith("_dL") or k == "median_ms" for k in report["metrics"])
-                and any(not term.get("active") for term in sample.get("loss_signals", {}).values())):
-            raise ValueError("Incomplete gradient coverage. Check the loss signals for each term.")
     delta = {k: v - baseline["metrics"][k] for k, v in candidate["metrics"].items()}
 
     def checks(r):

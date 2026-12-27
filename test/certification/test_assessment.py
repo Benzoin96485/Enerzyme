@@ -203,7 +203,7 @@ def test_source_only_assessment_reads_eval_models_without_cloning(monkeypatch):
 
 
 def test_a_constant_output_cannot_supply_evidence_about_nonzero_force_transforms():
-    from enerzyme.diagnostics.assessment import _summary
+    from enerzyme.diagnostics.assessment import _summary, compare_assessments
 
     model = load_model(design(), init_seed=2, dtype=torch.double)
     active = assess(model, dataset=WATER)
@@ -217,6 +217,8 @@ def test_a_constant_output_cannot_supply_evidence_about_nonzero_force_transforms
     assert report["status"] == "review" and report["review"] == ["zero_force_controls"]
     assert report["metrics"]["symmetry_Fa"] == 0 and not report["exceeded"]
     assert "All tested poses have zero force" in _summary(report)
+    with pytest.raises(ValueError, match="Stale assessment verdict"):
+        compare_assessments(report, dict(report, status="pass", review=[]))
 
 
 def test_fp64_control_preserves_real_inversion_failures_and_selection():
@@ -732,7 +734,7 @@ def test_compare_prevents_cross_target_or_label_rankings():
 def test_saved_comparisons_recheck_verdict_and_match_real_inputs():
     from enerzyme.diagnostics import compare_assessments
 
-    report = assess(EXAMPLE, dataset=dict(WATER, E=.1), dtype=torch.float32, reference_device="cpu",
+    report = assess(EXAMPLE, dataset=dict(WATER, E=.1), dtype=torch.float32, reference_device="cpu", repeats=1,
                     limits={"symmetry_Fa": 1.})
     assert report["status"] == "pass" and report["metrics"]["symmetry_Fa"] > 0.
     legacy = deepcopy(report)
@@ -751,6 +753,17 @@ def test_saved_comparisons_recheck_verdict_and_match_real_inputs():
     stale["contracts"]["Fa"]["status"] = "undetermined"
     with pytest.raises(ValueError, match="verdict"):
         compare_assessments(stale, stale)
+
+    # A stale comparison table cannot turn an unchanged measurement into an improvement.
+    for key in ("symmetry_Fa", "median_ms"):
+        stale = deepcopy(report)
+        stale["metrics"][key] = 0.
+        with pytest.raises(ValueError, match="Stale assessment metrics"):
+            compare_assessments(report, stale)
+    stale = deepcopy(report)
+    stale["sample"]["policy_reordered_graph_matches"] = {"holdout": 1}
+    with pytest.raises(ValueError, match="Stale assessment verdict"):
+        compare_assessments(report, stale)
 
 
 def test_paired_fits_retain_budget_failures_and_block_incomplete_comparisons(tmp_path, capsys):
