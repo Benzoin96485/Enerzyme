@@ -17,6 +17,7 @@ from enerzyme.models.mp.recipe.receivers import Layout, Region
 
 
 RECIPES = Path(__file__).resolve().parents[2] / "enerzyme/config/recipes"
+BOUND_SPHERES = ("escn", "equiformer_v2", "equiformer_v3", "esen")
 SPHERES = ["example/compiler/attention_so2.yaml", "example/compiler/rotation_bounds.yaml",
            "so2_transport.yaml", "so2_bottleneck.yaml", "enerzyme/config/recipe_equiformer_v2.yaml",
            "enerzyme/config/recipe_equiformer_v3.yaml", "enerzyme/config/recipe_escn.yaml",
@@ -36,6 +37,18 @@ def graph():
 
 
 def build(name):
+    if name == "shared_factor":
+        # The optimizer factors the first weighted sum. Its receiver
+        # table is also read by the second sum at global sender indices.
+        ops = [
+            ["r", "linear", "rbf", "C"], ["w", "mul", "r", "window"],
+            ["xi", "receiver", "x"], ["xm", "mul", "w", "xi"], ["a", "sum_receiver", "xm"],
+            ["xj", "sender", "x"], ["ym", "mul", "w", "xj"], ["b", "sum_receiver", "ym"],
+            ["out", "add", "a", "b"],
+        ]
+        spec = dict(schema=1, channels=8, num_rbf=6, cutoff=5., edge_convention="receiver_i", vectors=False,
+                    blocks=dict(pair=dict(ops=ops, returns=["out"])), schedule=["pair"])
+        return load_model(spec, init_seed=13, dtype=torch.float64)
     if name.endswith(".yaml"):
         return load_model((RECIPES.parents[2] if "/" in name else RECIPES) / name, init_seed=43, dtype=torch.float64)
     return load_model(name, init_seed=43, dtype=torch.float64, block_backend="recipe")
@@ -94,7 +107,7 @@ def train_step(model, data):
 @pytest.mark.parametrize("name", [
     "nequip", "mace", "botnet", "cluster_correlation.yaml", "moment_normalization.yaml",
     "schnet", "painn", "equiformer", "equflashv2", "windowed_attention.yaml", "coordination_attention.yaml",
-    "vector.yaml", "sparse_attention.yaml", "species_filter.yaml", "hybrid.yaml", *SPHERES,
+    "vector.yaml", "sparse_attention.yaml", "species_filter.yaml", "hybrid.yaml", "shared_factor", *SPHERES, *BOUND_SPHERES,
 ])
 @pytest.mark.parametrize("retain", [(), (0,)])
 def test_receiver_replay_and_higher_derivatives(name, retain, monkeypatch):
@@ -369,7 +382,7 @@ def test_unsplittable_neighborhood_and_invalid_schedules():
 
 @pytest.mark.parametrize("name", ["cluster_correlation.yaml", "moment_normalization.yaml",
                                   "example/compiler/two_hop_channels.yaml", "painn", "sparse_attention.yaml", "coordination_attention.yaml",
-                                  "windowed_attention.yaml", "vector.yaml", "hybrid.yaml", *SPHERES])
+                                  "windowed_attention.yaml", "vector.yaml", "hybrid.yaml", "shared_factor", *SPHERES, *BOUND_SPHERES])
 def test_masked_receivers_do_not_change_softmax_or_gradients(name):
     from enerzyme.models.mp.recipe.receivers import MaskedReceivers
 

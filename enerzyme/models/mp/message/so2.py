@@ -29,6 +29,11 @@ def _seed(node, projection, lmax):
     return x
 
 
+def _degree_options(ctx):
+    index = ctx.cache.get("_masked_receiver")
+    return {} if index is None else {"masked_receiver": index}
+
+
 class SphereHead(Head):
     output_fields = ("atom_feature", "atom_sphere_feature")
 
@@ -97,7 +102,9 @@ class ChannelEmbed(_DegreeChannelEmbed):
         x.embedding[:, 0, :] = self.sphere_proj(node)
         batch = ctx.batch
         if self.degree is not None:
-            x.embedding = x.embedding + self.degree(z, ctx.rbf, edge, rotation=rotation).embedding
+            x.embedding = x.embedding + self.degree(
+                z, ctx.rbf, edge, rotation=rotation, **_degree_options(ctx)
+            ).embedding
             if batch is None:
                 batch = z.new_zeros(ctx.num_nodes)
         return BlockState(equi=x, edge=edge, aux={"rotation": rotation, "mapping": mapping, "Za": z, "batch": batch})
@@ -167,7 +174,7 @@ class FusedChannelEmbed(Embed):
         if window is None and self.envelope is not None:
             window = self.envelope(ctx.edge_length())
         x = _seed(node, self.projection, self.lmax)
-        x = x + self.degree(z, ctx.rbf, edge, window, rotation=rotation)
+        x = x + self.degree(z, ctx.rbf, edge, window, rotation=rotation, **_degree_options(ctx))
         return BlockState(equi=x, edge=edge, aux={"source_z": z[edge[0]], "target_z": z[edge[1]],
                                                   "window": window, "batch": batch, "rotation": rotation})
 
@@ -206,7 +213,8 @@ class SmoothChannelEmbed(_DegreeChannelEmbed):
             radial = torch.cat((ctx.rbf.to(node.device), self.source(z[src]), self.target(z[dst])), dim=1)
             if self.degree.use_envelope:
                 window = polynomial_envelope(distance, self.degree.cutoff, 5).reshape(-1, 1)
-            x = x + self.degree(radial, distance, edge, rotation, ctx.num_nodes, window=window)
+            x = x + self.degree(radial, distance, edge, rotation, ctx.num_nodes, window=window,
+                                **_degree_options(ctx))
         return BlockState(equi=x, edge=edge, aux=dict(radial=radial, distance=distance, rotation=rotation,
                                                        window=window, cutoff=self.degree.cutoff))
 

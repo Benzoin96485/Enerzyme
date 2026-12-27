@@ -192,8 +192,11 @@ class _RadiusReplay(EnergyForceReplay):
 
             if type(edge_capacity) is not int or edge_capacity < max(1, len(pairs["idx_i"])):
                 raise ValueError("edge_capacity must cover the initial candidate graph.")
-            if md_kernel_settings()["enabled"] or md_kernel_settings()["edge_limit"]:
-                raise ValueError("Use a single receiver schedule without separate MD kernels.")
+            settings = md_kernel_settings()
+            # Every masked reduction must still run through the validated
+            # receiver boundary. Check the actual calls after capture below.
+            if settings["edge_limit"] or (settings["enabled"] and self._training):
+                raise ValueError("Use one untiled receiver schedule and keep MD kernels off in training.")
             schedule = MaskedReceivers(self._model)
             self._model.layer_plan = replace(plan_layers(self._model), projections=(), projection_fields=(),
                                              boundary_projection=False, receiver_plan=schedule)
@@ -251,6 +254,10 @@ class _RadiusReplay(EnergyForceReplay):
         for k, v in pairs.items():
             self._buffers[k][:length].copy_(v.detach())
         if self._variable:
+            if self._images and length < len(self._buffers["offsets"]):
+                # The virial contracts every image offset. A failed previous
+                # call may have left NaN in an otherwise inactive row.
+                self._buffers["offsets"][length:].zero_()
             self._length.fill_(length)
 
     def _pairs(self, i, j, offsets):
@@ -314,12 +321,14 @@ class PeriodicStressReplay(_RadiusReplay):
     """Replay energy, force and full stress for a changing periodic cell.
 
     Keep species and composition fixed. Pass the current row lattice,
-    endpoints and Cartesian image displacements on every step. A changed
-    edge count or cutoff mask retries the identical frozen snapshot eagerly.
+    endpoints and Cartesian image displacements on every step. Without
+    edge_capacity, changing the edge count or cutoff mask retries eagerly.
+    With a capacity, the verified receiver schedule isolates padding from
+    all physical sums, including derivatives through image displacements.
     Serialize calls on a single stream as for RadiusGraphReplay.
     """
 
-    def __init__(self, model, batch):
+    def __init__(self, model, batch, *, edge_capacity=None):
         from .stress import _validate_stress_batch
 
         _validate_stress_batch(batch)
@@ -327,7 +336,7 @@ class PeriodicStressReplay(_RadiusReplay):
         self._cell = fields.pop("cell").detach().clone().requires_grad_()
         pbc = fields.pop("pbc", None)
         self._periodic = {} if pbc is None else {"pbc": torch.as_tensor(pbc, device=self._cell.device).clone()}
-        super().__init__(model, fields)
+        super().__init__(model, fields, edge_capacity=edge_capacity)
 
     def _capture(self, batch):
         from .stress import _stress_output

@@ -95,6 +95,7 @@ class EdgeDegreeEmbedding(nn.Module):
         num_nodes: int,
         *,
         window: Optional[Tensor] = None,
+        masked_receiver=None,
     ) -> Tensor:
         if edge_index.shape[1] == 0:
             return x_edge.new_zeros((num_nodes, self.sph_dim, self.sphere_channels))
@@ -113,7 +114,7 @@ class EdgeDegreeEmbedding(nn.Module):
             if window is None:
                 window = polynomial_envelope(edge_distance, self.cutoff, 5)
             emb.embedding = emb.embedding * window.view(-1, 1, 1)
-        return self.aggregate.reduce(emb.embedding, edge_index[1], num_nodes)
+        return self.aggregate.reduce(emb.embedding, edge_index[1], num_nodes, masked_receiver=masked_receiver)
 
 
 class Edgewise(nn.Module):

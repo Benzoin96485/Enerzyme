@@ -43,9 +43,17 @@ class Aggregate(nn.Module):
         index: Tensor,
         num_nodes: int,
         density: Optional[Tensor] = None,
+        *,
+        masked_receiver: Optional[Tensor] = None,
     ) -> Tensor:
-        norm = self.normalizer(index, num_nodes, message, density)
-        return self.reduce_with_normalizer(message, index, num_nodes, norm)
+        # Keep original endpoints for gathers. The extra row belongs only
+        # to the reduction, including its count or density normalization.
+        rows = num_nodes
+        if masked_receiver is not None:
+            index, rows = masked_receiver, num_nodes + 1
+        norm = self.normalizer(index, rows, message, density)
+        pooled = self.reduce_with_normalizer(message, index, rows, norm)
+        return pooled if masked_receiver is None else pooled[:num_nodes]
 
     def reduce_with_normalizer(
         self, message: Tensor, index: Tensor, num_nodes: int, norm: Optional[Tensor]

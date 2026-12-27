@@ -57,9 +57,12 @@ def _transport_reference(vector, unit, a, b, i, j, n):
 def _gated_sum(weights, values, index, source, size, factor, enabled=True, *, rowwise=False):
     # An empty scatter has no gradient edge. Multiplying that zero by a
     # node feature would instead produce a zero gradient on unused weights.
+    # Factoring out a receiver table also requires one physical row per
+    # output. A shared sender/receiver table stays global across cuts.
     if (
         not enabled
         or torch.compiler.is_compiling()
+        or (factor and values.shape[0] != size)
         or not index.numel()
         or weights.dtype != values.dtype
         or weights.dtype not in (torch.float32, torch.float64)
@@ -438,7 +441,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
         if bindings is not None and kind in ("degree_gate", "local_degree_gate", "gather_degree_rotate"):
             from .bind_so2 import emit_gate
 
-            values[op.name] = emit_gate(graph, op, inputs, native, owner, auxiliary[2], i, j, program.sphere)
+            values[op.name] = emit_gate(graph, op, inputs, native, owner, auxiliary[2], read_i, j, program.sphere)
             continue
         if bindings is not None and kind in ("shell_filter", "shell_mix", "shell_gate", "shell_scale", "shell_decay"):
             from .density import emit_bound

@@ -17,7 +17,7 @@ from ..graph import GraphRequires, HarmonicsRequest, ReverseEdgeRequest, Rotatio
 from ..head import FeatureHead, Head
 from ..nn.element_experts import element_groups, numbered_groups
 from ..nn.guards import can_inline
-from ..ops import batch_size_from_counts, scatter_sum
+from ..ops import batch_size_from_counts
 from . import axial, neighbors, roles
 from .geometry import Geometry, build_stack, triplet_indices, triplet_request
 from .ir import _width, check_recipe
@@ -137,7 +137,7 @@ class _RecipeEmbed(FieldEmbed):
         for name, port in self.extra.items():
             if port.irrep == "sphc" and self.window is not None:
                 weights = _window_values(ctx, self.window, self.window_input).to(state.scalar.dtype)
-                aux[name] = scatter_sum(weights * ctx.cache["recipe_input", "sh"], ctx.receiver, ctx.num_nodes)
+                aux[name] = ctx.sum_receiver(weights * ctx.cache["recipe_input", "sh"])
                 continue
             # A wider/narrower tower starts empty until an explicit scalar projection seeds it.
             if name == "s" and port.irrep == "sphere" and port.width == state.scalar.shape[-1]:

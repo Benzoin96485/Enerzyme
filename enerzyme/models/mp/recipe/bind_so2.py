@@ -78,11 +78,44 @@ def emit_gate(graph, op, inputs, native, owner, wigner, i, j, sphere):
     return graph.call_function(_multiply, (x, radial, index))
 
 
-def lower_block(program, inputs, paths):
+def validate_masked_seed(embed):
+    # The node seed is outside the bound interaction stack. Only the known
+    # degree reducers forward the masked sum while preserving physical gathers.
+    from ...equiformer_v2.input_block import EdgeDegreeEmbedding as Degree
+    from ...equiformer_v3.input_block import EdgeDegreeEmbedding as Fused
+    from ...esen.native.interaction import EdgeDegreeEmbedding as Smooth
+    from ..aggregate import Aggregate
+    from ..fusion import _plain
+    from ..message.so2 import ChannelEmbed, FusedChannelEmbed, SmoothChannelEmbed
+
+    expected = {ChannelEmbed: Degree, FusedChannelEmbed: Fused, SmoothChannelEmbed: Smooth}
+    if type(embed) is ChannelEmbed and embed.degree is None and _plain(embed):
+        return
+    if (type(embed) not in expected or not _plain(embed)
+            or type(embed.degree) is not expected[type(embed)] or not _plain(embed.degree)
+            or type(embed.degree.aggregate) is not Aggregate or embed.degree.aggregate.mode not in ("sum", "mean")
+            or not _plain(embed.degree.aggregate, "reduce", "normalizer", "reduce_with_normalizer", "apply_normalizer")):
+        raise ValueError("Masked receiver replay requires a verified spherical embedding.")
+
+
+def lower_receiver_block(program, inputs, paths):
+    # Fused gates and scores still read the original bound layers.
+    live = {k for op in program.ops for k in op.outputs}
+    for op in program.ops:
+        if op.kind == "gather_degree_rotate":
+            live.add(op.literal["gate"])
+        elif op.kind in ("activation_head_score", "local_degree_gate"):
+            live.add(op.literal["name"])
+    subset = {k: path for k, path in paths.items() if k in live}
+    return lower_block(program, inputs, subset, separate_receiver=True)
+
+
+def lower_block(program, inputs, paths, *, separate_receiver=False):
     if any(op.kind == "s2_grid" and "projector" in op.literal for op in program.ops):
         # Two calls to the same native grid now share one projection.
         paths = {key: path for key, path in paths.items() if key != "incoming"}
-    return lower(program, inputs, True, bindings=paths, functional_activations=True, emit_bound_module=emit_module)
+    return lower(program, inputs, True, bindings=paths, functional_activations=True,
+                 emit_bound_module=emit_module, separate_receiver=separate_receiver)
 
 
 def bind(core, cutoff, name):

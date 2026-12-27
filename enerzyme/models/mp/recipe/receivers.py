@@ -291,12 +291,15 @@ def _check_node_inputs(call, edge_extra):
 def _region(program, extra, paths, adapter=None):
     before, body, after, roles, taps, names, initial = partition(program)
     shared = "both" in roles
-    if shared and paths is not None:
+    split = getattr(adapter, "lower_receiver_block", None)
+    if shared and paths is not None and split is None:
         raise ValueError("This binding cannot separate gather and reduction indices.")
 
     def emit(p, inputs):
         if paths is None:
             fn = lower(p, inputs, True, borrowed=True, prune_inputs=True, separate_receiver=shared and p is body)
+        elif shared and p is body:
+            fn = split(p, inputs, paths)
         else:
             live = {k for op in p.ops for k in op.outputs}
             implicit = IMPLICIT_BINDINGS if adapter is None else getattr(adapter, "IMPLICIT_BINDINGS", {})
@@ -318,6 +321,8 @@ def _region(program, extra, paths, adapter=None):
     region = Region(emit(before, extra), emit(body, body_inputs), emit(after, (*extra, *taps, *body.returns)),
                     roles, tuple(before.returns.index(k) for k in taps), len(extra), edge,
                     initial)
+    if shared and paths is not None and "read_i" not in region.body.fields:
+        raise ValueError("A shared node table needs a separate receiver gather.")
     if set(region.body.fields) - _EDGE_ROWS - {"owner", "extra", "read_i", "i", "n", "radial_cache"}:
         raise ValueError("Unexpected inputs in the receiver region.")
     _check_node_inputs(region.before, edge)
@@ -386,6 +391,8 @@ def _regions(model, *, masked=False):
     binding = getattr(model, "block_recipe", None)
     if binding:
         adapter = interaction_adapter(binding["preset"]) if "interaction_ports" in binding else None
+        if masked and hasattr(adapter, "lower_receiver_block"):
+            adapter.validate_masked_seed(model.embed)
         owners = [f"blocks.{k}" for k in range(len(model.blocks))]
         if "embedding_program" in binding:
             owners.append("embed")
@@ -514,6 +521,9 @@ class MaskedReceivers:
     def prepare(self, model, ctx):
         self.calls.clear()
         index = torch.where(self.active, ctx.receiver, ctx.num_nodes)
+        # Edge-derived node seeds can be formed before the first block.
+        # Give them the same boundary without changing gather indices.
+        ctx.cache["_masked_receiver"] = index
         for path, region in self.regions:
             fn = partial(self._call, path, region, index, ctx.receiver, ctx.num_nodes)
             ctx.cache["recipe_execution", model.get_submodule(path)] = BlockCode(fn, _radial)

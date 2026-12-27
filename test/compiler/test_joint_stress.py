@@ -1,5 +1,6 @@
 """Periodic strain and force losses share one reverse pass on ordinary heads."""
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -139,8 +140,7 @@ def test_periodic_replay_tracks_cell_positions_offsets_and_fallback(name):
     from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
     from enerzyme.models.mp.replay import PeriodicStressReplay
 
-    net = load_model(name, init_seed=31, block_backend="recipe", device="cuda", dtype=torch.float32)
-    net = compile_layers(net.eval().requires_grad_(False))
+    net = _periodic_recipe(name, "cuda", torch.float32)
     first = {k: x.float() if torch.is_tensor(x) and x.is_floating_point() else x for k, x in batch("cuda").items()}
     with md_inference_kernels():
         replay = PeriodicStressReplay(net, first)
@@ -163,6 +163,150 @@ def test_periodic_replay_tracks_cell_positions_offsets_and_fallback(name):
             with pytest.raises(ValueError, match="stress calibration"):
                 replay(*(invalid[k] for k in ("Ra", "idx_i", "idx_j", "offsets", "cell")))
         replay(first["Ra"], first["idx_i"], first["idx_j"], first["offsets"], first["cell"])
+
+
+def _periodic_recipe(name, device, dtype):
+    if name == "harmonic_sum":
+        # An edge-derived scalar fed through a node gather can carry
+        # padding into every physical receiver before any block runs.
+        spec = dict(schema=2, channels=12, num_rbf=6, cutoff=5., edge_convention="receiver_i", vectors=False,
+                    sphc=dict(degrees=[1, 2, 3], edge_sign=-1, init="weighted_sum"),
+                    blocks=dict(exchange=dict(ops=[
+                        ["a", "sphc_invariants", "chi"], ["b", "linear", "a", "C"],
+                        ["h", "add", "x", "b"], ["s", "sender", "h"], ["m", "mul", "s", "window"],
+                        ["z1", "sum_receiver", "m"], ["out", "add", "h", "z1"],
+                    ], returns=dict(x="out", chi="chi"))), schedule=["exchange"])
+        net = load_model(spec, init_seed=91, device=device, dtype=dtype)
+    elif name == "mean_seed":
+        net = load_model("equiformer_v3", init_seed=31, block_backend="recipe", device=device, dtype=dtype)
+        net.embed.degree.aggregate.mode = "mean"
+    elif name.endswith(".yaml"):
+        net = load_model(Path(__file__).resolve().parents[2] / "enerzyme/config" / name,
+                         init_seed=31, device=device, dtype=dtype)
+    else:
+        net = load_model(name, init_seed=31, block_backend="recipe", device=device, dtype=dtype)
+    return compile_layers(net.eval().requires_grad_(False))
+
+
+@pytest.mark.parametrize("name", ["painn", "equflashv2", "recipes/sparse_attention.yaml",
+                                  "recipes/cluster_correlation.yaml", "equiformer_v3"])
+def test_periodic_self_images_have_a_virial_without_a_net_force(name):
+    from dataclasses import replace
+    from enerzyme.models.mp.recipe.receivers import MaskedReceivers
+
+    net = _periodic_recipe(name, "cpu", torch.double)
+    cell = torch.tensor([[3.91, .25, -.31], [.13, 4.11, -.27], [.36, -.21, 4.23]], dtype=torch.double)
+    images = torch.cat((cell, -cell))
+    ids = torch.zeros(6, dtype=torch.long)
+    data = dict(Ra=cell.new_tensor([[.83, .56, .17]]), Za=ids.new_tensor([14]), cell=cell, pbc=True,
+                idx_i=ids, idx_j=ids, offsets=images, N=[1], batch_seg=ids[:1])
+
+    # Differentiate all nine deformations independently of the force head.
+    h = 2e-5
+
+    def energy(strain):
+        warped = {k: data[k] + data[k] @ strain for k in ("Ra", "cell", "offsets")}
+        return energy_forces_stress(net, dict(data, **warped))["E"].item()
+
+    basis = torch.eye(9, dtype=cell.dtype).reshape(9, 3, 3)
+    delta = cell.new_tensor([energy(h * e) - energy(-h * e) for e in basis])
+    expected = delta.view(3, 3) / (2 * h * cell.det().abs())
+
+    schedule = MaskedReceivers(net)
+    net.layer_plan = replace(net.layer_plan, receiver_plan=schedule, projections=(),
+                             projection_fields=(), boundary_projection=False)
+    schedule.active = torch.arange(17) < 6
+    padded = dict(data, idx_i=ids.new_zeros(17), idx_j=ids.new_zeros(17), offsets=images.repeat(3, 1)[:17])
+    actual = energy_forces_stress(net, padded)
+    assert schedule.calls == schedule.expected
+    assert actual["Fa"].abs().max() < 1e-14 and expected.abs().max() > 1e-10
+    torch.testing.assert_close(actual["stress"], expected, atol=1e-8, rtol=1e-5)
+
+
+@pytest.mark.parametrize("name", ["escn", "equiformer_v2", "equiformer_v3", "esen"])
+def test_bound_spherical_receiver_tiles_keep_global_gathers(name):
+    from enerzyme.models.mp.fusion import FusionPolicy
+    from enerzyme.models.mp.recipe import analyze_rewrites
+
+    net = _periodic_recipe(name, "cpu", torch.double)
+    data = batch()
+    expected = energy_forces_stress(net, data)
+    compile_layers(net, policy=FusionPolicy(receiver_tile_edges=2))
+    assert analyze_rewrites(net, layers=net.layer_plan)["status"] == "certified"
+    for _, region in net.layer_plan.receiver_plan.regions:
+        assert "read_i" in region.body.fields
+    actual = energy_forces_stress(net, data)
+    for key in ("E", "Fa", "stress"):
+        torch.testing.assert_close(actual[key], expected[key], rtol=1e-9, atol=1e-10)
+
+
+def test_bound_spherical_masks_reject_overridden_degree_reduction():
+    from enerzyme.models.mp.recipe.receivers import MaskedReceivers
+
+    net = _periodic_recipe("equiformer_v3", "cpu", torch.double)
+    net.embed.degree.aggregate.reduce = lambda *args: None
+    with pytest.raises(ValueError, match="spherical embedding"):
+        MaskedReceivers(net)
+
+
+@pytest.mark.parametrize("name", [
+    "painn", "equflashv2", "recipe_equiformer_v3.yaml", "harmonic_sum",
+    "escn", "equiformer_v2", "equiformer_v3", "esen", "mean_seed",
+])
+def test_masked_periodic_virial_is_independent_of_padding(name):
+    from dataclasses import replace
+    from enerzyme.models.mp.recipe.receivers import MaskedReceivers
+
+    net = _periodic_recipe(name, "cpu", torch.double)
+    first = batch()
+    expected = energy_forces_stress(net, first)
+    schedule = MaskedReceivers(net)
+    net.layer_plan = replace(net.layer_plan, receiver_plan=schedule, projections=(),
+                             projection_fields=(), boundary_projection=False)
+    ids = torch.tensor([2, 0, 1, 2, 3, 1, 4, 5])
+    schedule.active = torch.tensor([False, True, True, True, True, False, True, True])
+    padded = dict(first, **{k: first[k][ids] for k in ("offsets", "idx_i", "idx_j")})
+    actual = energy_forces_stress(net, padded)
+    assert schedule.calls == schedule.expected
+    for key in ("E", "Fa", "stress"):
+        torch.testing.assert_close(actual[key], expected[key], rtol=1e-9, atol=1e-10)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA")
+@pytest.mark.parametrize("name", [
+    "painn", "equflashv2", "recipe_equiformer_v3.yaml", "harmonic_sum",
+    "escn", "equiformer_v2", "equiformer_v3", "esen",
+])
+def test_periodic_capacity_survives_image_changes_and_retries(name):
+    from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
+    from enerzyme.models.mp.replay import PeriodicStressReplay
+
+    net = _periodic_recipe(name, "cuda", torch.float32)
+    first = {k: v.float() if torch.is_tensor(v) and v.is_floating_point() else v for k, v in batch("cuda").items()}
+    keys = ("Ra", "idx_i", "idx_j", "offsets", "cell")
+
+    def check(data, hit):
+        old = replay.hits, replay.misses
+        expected = energy_forces_stress(net, data)
+        got = replay(*(data[key] for key in keys))
+        assert (replay.hits, replay.misses) == (old[0] + hit, old[1] + (not hit))
+        torch.testing.assert_close(got, tuple(expected[k] for k in ("E", "Fa", "stress")), atol=5e-5, rtol=2e-4)
+
+    with md_inference_kernels():
+        replay = PeriodicStressReplay(net, first, edge_capacity=7)
+        check(first, True)
+        malformed = dict(first, offsets=first["offsets"].clone())
+        malformed["offsets"][-1, 0] = float("nan")
+        with pytest.raises(ValueError, match="stress calibration"):
+            replay(*(malformed[key] for key in keys))
+        small = dict(first, **{k: first[k][:4] for k in ("offsets", "idx_i", "idx_j")})
+        check(small, True)
+        shifted = dict(first, offsets=first["offsets"].clone())
+        shifted["offsets"][:2] = 20.
+        check(shifted, True)
+        check(dict(first, **{k: first[k].repeat((2, 1) if k == "offsets" else 2)
+                              for k in ("idx_i", "idx_j", "offsets")}), False)
+        check(dict(first, Ra=first["Ra"] * .94, cell=first["cell"] * .94, offsets=first["offsets"] * .94), True)
 
 
 @pytest.mark.parametrize("device", DEVICES)

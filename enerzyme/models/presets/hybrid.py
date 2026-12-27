@@ -21,7 +21,7 @@ from ..mp.head import FeatureHead, Head
 from ..mp.nn.guards import can_inline
 from ..mp.nn.radial_projection import projection_key
 from ..mp.nonlocal_ import build_efa_blocks, parse_era_iterations
-from ..mp.ops import batch_size_from_counts, scatter_sum
+from ..mp.ops import batch_size_from_counts
 from ..so3krates.defaults import _AVG_NUM_NEIGHBORS
 from ..so3krates.interaction import EuclideanAttentionBlock, EuclideanTransformer, FilterNet
 
@@ -50,7 +50,7 @@ class SphericalAttentionEmbed(Embed):
         if self.zero_init:
             sphere = scalar.new_zeros(ctx.num_nodes, self.harmonics.m_tot)
         else:
-            sphere = scatter_sum(cutoff[:, None] * harmonics, ctx.receiver, ctx.num_nodes)
+            sphere = ctx.sum_receiver(cutoff[:, None] * harmonics)
         aux = {"harmonics": harmonics, "cutoff": cutoff}
         if self.needs_positions:
             pos = inputs.get("Ra")

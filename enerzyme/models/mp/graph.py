@@ -561,6 +561,15 @@ class GraphContext:
     def num_edges(self) -> int:
         return 0 if self.receiver is None else int(self.receiver.numel())
 
+    def sum_receiver(self, values: Tensor) -> Tensor:
+        """Pool one edge row per candidate, discarding the private padding receiver."""
+        from .ops import scatter_sum
+
+        index = self.cache.get("_masked_receiver")
+        if index is None:
+            return scatter_sum(values, self.receiver, self.num_nodes)
+        return scatter_sum(values, index, self.num_nodes + 1)[:self.num_nodes]
+
     def shared_window(self, signature):
         """A matching transition is reusable only on the very same distances."""
         entry = self.inputs.get("_shared_window")

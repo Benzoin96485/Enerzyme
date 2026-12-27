@@ -299,6 +299,23 @@ radial functions see finite inputs. The extra reduction result is dropped
 before the node update. In particular, zeroing a message alone would
 leave an unwanted term in the attention denominator.
 
+The cut also covers an edge-derived **initial node feature**. A harmonic
+seed, for example, must use
+:math:`h_v^{(0)}=\sum_{e:\tilde i_e=v} w_eY(\hat r_e)`.
+A subsequent block could otherwise send padding back to real atoms.
+The same rule applies to degree embeddings with a fixed divisor or a
+neighbor count. A receiver mean uses the count in that receiver's own
+bucket. An independently changed reducer needs a new check.
+
+When the same node table occurs at both endpoints, the compiler
+separates the index used to read a physical atom from the index used
+to write the reduction. This matters in the fused SO(2) frame
+rotation as well as in attention. For example, the bound eSCN,
+Equiformer V2, Equiformer V3 and eSEN blocks can read a common node
+table while writing to a receiver tile or a padded output. A factor
+:math:`x_v\sum_e w_e` can be pulled outside a sum only on matching
+rows. When the layouts differ, gather :math:`x_{i_e}` before reducing.
+
 A block may have several dependent sums, as in the
 :download:`two-hop example <../../../example/compiler/two_hop_channels.yaml>`.
 Let :math:`s_e` denote the sender of edge :math:`e`,
@@ -395,12 +412,53 @@ each step.
    print(run.hits, run.misses)
 
 Keep the same species order, image convention and arithmetic. The
-returned stress is the full tensor, positive for tension. A changed
-number of candidate pairs or a changed strict cutoff mask uses eager
-execution on the frozen snapshot. There is no padding in this mode.
-This schedule needs a capture-safe short-range pair model. A model
-requiring explicit triplet lists cannot use it. Test the outputs on
-both hits and misses, including strained cells, before timing.
+returned stress is the full tensor, positive for tension. For Cartesian
+positions :math:`R`, cell :math:`H`, offsets :math:`D` and forces
+:math:`F`, a right deformation of all three row arrays gives
+
+.. math::
+
+   \sigma =
+   \frac{-R^\top F + H^\top\partial_H E + D^\top\partial_D E}
+        {|\det H|}.
+
+The partial derivatives treat these arrays as independent inputs.
+Omit the last term if there are no offsets. For a single atom interacting
+with its own periodic images, :math:`F` can vanish while
+:math:`D^\top\partial_D E` is nonzero. An independent check strains
+all three arrays together and takes centered energy differences for
+each of the nine elementary deformations.
+
+By default a changed pair count or strict cutoff mask triggers ordinary
+execution on the frozen snapshot. For a checked receiver program, set
+a capacity based on an **earlier** segment of the trajectory.
+
+.. code-block:: python
+
+   capacity = max(len(frame["idx_i"]) for frame in pilot)
+   with md_inference_kernels():
+       run = PeriodicStressReplay(net.eval(), pilot[0], edge_capacity=capacity)
+       for frame in held_out:
+           energy, forces, stress = run(frame["Ra"], frame["idx_i"], frame["idx_j"],
+                                        frame.get("offsets"), frame["cell"])
+   print(run.hits, run.misses)
+
+A capacity covers candidate rows, including any outside the cutoff.
+Unused rows copy valid geometry during the forward pass and reduce into
+the private receiver. Their offset gradients are zero. Shorter lists
+also clear old offset values before computing the virial. A frame can
+still miss if it has no active pair or exceeds capacity. A model
+requiring explicit triplets or an unverified edge readout cannot use
+this mode. A schedule that bypasses a required reduction is rejected.
+Use untiled inference for the :ref:`optional frozen kernels <frozen-geometry-replay>`.
+
+Test both hits and misses, including strained cells. Record capture cost,
+peak memory, hit fraction and total step time on held-out frames.
+Increasing capacity makes every hit more expensive when extra rows
+are processed. For setup time :math:`C` and representative mean step
+times :math:`t_0,t_1` including misses, the estimated number of calls
+needed to recover setup is :math:`C/(t_0-t_1)` only when :math:`t_1<t_0`.
+Include pilot and neighbor construction times when budgeting an MD run.
 
 Train at fixed composition
 --------------------------
