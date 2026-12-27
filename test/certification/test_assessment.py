@@ -1846,6 +1846,91 @@ def test_periodic_assessment_preserves_full_cells_and_checks_explicit_images():
         assess(EXAMPLE, dataset=dict(a, stress=np.zeros(6)), stress=True)
 
 
+@pytest.mark.parametrize("box", [{}, {"cell": np.eye(3) * 12., "pbc": [True, True, False]}])
+def test_md_cutoff_replays_actual_ase_inputs_without_stress(monkeypatch, box):
+    from types import SimpleNamespace
+    from enerzyme.diagnostics import harness
+    from enerzyme.diagnostics.calibration import _dataset_batches
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
+    from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
+
+    graph = dict(WATER, **box)
+    args = SimpleNamespace(mode="md", dataset=[graph], train_batch_size=1, graph_radius=5., stress=False, device="cpu")
+    net = load_model(EXAMPLE.with_name("indexed_channels.yaml"), dtype=torch.float32, init_seed=241)
+    net.eval().requires_grad_(False)
+    (_, batch), = _dataset_batches(args, net, [0], torch.float32, None, None)
+    compile_layers(net, policy=FusionPolicy(algebra=True))
+    with md_inference_kernels(), trace_fusions() as events:
+        harness.force_step(net, batch)
+    event, = [e for e in events if e["workload"].get("operations") == ["indexed_cg"]]
+    row = dict(event, verified=True, plain_ms=[2] * 3, candidate_ms=[1] * 3, first_ms=1)
+    compile_layers(net, policy=FusionPolicy(dict(format=FORMAT, records=[row], mode="md", algebra=True)))
+
+    original = harness.force_step
+    calls = []
+
+    def timed(model, data):
+        for k in ("Ra", "idx_i", "idx_j", "offsets", "cell", "pbc"):
+            torch.testing.assert_close(data[k], batch[k], rtol=0, atol=0)
+        calls.append(1)
+        return original(model, data)
+
+    monkeypatch.setattr(harness, "force_step", timed)
+    report = assess(net, dataset=[graph], graph_radius=5., mode="md", repeats=1, compare_fp64=True,
+                    reference_device="cpu")
+    assert calls and "fp64_control" in report["sample"]
+    timing, = report["sample"]["timing"]["graphs"]
+    hit, = timing["fusion_warmup"]["selected"]
+    assert hit["operations"] == ["indexed_cg"] and not timing["disabled"]["fusion_warmup"]["selected"]
+    assert not any("stress" in k for k in report["metrics"])
+
+
+def test_md_radius_dictionary_rechecks_geometry_and_labels():
+    from enerzyme.diagnostics import compare_assessments
+
+    model = load_model(EXAMPLE, init_seed=1542, dtype=torch.float32)
+    frame = dict(WATER, E=1., Fa=np.zeros((3, 3)), cell=np.eye(3) * 12)
+
+    def probe(**changes):
+        return assess(model, dataset={**frame, **changes}, mode="md", graph_radius=5.)
+
+    ref = probe()
+    compare_assessments(ref, json.loads(json.dumps(probe(), allow_nan=False)))
+    for change in (dict(cell=frame["cell"] * 2), dict(pbc=[1, 1, 0]), dict(Q=1.)):
+        with pytest.raises(ValueError, match="graphs_sha256"):
+            compare_assessments(ref, probe(**change))
+    with pytest.raises(ValueError, match="labels_sha256"):
+        compare_assessments(ref, probe(E=3.))
+    for bad in (dict(pbc=[1, 0, 2]), dict(cell=np.zeros((3, 3))), dict(cell=[[1, 2, 3]])):
+        with pytest.raises(ValueError):
+            probe(**bad)
+
+
+@pytest.mark.parametrize("periodic", [[], [1], [1, 2]])
+def test_md_radius_reimage_uses_only_periodic_lattice_rows(periodic):
+    cell = np.array([[7., 0., 0.], [0., 3., 0.], [0., .5, 4.]])
+    flags = [int(i in periodic) for i in range(3)]
+    if periodic:
+        cell[0] = 0.
+    frame = dict(WATER, cell=cell, pbc=flags)
+    report = assess(EXAMPLE, dataset=frame, graph_radius=5.1, mode="md",
+                    dtype=torch.double, init_seed=47, limits=dict(reimage_Fa=1e-10))
+    if not periodic:
+        assert report["sample"]["reimage_frames"] == 0 and "reimage_Fa" in report["missing"]
+        return
+    assert report["sample"]["reimage_frames"] == 1 and report["metrics"]["reimage_Fa"] < 1e-10
+    shift = report["sample"]["control_maxima"]["reimage"]["Fa"]["shift"]
+    assert shift[0] == 0 and (2 in periodic or not shift[2])
+    assert any(shift) and "stress" not in report["metrics"]
+
+
+def test_md_radius_keeps_the_box_for_a_model_that_reads_it():
+    net = load_model(EXAMPLE.parents[2] / "enerzyme/config/recipe_penne.yaml", init_seed=105)
+    report = assess(net, dataset=dict(WATER, cell=np.eye(3) * 50), mode="md", graph_radius=12.)
+    assert "sample" in report and "prediction_failure" not in report["sample"]
+
+
 def test_md_kernel_comparison_is_same_device_and_budgeted(monkeypatch):
     from enerzyme.diagnostics import assessment
     from enerzyme.models.mp.nn.md_kernels import md_kernel_settings
@@ -1853,8 +1938,8 @@ def test_md_kernel_comparison_is_same_device_and_budgeted(monkeypatch):
     original = assessment._pose
     settings = md_kernel_settings()
 
-    def changed(model, args, q):
-        energy, force = original(model, args, q)
+    def changed(model, args, q, **kwargs):
+        energy, force = original(model, args, q, **kwargs)
         if md_kernel_settings()["enabled"] is False:
             force = force.clone()
             force[0, 1, 0] += .125

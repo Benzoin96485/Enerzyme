@@ -25,6 +25,10 @@ def _reimage(data, dtype):
     if len(x) < 2:  # Moving the only atom is just a global translation.
         return
     cell = data["cell"].reshape(3, 3)
+    if "pbc" in data:
+        cell = cell[data["pbc"].reshape(-1).bool().expand(3)]
+        if not len(cell):
+            return
     # Prefer turning an existing image into a direct neighbor. Even with
     # no real-space edges, reciprocal interactions can depend on the sites.
     pairs = i != j
@@ -42,7 +46,9 @@ def _reimage(data, dtype):
         edge = int(rows[0])
         atom = int(j[edge])
         if crossing[edge]:
-            lattice = torch.linalg.solve(cell.T, offsets[edge]).round()
+            # Slabs and wires need only the independent periodic rows.
+            lattice = (torch.linalg.solve(cell.T, offsets[edge]) if len(cell) == 3 else
+                       torch.linalg.lstsq(cell.T, offsets[edge]).solution).round()
             if lattice.any():
                 shift = lattice @ cell
     moved = x.clone()
@@ -75,13 +81,13 @@ def fixed_controls(model, data, actions, *, seed, fields, autocast_dtype):
         return _probe(model, data, actions, seed=seed, fields=fields, autocast_dtype=autocast_dtype)[0]
 
 
-def _pose(model, args, q, autocast_dtype=None, *, require_double=False):
+def _pose(model, args, q, autocast_dtype=None, *, stress, require_double=False):
     """Align observations for a molecule or a single right-deformed cell."""
     import torch
 
     from ..models.mp.recipe.precision_report import NonfinitePrediction, _aligned, _evaluate
 
-    if "cell" not in args:
+    if not stress:
         return _evaluate(model, args, q, autocast_dtype, require_double=require_double)
     from ..models.mp.stress import energy_forces_stress
 
@@ -89,10 +95,10 @@ def _pose(model, args, q, autocast_dtype=None, *, require_double=False):
     e, f = _aligned(out, args["Ra"].shape, q, require_double=require_double)
     if require_double and out["stress"].dtype != torch.float64:
         raise ValueError("FP64 control needs double precision stress.")
-    stress = out["stress"].detach().cpu().double()
-    if not torch.isfinite(stress).all():
-        raise NonfinitePrediction("stress", stress)
-    return e, f, q @ stress @ q.T
+    tensor = out["stress"].detach().cpu().double()
+    if not torch.isfinite(tensor).all():
+        raise NonfinitePrediction("stress", tensor)
+    return e, f, q @ tensor @ q.T
 
 
 def _member_gaps(base, other):
@@ -213,7 +219,7 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
         if monitor is not None:
             monitor(label, args)
         try:
-            return _pose(model, args, q, autocast_dtype)
+            return _pose(model, args, q, autocast_dtype, stress="stress" in fields)
         except NonfinitePrediction as exc:
             exc.witness.update(action=label, seed=seed)
             if label == "reimage":

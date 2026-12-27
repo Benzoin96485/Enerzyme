@@ -692,6 +692,22 @@ even when no specialized kernel ran.
        --dataset heldout.npz --frames 0 5 9 --mode md --repeats 10 \
        --limit kernel_Fa=1e-4 --limit median_ms=5 --json
 
+For a calculator with a cutoff neighbor list, also pass
+``--graph-radius`` with the actual list radius. In MD mode, a radius
+graph carries the same cell and periodic flags as the ASE cutoff
+calculator. An isolated molecule gets a zero box with all three flags
+off. This also applies to the disabled control and the independent
+precision and device checks. Only ``--stress`` requests the homogeneous
+strain derivative. Compare graph digests after rerunning older MD
+reports that omitted the box.
+
+For a wire or a slab, request ``--limit reimage_Fa=1e-5`` to test a
+change of periodic representative at fixed edge displacements. Only
+periodic lattice directions may move the atom. A frame with no periodic
+direction cannot supply this evidence. Look for ``reimage_frames`` and
+the chosen lattice shift in ``sample.control_maxima.reimage``. Choose
+the limit in the force units of your model.
+
 ``kernel_E`` and ``kernel_Fa`` measure the largest same-device changes in
 total energy and the Frobenius norm of the force difference. With ``--stress``, ``kernel_stress`` adds
 the largest Frobenius norm of the stress difference. Inspect the original

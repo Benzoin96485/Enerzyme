@@ -174,7 +174,7 @@ def _check_predictions(high, rounded, calls, fields, index, scale):
 
     def evaluate():
         args = _prepare(rounded, *_format(high), None)
-        return _pose(high, args, torch.eye(3, dtype=torch.double), require_double=True)
+        return _pose(high, args, torch.eye(3, dtype=torch.double), stress="stress" in fields, require_double=True)
 
     rows = {}
     reference = evaluate()
@@ -196,7 +196,7 @@ def _check_predictions(high, rounded, calls, fields, index, scale):
     return reference[1], rows
 
 
-def _explain_force(model, high, witness, scale):
+def _explain_force(model, high, witness, scale, *, stress):
     """Separate input rounding from execution on one observed force pair."""
     import torch
 
@@ -212,8 +212,8 @@ def _explain_force(model, high, witness, scale):
         same = all(x.stride() == rounded[k].stride() and x.view(torch.int64).equal(rounded[k].view(torch.int64))
                    for k, x in original.items() if torch.is_tensor(x) and x.is_floating_point())
         if rounded_force is None:
-            rounded_force = _pose(high, rounded, q, require_double=True)[1]
-        raw_force = rounded_force if same else _pose(high, original, q, require_double=True)[1]
+            rounded_force = _pose(high, rounded, q, stress=stress, require_double=True)[1]
+        raw_force = rounded_force if same else _pose(high, original, q, stress=stress, require_double=True)[1]
         return raw_force, rounded_force
 
     with _fixed_execution(wide, models=(high,)):
@@ -279,7 +279,7 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                               reference, proof, witness, observables, loss_weights, check_batch, high,
                               train_batch_size, policy_graphs, coverage, limits, translation)
         if witness is not None and "prediction_failure" not in report:
-            report["fp64_control"] = _explain_force(model, high, witness, scale)
+            report["fp64_control"] = _explain_force(model, high, witness, scale, stress="stress" in observables)
         if any(t._version != version for t, version in versions):
             raise ValueError("Model tensors were mutated during assessment.")
         return report
@@ -539,6 +539,15 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     prefix = coverage_range(model)
     monitor = _CutoffMonitor(model, prefix) if prefix else None
     needs_cell, incomplete = requires_cell(model), None
+    stress = "stress" in observables
+    build = _periodic_graph if stress else molecular_graph
+    if mode == "md" and coverage["external"] is not None and not stress:
+        # Match the ASE cutoff inputs, including the empty nonperiodic box.
+        # A lattice in the model inputs does not request a strain derivative.
+        from functools import partial
+        from .calibration import _radius_input
+
+        build = partial(_radius_input, md=True)
     cells = short_issue = None
     probe = failure = None
     previous = previous_digest = None
@@ -570,7 +579,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         args = _prepare(graph, *fmt, eye)
         if monitor:
             monitor("reference_" + label, args)
-        other = _pose(net, args, eye)
+        other = _pose(net, args, eye, stress=stress)
         for field, first, second in zip(observables, _gaps(predictions, other), _gaps(repeated, other), strict=True):
             name = label + "_" + field
             if not math.isfinite(first) or not math.isfinite(second):
@@ -585,15 +594,13 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         if not isinstance(sample, dict):
             raise ValueError("Provide graph mappings with Ra and Za and optional E and Fa labels.")
         box = {}
-        if "cell" in sample and "stress" not in observables and not needs_cell:
+        if "cell" in sample and build is molecular_graph and not needs_cell:
             sample = dict(sample)
             box = _coverage_cell(sample)
             if cells is None:
                 cells = sha256()
             cells.update(f"{index}/{tensor_digest(box.items())}".encode())
-        graph, labels = graph_and_labels(sample, observables, index,
-                                         _periodic_graph if "stress" in observables else molecular_graph,
-                                         needs_cell=needs_cell, scalars=scalars)
+        graph, labels = graph_and_labels(sample, observables, index, build, needs_cell=needs_cell, scalars=scalars)
         if "idx_i" in sample:
             supplied = {**graph, **box} if box else graph
             if (coverage["unknown"] and coverage["external"] is None and incomplete is None
@@ -640,7 +647,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                     witness=witness, translation=translation,
                 )
             else:
-                predictions = _pose(model, _prepare(graph, device, dtype, eye), eye)
+                predictions = _pose(model, _prepare(graph, device, dtype, eye), eye, stress=stress)
         except NonfinitePrediction as exc:
             failure = dict(frame=index, graph_sha256=digest, completed_frames=n - 1, **exc.witness)
             timings.clear()
@@ -740,12 +747,13 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 rows = {}
                 for enabled in ((False, True) if checked % 2 else (True, False)):
                     with md_inference_kernels(enabled):
-                        rows[enabled] = _measure(model, graph, "frozen", repeats, compact=True)
+                        rows[enabled] = _measure(model, graph, "frozen", repeats, compact=True, stress=stress)
                 timings.append(dict(frame=index, **rows[True], disabled=rows[False]))
             else:
                 net = _benchmark_copy(model, mode) if mode == "train" else model
                 try:
-                    timings.append(dict(**ids, **_measure(net, inputs_step, mode, repeats, compact=True, terms=terms)))
+                    timings.append(dict(**ids, **_measure(net, inputs_step, mode, repeats, compact=True,
+                                                        terms=terms, stress=stress)))
                 except NonfiniteTraining as exc:
                     gradient_issue = dict(**ids, failure=dict(exc.witness, phase="timing"))
                     timings.clear()
@@ -1278,9 +1286,10 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         periodic = [] if boundary.get("molecular_pair_outputs") else None
         if splits and indices is not None:
             indices = list(indices)
+        keep_box = not requires_cell(model) or (mode == "md" and graph_radius is not None)
         stream = frames(dataset, indices, all_frames, with_labels=True, graph_radius=graph_radius,
-                        allow_images=stress or not requires_cell(model), stress=stress, source_ids=source_ids,
-                        periodic_frames=periodic, scalars=scalars, keep_cell=not requires_cell(model))
+                        allow_images=stress or keep_box, stress=stress, source_ids=source_ids,
+                        periodic_frames=periodic, scalars=scalars, keep_cell=keep_box)
         from ..models.mp.nn.md_kernels import md_inference_kernels
 
         with md_inference_kernels() if mode == "md" else nullcontext():

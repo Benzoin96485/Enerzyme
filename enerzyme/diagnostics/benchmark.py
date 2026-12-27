@@ -397,7 +397,8 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None, *,
     return result, gaps
 
 
-def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=None, *, compact=False, terms=None):
+def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=None, *, compact=False, terms=None,
+             stress=None):
     """Measure a private model on a normalized graph. A stream can share both."""
     import torch
 
@@ -413,7 +414,7 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
     if mode == "train":
         net.train()
     batch = _prepare(data, device, dtype, torch.eye(3, dtype=torch.double))
-    periodic = "cell" in batch
+    periodic = "cell" in batch if stress is None else stress
     targets = _targets(terms, device, dtype, batch)
     if periodic or net.training:
         from ..models.mp.calibration import _force_step, _step_fields
