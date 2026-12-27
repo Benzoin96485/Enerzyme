@@ -86,6 +86,11 @@ def test_grouped_allocation_failure_retries_direct(monkeypatch):
     assert calls == [True, False, False]
     assert calc._grouped_failed_edges == 2
 
+    from enerzyme.diagnostics import benchmark_ase
+
+    report = benchmark_ase(calc, a, rounds=1)
+    assert report["dtype"] == "float64" and report["skin"] == 0.0
+
 
 def test_sparse_cubic_and_coordinate_derivative():
     from types import SimpleNamespace

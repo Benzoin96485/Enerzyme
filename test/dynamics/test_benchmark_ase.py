@@ -15,6 +15,32 @@ from enerzyme.models.ff import build_model
 from enerzyme.tasks.calculator import get_calculator
 
 
+def test_ase_publisher_calculator_uses_the_same_rounds_without_enerzyme_metadata():
+    from ase.calculators.emt import EMT
+
+    class Counted(EMT):
+        calls = 0
+
+        def calculate(self, atoms, properties):
+            self.calls += 1
+            return super().calculate(atoms, properties)
+
+    calc = Counted()
+    frame = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.7]])
+    with pytest.raises(ValueError, match="device"):
+        benchmark_ase(calc, frame)
+    calc.device = torch.device("cpu")
+    with pytest.raises(ValueError, match="replay_edges"):
+        benchmark_ase(calc, frame, replay_edges=4)
+    assert calc.calls == 0
+    calc.default_dtype = "float64"
+    report = benchmark_ase(calc, [frame, frame.copy()], rounds=3)
+    assert calc.calls == 8 and report["frames"] == 2
+    assert report["dtype"] == "float64" and report["median_ms_per_frame"] > 0
+    assert all(report[k] is None for k in ("neighbor_list", "cutoff", "skin", "md_edge_limit", "fused_kernels"))
+    assert json.loads(json.dumps(report, allow_nan=False)) == report
+
+
 @pytest.fixture
 def training_output(tmp_path):
     settings = {"architecture": "PaiNN", "active": True, "suffix": None}

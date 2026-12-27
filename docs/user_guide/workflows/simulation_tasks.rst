@@ -549,3 +549,108 @@ setup. This short test used a Xeon Platinum 8260, PyTorch
 2.13.0, e3nn 0.4.4 and MACE revision ``1f44a4b3``. M on aspirin lost
 to the publisher in both orders. Retest close results at the intended
 thread count and batch size.
+
+Measure an ASE calculator on the target device
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the same timing entry point for a converted model and a publisher's
+ASE calculator. It requires a CPU or CUDA ``device`` on the calculator.
+This example uses a converted L checkpoint and a file of neutral singlet
+geometries. Run the two calculators in separate processes when comparing
+peak device allocations.
+
+.. code-block:: python
+
+   from ase.io import read
+   from enerzyme.diagnostics import benchmark_ase
+   from enerzyme.tasks.pretrained import pretrained_calculator
+
+   frames = read("poses.extxyz", index=":")
+   for atoms in frames:
+       atoms.info.update(charge=0, multiplicity=1)
+   calc = pretrained_calculator(
+       "mace-polar-1-l", "weights/mace-polar-1-l.pt",
+       device="cuda", default_dtype="float64", grouped_interaction=False,
+   )
+   result = benchmark_ase(calc, frames, rounds=7)
+   print(result["median_ms_per_frame"], result["peak_allocated_GiB"])
+
+Each timed round calls ``calculate`` on every frame. It includes the
+neighbor construction and result transfer. The first frame and the
+checks for finite energies and forces are outside these rounds. A missing
+calculator setting is reported as ``None``. Check energy, forces and any
+charge observables against the publisher on the same frames before
+interpreting the times. Finite values alone can hide a conversion error.
+
+We also measured the effect of sharing the lower-order coefficients on
+a V100 with the three released checkpoints. This ablation kept the
+other interaction and activation settings fixed. Each ratio divides
+the comparator time by the time with shared coefficients. Each cell
+combines two traversal directions using the geometric mean of their
+ratios of median times. The inputs were three consecutive frames from
+MD17 aspirin, MD22 buckyball catcher and MD22 double-walled nanotube.
+We used FP64, real-space electrostatics, energy and forces, and seven
+rounds after warmup. The maximum absolute force component difference
+from the publisher across these and the small validation systems was
+:math:`8.62\times10^{-12}` eV/Å.
+
+.. list-table:: V100 ratios against the publisher and the same port with sharing disabled
+   :header-rows: 1
+
+   * - Atoms
+     - Model
+     - Publisher
+     - Sharing disabled
+     - Peak MiB, publisher / shared
+   * - 21
+     - S
+     - 1.463
+     - 1.006
+     - 183 / 152
+   * - 21
+     - M
+     - 1.001
+     - 1.024
+     - 632 / 380
+   * - 21
+     - L
+     - 0.911
+     - 1.090
+     - 1,630 / 749
+   * - 148
+     - S
+     - 1.109
+     - 1.045
+     - 1,392 / 689
+   * - 148
+     - M
+     - 1.047
+     - 1.347
+     - 3,108 / 769
+   * - 148
+     - L
+     - 1.147
+     - 1.625
+     - 8,125 / 1,506
+   * - 370
+     - S
+     - 1.340
+     - 1.101
+     - 4,534 / 1,311
+   * - 370
+     - M
+     - 1.190
+     - 1.475
+     - 7,908 / 1,386
+   * - 370
+     - L
+     - 1.191
+     - 1.664
+     - 20,673 / 2,338
+
+The ablation created the calculators successively in one process.
+Peak values are PyTorch device allocations including other live
+tensors in that process. The M comparison on aspirin changed direction
+between trials, and L was slower than the publisher in both. Repeat
+the measurement with the target model, device and workload. V100 data
+alone give no speed guarantee on a different accelerator.

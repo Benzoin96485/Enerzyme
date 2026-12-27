@@ -70,6 +70,7 @@ class NativeMolecularCalculator(_MolecularNeighborCalculator):
         self.model = model.to(device=device, dtype=dtype).eval().requires_grad_(False)
         self.device = torch.device(device)
         self.position_dtype = torch.float64 if mixed else dtype
+        self.default_dtype = "mixed" if mixed else dtype
         self.attention_mode = attention_mode
         self._store_failed_edges = None
         self.attention_tables = attention_tables
@@ -218,6 +219,7 @@ class UMAMolecularCalculator(_MolecularNeighborCalculator):
         super().__init__(skin)
         self.model = model.eval().requires_grad_(False)
         self.model.radial_tables = radial_tables
+        self.default_dtype = precision
         self.device = torch.device(device)
         self.model.core.to(self.device)
         self.model.core.embed.packed = self.device.type == "cuda" and precision == "mixed"

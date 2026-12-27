@@ -14,8 +14,9 @@ from .._execution import deterministic_argument
 def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None, active_capacity=None):
     """Measure energy and forces from a loaded calculator on consecutive ASE frames.
 
-    Pass an Enerzyme ASECalculator and an ASE-readable path, Atoms instance
-    or iterable of Atoms. Read all frames before timing. Call calculate
+    Pass an ASE calculator exposing a PyTorch device, and an ASE-readable
+    path, Atoms instance or iterable of Atoms. Unreported execution settings
+    remain None. Read all frames before timing. Call calculate
     directly on each frame, retaining normal neighbor and model caches
     across calls. The first pass checks the results outside the timed
     rounds. Only its first calculation is timed separately.
@@ -49,6 +50,10 @@ def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None, active
         frames = list(trajectory)
     if not frames or any(not isinstance(atoms, Atoms) or not len(atoms) for atoms in frames):
         raise ValueError("Provide at least one nonempty ASE structure.")
+    if getattr(calculator, "device", None) is None:
+        raise ValueError("The calculator must expose its device for synchronized timing.")
+    if replay_edges is not None and not callable(getattr(calculator, "with_force_replay", None)):
+        raise ValueError("This calculator does not support replay_edges.")
     device = torch.device(calculator.device)
     if device.type not in ("cpu", "cuda"):
         raise ValueError("Use a CPU or CUDA calculator.")
@@ -111,11 +116,17 @@ def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None, active
             step(atoms)
         sync()
         times.append(1000 * (perf_counter() - start) / len(frames))
-    report = dict(frames=len(frames), dtype=str(calculator.dtype).removeprefix("torch."), device=str(device),
-                  first_frame_ms=first_ms, mean_ms_per_frame_by_round=times, median_ms_per_frame=median(times),
-                  warmup_frames=len(frames), neighbor_list=calculator.neighbor_list_type,
-                  cutoff=calculator.neighbor_list_cutoff, skin=calculator.neighbor_list_skin,
-                  md_edge_limit=calculator.md_edge_limit, fused_kernels=calculator.use_fused_kernels)
+    dtype = getattr(calculator, "dtype", None)
+    if dtype is None:
+        dtype = getattr(calculator, "default_dtype", None)
+    report = dict(frames=len(frames), dtype=None if dtype is None else str(dtype).removeprefix("torch."),
+                  device=str(device), first_frame_ms=first_ms, mean_ms_per_frame_by_round=times,
+                  median_ms_per_frame=median(times), warmup_frames=len(frames),
+                  neighbor_list=getattr(calculator, "neighbor_list_type", None),
+                  cutoff=getattr(calculator, "neighbor_list_cutoff", None),
+                  skin=getattr(calculator, "neighbor_list_skin", None),
+                  md_edge_limit=getattr(calculator, "md_edge_limit", None),
+                  fused_kernels=getattr(calculator, "use_fused_kernels", None))
     if reference is not None:
         end_hits, end_misses = calculator.force_replay_counts
         report.update(replay=dict(edge_capacity=replay_edges, capture_ms=capture_ms,
