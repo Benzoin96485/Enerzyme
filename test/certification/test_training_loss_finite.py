@@ -89,13 +89,15 @@ def test_coordinate_gradients_alone_cannot_verify_a_training_step():
     assert calibration.compare_snapshots(zero, zero, 1.e-5)["verified"]
 
 
-def _overflow_once(monkeypatch, step):
+def _overflow_once(monkeypatch, step, *, policy=None):
     original = calibration._force_step
     calls = 0
 
     def overflow(*args, **kwargs):
         nonlocal calls
         out = original(*args, **kwargs)
+        if policy is not None and getattr(args[0].layer_plan, "policy", None) is not policy:
+            return out
         calls += 1
         if calls == step:
             out["_training_loss"].fill_(float("inf"))
@@ -123,9 +125,17 @@ def test_setup_only_overflow_blocks_selection_and_held_out_replay(monkeypatch):
         report = calibration.calibrate_layers(net, fp32_graph(), repeats=3)
     assert report["reference_repeat_verified"] and not report["records"]
     assert report["skipped"][0]["failure"]["phase"] == "warmup"
-    _overflow_once(monkeypatch, 7)
-    replay = _replay(net, fp32_graph(), FusionPolicy(), repeats=3)
+    # Target the first candidate step independently of the number of
+    # baseline arms and the ordering of warmups and timed measurements.
+    policy = FusionPolicy()
+    with monkeypatch.context() as patch:
+        _overflow_once(patch, 1, policy=policy)
+        replay = _replay(net, fp32_graph(), policy, repeats=3)
     assert not replay["verified"] and replay["failures"]["candidate_warmup"]["step"] == 0
+    # After the six warmups the first timed reference can also fail.
+    _overflow_once(monkeypatch, 7)
+    replay = _replay(net, fp32_graph(), policy, repeats=3)
+    assert not replay["verified"] and replay["failures"]["vs_plain"]["step"] == 0
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])

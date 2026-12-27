@@ -196,7 +196,7 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
         tolerance = 1e-8 if batch["Ra"].dtype == torch.float64 else 1e-4
     setup_losses = []
     step = _step_timer(batch, stress, total_peak=True, loss_weights=loss_weights, setup_losses=setup_losses)
-    failures, errors = {}, {}
+    failures, errors, configured_errors = {}, {}, {}
     wide = {}
     gold = None
 
@@ -210,9 +210,10 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
                     summary[key] = max(summary.get(key, 0.), check["errors"][key])
         if not check["verified"] and route not in failures:
             failures[route] = dict(step=index, errors=check["errors"])
-        if route == "vs_plain":
+        if route in ("vs_plain", "vs_configured"):
+            summary = errors if route == "vs_plain" else configured_errors
             for key, value in check["errors"].items():
-                errors[key] = max(value, errors.get(key, 0.)) if isinstance(value, (int, float)) else value
+                summary[key] = max(value, summary.get(key, 0.)) if isinstance(value, (int, float)) else value
 
     def setup(route, index):
         step(model, check=False)
@@ -235,7 +236,7 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
         if configured_plan is not ... and configured_plan is not plain:
             plans["configured"] = configured_plan
         plans["candidate"] = compile_layers(model, policy=policy).layer_plan
-        times, peaks, first = {}, {}, {}
+        times, peaks, first, samples = {}, {}, {}, []
         for route, plan in plans.items():
             model.layer_plan = plan
             times[route], peaks[route] = [], 0
@@ -247,6 +248,9 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
                 model.layer_plan = plans[route]
                 ms, memory, observation = step(model)
                 times[route].append(ms)
+                if configured_plan is not ...:
+                    arm = {"reference": "plain", "candidate": "auto"}.get(route, route)
+                    samples.append(dict(round=i, arm=arm, ms=ms))
                 peaks[route] = max(peaks[route], memory)
                 if not i:
                     first[route] = observation
@@ -270,7 +274,9 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
     return dict(
         **timing("plain", "reference"),
         **timing("auto", "candidate"),
-        **(timing("configured", "configured") if "configured" in plans else {}),
+        **(dict(**timing("configured", "configured"), errors_vs_configured=configured_errors)
+           if "configured" in plans else {}),
+        **({"samples": samples} if samples else {}),
         verified=not failures,
         checked_steps=repeats,
         **({"float64_controls": wide} if wide else {}),
@@ -553,7 +559,7 @@ def _run(parser, args):
         names = dict.fromkeys(args.only)
     else:
         try:
-            name, layers, params = _baseline_pipeline(args, report=report if args.test_frames else None)
+            name, layers, params = _baseline_pipeline(args, report=report)
         except (OSError, ValueError, yaml.YAMLError) as error:
             parser.error(str(error))
         names = [name]
@@ -693,8 +699,11 @@ def _run(parser, args):
             stress=args.stress,
             loss_weights=weights,
             max_search_calls=None if args.search_fraction is None else args.search_fraction * args.expected_calls,
+            keep_recipe=report.get("static_layer_control", False),
         )
         search_seconds = _search_clock(batch["Ra"].device) - start
+        if result.get("keep_recipe"):
+            report["keep_recipe"] = True
         report.update(max_variants=result["max_variants"], algebra=result["algebra"],
                       search_strategy=result["search_strategy"])
         if "search" in result:
@@ -771,6 +780,8 @@ def _run(parser, args):
             print(name, "disabled selected rules after failed verification on", ", ".join(failed))
         if args.test_frames:
             replay_options["configured_plan"] = configured_plan
+            if report.get("prior_policy_ignored"):
+                print(name, "test baseline excludes the existing fuse_layers mapping")
             test = _test_profile(model, report, args, dtype, targets, replay_options, budget, graph_hashes)
             report["independent_test"] = test
             print(name, "test replay", test["status"], "failed", test["failed"], "active", test["active"],

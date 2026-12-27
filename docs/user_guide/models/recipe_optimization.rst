@@ -146,9 +146,17 @@ For a model already loaded in Python, use
 
 One decision covers the complete recipe, including eligible grouped
 RBF projections across blocks. The policy uses the search limit recorded
-in the profile. An empty policy executes the original expressions with
-the same shared radial cache and backend settings. With no policy installed,
-the optimized recipe still runs the static plan. The ``replay`` section
+in the profile. What happens when no measured candidate qualifies?
+
+* With ``keep_recipe: true`` in the profile, the model keeps its installed
+  block code. Grouping projections across blocks still requires evidence.
+  Calibration sets this flag for a recipe search when the YAML requests
+  ``fuse_layers: true``. In Python pass ``keep_recipe=True`` to
+  ``calibrate_layers``.
+* Without that flag, the unselected plan runs the original expressions
+  with the shared radial cache and backend settings.
+
+The ``replay`` section
 measures the calibration geometry. The ``holdout`` section reports decisions
 on separate frames. Changing the edge or triplet count of even one block
 can trigger fallback.

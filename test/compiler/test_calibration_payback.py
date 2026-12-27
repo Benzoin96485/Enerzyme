@@ -35,6 +35,11 @@ def test_independent_replay_compares_the_configuration_users_run(monkeypatch, dr
     assert all(sequence[i::3].count(arm) == 2 for arm in order for i in range(3))
     assert all(a != b for a, b in zip(sequence, sequence[1:]))
     assert model.layer_plan.policy is policy
+    assert trial["samples"] == [
+        {"arm": arm, "round": j // 3, "ms": {"plain": 10., "configured": 5., "auto": 6.}[arm]}
+        for j, arm in enumerate(sequence)
+    ]
+    assert trial["errors_vs_configured"]["gradients_elementwise"] == pytest.approx(.01 / 1.01 if drift else 0.)
     assert trial["configured_ms"] < trial["auto_ms"] < trial["plain_ms"]
     assert trial["verified"] is not drift
     if drift:
@@ -63,11 +68,64 @@ def test_independent_test_preserves_the_plan_before_holdout(monkeypatch, tmp_pat
     assert test["baseline"] == "configured"
     trial = test["trials"]["2"]
     assert trial["configured_ms"] > 0 and trial["configured_peak_mib"] is None
+    assert trial["errors_vs_configured"]["outputs_elementwise"] >= 0.
+    assert len(trial["samples"]) == 9
     assert test["median_speedup"] == trial["configured_ms"] / trial["auto_ms"]
 
 
+def test_recipe_fallback_retains_installed_blocks_without_approving_a_grouped_projection(tmp_path, monkeypatch):
+    from enerzyme.diagnostics.harness import build, make_batch, random_molecules
+    from enerzyme.models.mp.fusion import LayerPlan, compile_layers
+    from enerzyme.models.mp.fusion_cost import trace_fusions
+    from enerzyme.models.presets import default_params
+
+    params, layers = default_params("physnet")
+    cfg = dict(architecture="physnet", layers=layers,
+               build_params=dict(params, block_backend="recipe", fuse_layers=True))
+    path, profile = tmp_path / "static.yaml", tmp_path / "profile.json"
+    path.write_text(json.dumps(dict(Modelhub=dict(internal_FFs=dict(FF01=cfg)))))
+    # Fit without test frames, then replay at a tight budget on a different input.
+    calibration.main(["--config", str(path), "--mode", "frozen", "--repeats", "3",
+                      "--workspace-mib", "1", "--algebra", "--max-variants", "1",
+                      "--out", str(profile)])
+    report = json.loads(profile.read_text())
+    assert report["keep_recipe"] is True and report["static_layer_control"]
+    for row in [*report["records"], *report["skipped"]]:
+        assert row["workload"]["keep_recipe"] is True
+    with pytest.raises(ValueError, match="fallback differs from the measured workload"):
+        FusionPolicy(dict(report, keep_recipe=False))
+    with pytest.raises(ValueError, match="fallback differs from the independent test"):
+        FusionPolicy(dict(report, independent_test={"status": "pass", "settings": {}}))
+    with pytest.raises(ValueError, match="keep_recipe must be boolean"):
+        FusionPolicy(dict(report, keep_recipe=1))
+    model = build("physnet", layers, cfg["build_params"]).double().eval().requires_grad_(False)
+    data = make_batch(random_molecules(3, [6]), torch.double)
+    prepared = []
+    original = LayerPlan.prepare
+
+    def observe(plan, net, context, **kwargs):
+        original(plan, net, context, **kwargs)
+        prepared.append([k for k in context.cache if isinstance(k, tuple) and k[0] == "recipe_execution"])
+
+    monkeypatch.setattr(LayerPlan, "prepare", observe)
+    retained = FusionPolicy(profile, workspace_bytes=1)
+    assert retained.replay_settings()["keep_recipe"]
+    with trace_fusions() as events:
+        compile_layers(model, policy=retained)({**data, "Ra": data["Ra"].detach().requires_grad_()})
+    assert events and not any(event["selected"] for event in events)
+    assert not prepared[-1]
+    # A historical profile must still execute its own unselected reference.
+    legacy = FusionPolicy(algebra=True, max_variants=1, workspace_bytes=1)
+    del legacy.keep_recipe  # Instance state from a serialized pre-flag plan.
+    with trace_fusions() as controls:
+        compile_layers(model, policy=legacy)({**data, "Ra": data["Ra"].detach().requires_grad_()})
+    assert prepared[-1]
+    assert all("keep_recipe" in e["workload"] for e in events)
+    assert all("keep_recipe" not in e["workload"] for e in controls)
+
+
 @pytest.mark.parametrize("setting", [True, {"profile": "absent.json"}])
-def test_independent_yaml_control_keeps_static_layers_and_ignores_old_profiles(tmp_path, setting):
+def test_independent_yaml_control_keeps_static_layers_and_ignores_old_profiles(tmp_path, setting, capsys):
     from enerzyme.models.presets import default_params
 
     src, config, out = (tmp_path / name for name in ("three.json", "model.yaml", "profile.json"))
@@ -83,6 +141,7 @@ def test_independent_yaml_control_keeps_static_layers_and_ignores_old_profiles(t
     assert report["independent_test"]["baseline"] == expected
     assert report.get("static_layer_control", False) is (setting is True)
     assert report.get("prior_policy_ignored", False) is (setting is not True)
+    assert ("baseline excludes the existing fuse_layers mapping" in capsys.readouterr().out) is (setting is not True)
 
 
 @pytest.mark.parametrize("reordered_test", [False, True])

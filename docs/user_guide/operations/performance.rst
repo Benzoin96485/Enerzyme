@@ -671,11 +671,27 @@ different settings warns about the change. Retest with the intended
 budget before crediting the new choice. Older profiles can only warn
 about fields they recorded.
 
-Check ``independent_test.baseline`` before quoting a speedup. A calibration
-control can undo static recipe optimizations such as gathering a neighbor
-only during a weighted sum. Its peak allocation can exceed the original
-model's even when no new rule runs. The workspace limit covers a candidate
-relative to that control. It cannot bound the end-to-end memory change.
+Check ``independent_test.baseline`` before quoting a speedup. Installing
+a measured policy can change the code that runs even when no rule wins.
+For example, an unoptimized recipe might materialize every neighbor feature
+before a weighted sum. The installed block can gather only during the sum.
+
+When the input YAML requests ``fuse_layers: true`` and the model supports
+recipe search, ``calibrate`` now records ``keep_recipe: true``. On a miss
+the existing blocks run with their static optimizations. Cross-layer
+plans such as grouping several radial projections still need a measured
+win. In Python use ``calibrate_layers(model, batch, keep_recipe=True)``.
+Profiles without the flag retain their original control expressions.
+Refit to change this setting. Workload keys distinguish the two controls.
+
+For example, a 32 MiB workspace budget allowed an extra 541 MiB of peak
+allocation during frozen PhysNet inference and 1,382 MiB during training
+on a V100 when the previous fallback expanded the weighted sum. With
+the blocks retained, all five FP64 HcgC test frames matched the static
+peak in both modes on PyTorch 2.5.1 and 2.13. These were initialized
+models. An equal peak does not guarantee equal time. The workspace
+limit is relative to the calibration control. It cannot bound total
+memory.
 
 The independent test saves the plan at the selected precision **before**
 installing any holdout policy. A YAML ``fuse_layers: true`` adds the ordinary
@@ -692,6 +708,14 @@ for the unselected control. When they share one plan, the test uses
 through all six orders over six repeats. It checks
 repeats and the result against both baselines, including training gradients.
 Reports without a ``baseline`` field used only the unselected control.
+
+In each independent trial the ordered ``samples`` list gives the
+zero-based round, arm and milliseconds before taking medians.
+``errors_vs_configured`` records the largest observed differences
+between the scheduled steps and the first timed configuration step.
+``errors`` still uses the unselected control. The ``choices`` come
+from a separate trace after the timed calls. They cannot establish
+which kernel ran on every repetition.
 
 ``median_speedup`` is the median of the baseline time divided by the scheduled
 time over **all** warmed test batches at the selected precision. A

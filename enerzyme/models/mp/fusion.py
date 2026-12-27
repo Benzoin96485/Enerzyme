@@ -501,13 +501,17 @@ class LayerPlan:
         if self.recipe_search is not None:
             search = self.recipe_search
             execution = search.reference if reference else search.choose(model, ctx, self.policy)
+            if execution.grouped and not self._project_recipe(model, ctx, reciprocal=execution.reciprocal):
+                declined("recipe_contractions")
+                execution = self.recipe_search.reference
+            # On a miss leave the original block callable in place. This
+            # includes static rewrites performed at model construction.
+            if execution is search.reference and self.policy.keep_recipe:
+                return
             if execution.atomic_products:
                 ctx.cache["_atomic_products"] = True
                 if "receiver_moments_bmm" in execution.key["operations"]:
                     ctx.cache["_moment_tables"] = True
-            if execution.grouped and not self._project_recipe(model, ctx, reciprocal=execution.reciprocal):
-                declined("recipe_contractions")
-                execution = self.recipe_search.reference
             binding = getattr(model, "block_recipe", {})
             if "stages" in binding:
                 from .recipe.bind import execution_key

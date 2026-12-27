@@ -386,6 +386,9 @@ def _incomplete_key(key):
 class FusionPolicy:
     """Choose measured rewrites on this target and decline unsupported transfers."""
 
+    # Restoring a serialized pre-flag layer plan bypasses __init__.
+    keep_recipe = False
+
     def __init__(
         self, profile=None, *, expected_calls=1, workspace_bytes=32 * 1024**2, max_variants=None,
         algebra=None, search_strategy=None, receiver_tile_edges=None, retain_regions=(),
@@ -421,6 +424,9 @@ class FusionPolicy:
         self.max_variants = variant_limit(max_variants)
         self.algebra = profile.get("algebra", False) if algebra is None else algebra
         self.md_inference = profile.get("mode") == "md"
+        self.keep_recipe = profile.get("keep_recipe", False)
+        if type(self.keep_recipe) is not bool:
+            raise ValueError("keep_recipe must be boolean")
         self.interpolate_edges = self.algebra and profile.get("interpolate_edges") is True
         self.indexed_padding = self.interpolate_edges and profile.get("indexed_padding") is True
         self.search_strategy = resolve_search_strategy(search_strategy, self.algebra)
@@ -432,6 +438,8 @@ class FusionPolicy:
             tested = test.get("settings", profile)
             if not isinstance(tested, dict):
                 raise ValueError("Invalid independent test settings.")
+            if tested.get("keep_recipe", False) is not self.keep_recipe:
+                raise ValueError("Recipe fallback differs from the independent test.")
             changed = [k for k, v in self.replay_settings().items() if k in tested and tested[k] != v]
             if changed:
                 warnings.warn(f"Fusion settings differ from the independent test ({', '.join(changed)}). "
@@ -472,6 +480,11 @@ class FusionPolicy:
                     count = variant_limit(len(search["candidates"]))
             cost = estimate(row, comparisons=count)
             self.records.append((deepcopy(row["target"]), deepcopy(row["workload"]), row["verified"], cost))
+        # A profile cannot change its unselected graph after fitting, even
+        # when all of its attempted rewrites were declined.
+        for rows in (self.records, self.rejections):
+            if any(key.get("keep_recipe", False) is not self.keep_recipe for _, key, *_ in rows):
+                raise ValueError("Recipe fallback differs from the measured workload.")
         if any(_incomplete_key(key) for _, key, *_ in self.records):
             warnings.warn("Fusion records lack the input precision, structure count or parameter gradient mask. "
                           "Recalibrate to use those workloads.", stacklevel=2)
@@ -502,7 +515,8 @@ class FusionPolicy:
         """Dispatch settings that can change which rewrites run on the same test inputs."""
         return dict(expected_calls=self.expected_calls, workspace_bytes=self.workspace_bytes,
                     max_variants=self.max_variants, algebra=self.algebra, search_strategy=self.search_strategy,
-                    interpolate_edges=self.interpolate_edges, indexed_padding=self.indexed_padding)
+                    interpolate_edges=self.interpolate_edges, indexed_padding=self.indexed_padding,
+                    **({"keep_recipe": True} if self.keep_recipe else {}))
 
     def recorded_operations(self, signature):
         """Keep every old measured graph reachable at its original search cap."""
@@ -650,6 +664,10 @@ class FusionPolicy:
         # A standalone plan can start from supplied intermediates. It never
         # has evidence for a complete potential receiving coordinates.
         features.setdefault("input_dtype", None)
+        # A physical kernel may have been timed alongside different core
+        # operations. Never transfer those timings between the two controls.
+        if self.keep_recipe:
+            features["keep_recipe"] = True
         # Presets such as E2Former and V2 can share a factory and runtime
         # architecture. Keep their calibration records with their own search.
         preset = getattr(model, "block_recipe", {}).get("preset")

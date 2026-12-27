@@ -404,6 +404,7 @@ def calibrate_layers(
     edge_batch=None,
     loss_weights=None,
     max_search_calls=None,
+    keep_recipe=False,
 ):
     """Return JSON-compatible evidence for the current model mode and representative batch.
 
@@ -426,9 +427,14 @@ def calibrate_layers(
     of a warmed unoptimized step. Share the allowance equally between
     endpoints. With this opt-in, losing algebraic graphs may stop early.
     Always finish controls and required confirmations.
+    With keep_recipe=True the no-selection control uses the model's
+    existing block code. Additional layer fusions still need measurements.
+    This choice is stored in the profile and applies on every fallback.
     """
     if type(repeats) is not int or repeats < 3:
         raise ValueError("repeats must be an integer >= 3")
+    if type(keep_recipe) is not bool:
+        raise ValueError("keep_recipe must be boolean")
     if max_search_calls is not None:
         if type(max_search_calls) not in (int, float) or not 0 < max_search_calls < math.inf:
             raise ValueError("max_search_calls must be positive and finite")
@@ -459,7 +465,7 @@ def calibrate_layers(
             return _measure(_copy_model(model), fields, repeats, device, workspace_bytes, tolerance,
                             reference, max_variants, stress, algebra, search_strategy, loss_weights,
                             edge_only=edge_only, max_search_calls=max_search_calls, started=started,
-                            paired=edge_batch is not None)
+                            paired=edge_batch is not None, keep_recipe=keep_recipe)
 
     if edge_batch is None:
         return measure(batch)
@@ -523,14 +529,15 @@ def _unselected(model, policy):
     from .fusion import supports_recipe_search
 
     if supports_recipe_search(model, algebra=policy.algebra):
-        return compile_layers(model, policy=FusionPolicy(
-            max_variants=policy.max_variants, algebra=policy.algebra, search_strategy=policy.search_strategy,
-        ))
+        control = FusionPolicy(max_variants=policy.max_variants, algebra=policy.algebra,
+                               search_strategy=policy.search_strategy)
+        control.keep_recipe = policy.keep_recipe
+        return compile_layers(model, policy=control)
     return compile_layers(model, enabled=False)
 
 
 def _measure(model, batch, repeats, device, budget, tolerance, reference, max_variants, stress, algebra,
-             search_strategy, loss_weights, *, edge_only, max_search_calls, started, paired):
+             search_strategy, loss_weights, *, edge_only, max_search_calls, started, paired, keep_recipe):
     cuda = device.type == "cuda"
     policy = FusionPolicy(
         workspace_bytes=budget, max_variants=max_variants, algebra=algebra, search_strategy=search_strategy,
@@ -553,6 +560,8 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         report["training_loss"] = dict(mean_square=loss_weights)
     if model.layer_plan.recipe_search is not None:
         report["search"] = model.layer_plan.recipe_search.describe()
+        if keep_recipe:
+            policy.keep_recipe = report["keep_recipe"] = True
         if any(c.get("indexed_padding") for c in report["search"]["candidates"]):
             report["indexed_padding"] = True
     # Keep the initial comparison and check the warmed graphs independently.
