@@ -8,6 +8,7 @@ from ..mp.nn.md_kernels import md_edge_limit
 from .molecular_coulomb import MolecularChargePotential, MolecularCoulombTail
 from ..mp.ops import batch_size_from_counts, scatter_sum, structure_sum
 from ..mp.ops.attention import sparse_head_dot
+from ..mp.fusion_cost import planned_kernel
 from ..mp.ops.scatter import validate_accumulation_precision
 from ..mp.precision_regions import affine_sources, bind_affines
 from ..mp.ops.gaussian import gaussian_coulomb
@@ -747,21 +748,22 @@ class WeightedCoulombEnergyLayer(BaseFFLayer):
             distance, self.cutoff, self.epsilon_solvent, self.reaction_field
         )
         pair = self.kehalf * damping * kernel
-        edge = _charge_pair_energy(pair, charge_channels, weights, left, right)
+        trial = None if torch.compiler.is_compiling() else planned_kernel(self)
+        edge = _charge_pair_energy(pair, charge_channels, weights, left, right, trial=trial)
         energy = energy.index_add(0, left, edge)
         if add_both:
             energy = energy.index_add(0, right, edge)
         return energy
 
 
-def _charge_pair_energy(pair, charges, weights, left, right):
+def _charge_pair_energy(pair, charges, weights, left, right, *, trial=None):
     """Move stage weights to the atoms and factor the scalar distance kernel out of the sum."""
     if (not torch.compiler.is_compiling() and charges.dtype == pair.dtype == weights.dtype
             and pair.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled(pair.device.type)
             and pair.numel() >= max(charges.shape[0], 256) and charges.shape[1] > 1
             and (not pair.is_cuda or pair.numel() * charges.shape[1] >= (1 << 20)
                  or (torch.is_grad_enabled() and (charges.requires_grad or pair.requires_grad)))):
-        scores = sparse_head_dot(charges * weights, charges, left, right, 1)
+        scores = sparse_head_dot(charges * weights, charges, left, right, 1, trial=trial)
         return pair * scores.squeeze(-1)
     channel = pair.unsqueeze(-1) * charges[left] * charges[right]
     return (channel * weights.unsqueeze(0)).sum(dim=-1)

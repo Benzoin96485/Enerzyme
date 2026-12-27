@@ -27,7 +27,17 @@ def project_species(weights, tables, types):
     return (weights[:, None, :, None] * tables[types]).sum(2)
 
 
-def pair_coefficients(weights, coefficients, types, receiver, sender):
+def pair_coefficients(weights, coefficients, types, receiver, sender, *, trial=None):
     """Evaluate w_iᵀ T[Zi, Zj] w_j on an arbitrary directed edge list."""
+    # More than two groups save even the temporary blocks used by cat.
+    # A 3-D query keeps the new workload distinct from old rectangular timings.
+    if (trial is not None and coefficients.shape[1] > 2 and coefficients.device.type == "cpu"
+            and not torch.compiler.is_compiling() and not torch.jit.is_scripting() and not torch.jit.is_tracing()):
+        from ...mp.ops.attention import _dense_cpu_scores
+
+        out = _dense_cpu_scores(coefficients, weights, receiver, sender, trial, groups=types)
+        if out is not None:
+            return out.squeeze(-1)
+        trial = None
     rows = receiver * coefficients.shape[1] + types[sender]
-    return sparse_head_dot(coefficients.flatten(0, 1), weights, rows, sender, 1).squeeze(-1)
+    return sparse_head_dot(coefficients.flatten(0, 1), weights, rows, sender, 1, trial=trial).squeeze(-1)

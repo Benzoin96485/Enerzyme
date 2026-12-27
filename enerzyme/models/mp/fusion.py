@@ -15,8 +15,9 @@ import math
 import torch
 
 from ..layers._base_layer import BaseFFCore
+from ..layers.dispersion import GrimmeD3EnergyLayer, GrimmeD4EnergyLayer
 from ..layers.dispersion.ts_qdo import TSQDODispersionEnergyLayer
-from ..layers.electrostatics import AtomicCharge2DipoleLayer, ElectrostaticEnergyLayer
+from ..layers.electrostatics import AtomicCharge2DipoleLayer, ElectrostaticEnergyLayer, WeightedCoulombEnergyLayer
 from ..layers.denormalize import AtomicAffineLayer
 from ..layers.geometry import DistanceLayer, RangeSeparationLayer
 from ..layers.drude import DrudeEnergyLayer
@@ -28,7 +29,7 @@ from .dataflow import layer_flow as _layer_flow
 from .fusion_cost import FusionPolicy, declined, program_signature, run_kernel
 from .nn.guards import can_inline, has_forward_override
 from .nn.md_kernels import allow_eager_kernels, md_edge_limit
-from .nn.radial_projection import project_radial_group, projection_key, reciprocal_projection_bytes
+from .nn.radial_projection import project_radial_group, projection_budget, projection_key, reciprocal_projection_bytes
 
 
 if TYPE_CHECKING:
@@ -406,6 +407,35 @@ def _periodic_drude(model, layer, state, policy, pos, sites, cell):
     return run_kernel(rule, layer, state, choose=choose)
 
 
+_SCORE_LAYERS = {
+    GrimmeD3EnergyLayer: ("get_E_disp_a",),
+    GrimmeD4EnergyLayer: ("get_E_disp_a", "_charge_weights", "_coordination_weights"),
+    WeightedCoulombEnergyLayer: ("get_E_coul_a",),
+}
+
+
+def _pair_scores(model, layer, state, policy):
+    """Measure the real banks after species projection and pair filtering."""
+    rule = "dense_pair_scores"
+    if not policy.algebra or not policy.considering(rule) or not _plain(layer, *_SCORE_LAYERS[type(layer)]):
+        return layer(state)
+
+    def choose(query, key, receiver, sender, workspace):
+        # Bind even repeated layers separately. A measurement includes
+        # all outputs and the pullback through this specific occurrence.
+        path = next(name for name, m in model.named_modules() if m is layer)
+        return policy.choose(
+            model, rule, query, position=path, operation=type(layer).__name__,
+            key_shape=list(key.shape), key_stride=list(key.stride()), key_grad=key.requires_grad,
+            edges=receiver.numel(), indices=[[str(i.dtype), i.stride(0)] for i in (receiver, sender)],
+            layer_training=layer.training, pairs=getattr(layer, "pairs", "directed"),
+            cutoff=getattr(layer, "cutoff", getattr(layer, "cutoff_lr", None)),
+            workspace=workspace, flops=2 * len(query) * len(key) * key.shape[1],
+        )
+
+    return run_kernel(rule, layer, state, choose=choose)
+
+
 @dataclass(frozen=True)
 class LayerPlan:
     window_source: int | None
@@ -577,6 +607,12 @@ class LayerPlan:
                 return None
             if choice == "reciprocal":
                 reciprocal = ctx.receiver, ctx.sender, nodes
+        elif x.ndim == 2:
+            # Avoid walking every module for a group that cannot fit. Explicit
+            # policies have their own workspace and must still report refusals.
+            width = sum(w.shape[0] for w in weights if w.ndim == 2)
+            if x.shape[0] * width * x.element_size() > projection_budget(x):
+                return None
         # Recheck only on the selected path, including hooks added after planning.
         roots = (model.pre_sequence[-1], model.embed) if self.boundary_projection else (
             model.embed, model.blocks, model.head
@@ -630,7 +666,7 @@ class LayerPlan:
     def invoke(self, model, layer, state):
         """Offer optional physical kernels to the same policy as graph rewrites."""
         if (
-            type(layer) not in (ExponentialGaussianRBFLayer, DrudeEnergyLayer)
+            type(layer) not in (ExponentialGaussianRBFLayer, DrudeEnergyLayer, *_SCORE_LAYERS)
             or self.policy is None
             or type(state) is not dict
             or not _active(model, layer)
@@ -638,6 +674,8 @@ class LayerPlan:
             or not _plain(layer)
         ):
             return layer(state)
+        if type(layer) in _SCORE_LAYERS:
+            return _pair_scores(model, layer, state, self.policy)
         if type(layer) is ExponentialGaussianRBFLayer:
             rule = "exponential_gaussian"
             x = state.get(layer._name_mapping["Dij_sr"])
@@ -849,6 +887,8 @@ def explain_layers(model):
                 and not getattr(layer, "use_fused_rbf", False)
             ):
                 candidates[f"{sequence}.{i}"] = "exponential_gaussian"
+            elif type(layer) in _SCORE_LAYERS:
+                candidates[f"{sequence}.{i}"] = "dense_pair_scores"
             elif type(layer) is DrudeEnergyLayer and getattr(layer, "replay_converged", None) is None:
                 if not getattr(layer, "fused_pairs", False):
                     candidates[f"{sequence}.{i}"] = "drude_pairs"

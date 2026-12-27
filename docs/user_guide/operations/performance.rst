@@ -950,6 +950,36 @@ edge counts``. The benchmark includes :doc:`changing neighbor counts
 <receiver_execution>` with exact matches, interpolation and declined
 training runs. Neither option changes an edge, cutoff or weight.
 
+.. _measured-pair-scores:
+
+Measuring physical pair scores
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With ``algebra=True`` or ``--algebra``, CPU calibration can try
+``dense_pair_scores`` for weighted Coulomb, separable D3 and D4.
+The :ref:`same dot product <eq-physical-pair-scores>` can either gather
+two rows per edge or evaluate a matrix and read its entries. The latter
+can save storage on a dense graph. With one or two groups the trial
+forms a rectangular matrix. More groups split the columns by species.
+The layer still applies its usual pair mask and distance kernels.
+
+The trial needs at least 4,096 edges. It rules out more than four times
+the dot work, checks storage and rejects nonfinite input banks, overflow
+risk and large cancellation estimates. The matrix uses FP64 even for
+FP32 inputs. A finite, well-conditioned dot does not constrain the
+conditioning of its derivative. The planner checks individual components
+and asks for another set of timings with the order reversed. Test new
+inputs and the intended loss before adopting the profile.
+
+In a CPU comparison on trained SpookyNet weights, a second pose hit the
+measured plan in 10 of 16 tube settings and all eight HcgC settings. Among
+hits, median ordinary time divided by planned time was 1.020 and 1.051.
+Including calibration and installation, only one tube setting and six HcgC
+settings paid back within 1,000 steps. No second pose hit the rule on the
+smaller Catcher system. Settings span two software stacks, both precisions
+and frozen forces or a training loss. HcgC used fewer thread settings and
+a later implementation. Time the intended system separately.
+
 .. _polynomial-channels:
 
 Combine a channel product and a receiver sum

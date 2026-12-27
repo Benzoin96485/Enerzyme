@@ -8,6 +8,7 @@ import torch.nn.functional as F
 from .. import BaseFFLayer
 from ...functional import softplus_inverse
 from ...mp.ops import scatter_sum
+from ...mp.fusion_cost import planned_kernel
 from ...mp.basis.envelope import smooth_transition
 from .interpolation import pair_coefficients, project_species, species_groups
 
@@ -330,7 +331,8 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
                 c6 = self._explicit_c6(zeta, Zi, Zj, idx_i, idx_j, refc6)
             else:
                 projected = project_species(zeta, tables, types)
-                c6 = pair_coefficients(zeta, projected, types, idx_i, idx_j)
+                trial = planned_kernel(self) if Qa.ndim == 1 else None
+                c6 = pair_coefficients(zeta, projected, types, idx_i, idx_j, trial=trial)
             return scatter_sum(-c6 * damping * self.Hartree_in_E / 2, idx_i, len(Za))
 
         if Qa.ndim == 2 and Qa.size(1) > 1:

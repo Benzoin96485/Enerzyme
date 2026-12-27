@@ -7,6 +7,7 @@ from torch.nn import Parameter
 from torch.nn.functional import softmax
 from torch.utils.checkpoint import checkpoint
 from ...mp.backend_precision import full_precision_matmul
+from ...mp.fusion_cost import planned_kernel
 from .. import BaseFFLayer
 from ..geometry import radial_distance
 from ..molecular_blocks import molecular_block_rows
@@ -144,7 +145,7 @@ def _getc6(Zi: Tensor, Zj: Tensor, nci: Tensor, ncj: Tensor, c6ab: Tensor=d3_c6a
 
 
 def edisp(Za: Tensor, Dij: Tensor, idx_i: Tensor, idx_j: Tensor, cutoff: Optional[float]=None, s6: float=d3_s6, s8: float=d3_s8, a1: float=d3_a1, a2: float=d3_a2, 
-    k3: float=d3_k3, c6ab: Tensor=d3_c6ab, rcov: Tensor=d3_rcov, r2r4: Tensor=d3_r2r4) -> Tensor:
+    k3: float=d3_k3, c6ab: Tensor=d3_c6ab, rcov: Tensor=d3_rcov, r2r4: Tensor=d3_r2r4, *, _trial=None) -> Tensor:
     r'''
     Compute DFT-D3(BJ) energy [1] with a cutoff [2]
 
@@ -245,7 +246,7 @@ def edisp(Za: Tensor, Dij: Tensor, idx_i: Tensor, idx_j: Tensor, cutoff: Optiona
     if projected is None:
         c6 = _getc6(Zi, Zj, nc[idx_i], nc[idx_j], c6ab=c6ab, k3=k3)
     else:
-        c6 = pair_coefficients(*projected, idx_i, idx_j)
+        c6 = pair_coefficients(*projected, idx_i, idx_j, trial=_trial)
     pair_energy = _pair_energy(c6, Dij, radii, cutoff, s6, s8, a1, a2)
     return scatter_sum(pair_energy, idx_i, N)
 
@@ -486,5 +487,6 @@ class GrimmeD3EnergyLayer(BaseFFLayer):
             Za, Dij_lr / self.Bohr_in_R, idx_i, idx_j, 
             cutoff = self.cutoff_lr / self.Bohr_in_R if self.cutoff_lr is not None else self.cutoff_lr, 
             s6=d3_s6, s8=d3_s8, a1=d3_a1, a2=d3_a2, k3=d3_k3, 
-            c6ab=self.d3_c6ab, rcov=self.d3_rcov, r2r4=self.d3_r2r4
+            c6ab=self.d3_c6ab, rcov=self.d3_rcov, r2r4=self.d3_r2r4,
+            _trial=None if torch.compiler.is_compiling() else planned_kernel(self),
         )

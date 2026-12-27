@@ -693,3 +693,58 @@ def test_calibration_validates_loss_on_each_graph_and_at_execution_precision():
         compile_precision(net, one, loss_reduction="sum", **opts)
     with pytest.raises(ValueError, match="train mode"):
         calibrate_layers(net.eval(), one, **opts)
+
+
+@pytest.mark.parametrize("kind", ["d3", "d4", "coulomb"])
+def test_pair_scores_need_the_exact_measured_layer_and_workspace(kind):
+    from enerzyme.models.mp.fusion_cost import workload_inputs
+
+    n = 78
+    rng = torch.Generator().manual_seed(3)
+    x = torch.rand(n, 3, dtype=torch.double, generator=rng).requires_grad_()
+    i, j = torch.randint(n, (2, n * n), generator=rng)
+    q = torch.rand(n, 8, dtype=x.dtype, generator=rng).requires_grad_()
+    if kind == "d3":
+        layer = fusion.GrimmeD3EnergyLayer(learnable=False)
+    elif kind == "d4":
+        layer = fusion.GrimmeD4EnergyLayer()
+    else:
+        layer = fusion.WeightedCoulombEnergyLayer(pairs="directed", layer_weights=[.125] * 8)
+    field = "E_coul_a" if kind == "coulomb" else "E_disp_a"
+    net = torch.nn.Module()
+    net.test_mode = False
+    net.post_sequence = torch.nn.ModuleList([layer.double()])
+
+    def run(policy, *, types=3, count=len(i)):
+        net.layer_plan = fusion.LayerPlan(None, (), (), (), (), policy)
+        a, b = i[:count], j[:count]
+        d = (x[a] - x[b] + x.new_tensor([1., 2., 3.])).norm(dim=1)
+        state = dict(Ra=x, Za=torch.arange(n) % types + 1, Qa=q[:, 0], charge_channels=q, Dij_lr=d,
+                     idx_i=a, idx_j=b)
+        with workload_inputs(net, state), trace_fusions() as events:
+            e = net.layer_plan.invoke(net, layer, state)[field]
+        dx, = torch.autograd.grad(e.sum(), x, create_graph=True)
+        grads = torch.autograd.grad(dx.square().sum(), (x, q), allow_unused=True)
+        return (e, dx, grads), events
+
+    reference, events = run(None)
+    assert not events
+    assert not run(FusionPolicy())[1]
+    values, (event,) = run(FusionPolicy(algebra=True))
+    torch.testing.assert_close(values, reference, rtol=0, atol=0)
+    assert not event["selected"] and event["workload"]["rule"] == "dense_pair_scores"
+    assert event["workload"]["position"] == "post_sequence.0"
+    assert len(event["workload"]["shape"]) == (2 if kind == "coulomb" else 3)
+    document = dict(profile(record(event)), algebra=True)
+    budget = event["workspace_bytes"]
+    policy = FusionPolicy(document, expected_calls=100, workspace_bytes=budget)
+    values, (hit,) = run(policy)
+    assert hit["selected"]
+    torch.testing.assert_close(values, reference, rtol=1e-10, atol=1e-12)
+    assert not run(policy, count=len(i)-1)[1][0]["selected"]
+    if kind != "coulomb":
+        assert not run(policy, types=2)[1][0]["selected"]
+    smaller = FusionPolicy(document, expected_calls=100, workspace_bytes=budget-1)
+    assert run(smaller)[1][0]["reason"] == "workspace budget"
+    with layer.register_forward_hook(lambda *args: None):
+        assert not run(policy)[1]

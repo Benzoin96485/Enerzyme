@@ -332,6 +332,23 @@ D3 interpolates the reference coefficients from coordination numbers.
 D4 also uses charge-dependent weights. The selected cutoff modifies the
 pair kernel. Use the layer's unit conversion for the tabulated constants.
 
+For D3 let :math:`n_i` be the coordination number and :math:`A_{ij}`
+the allowed pairs of reference environments. Each pair has two centers
+:math:`c_{ab},d_{ab}` and a tabulated coefficient :math:`T_{ab}` for
+the two species. The normalized interpolation is
+
+.. math::
+
+   \ell_{ab} &= -4\left[(n_i-c_{ab})^2+(n_j-d_{ab})^2\right],\\
+   C_{6,ij} &= \frac{\sum_{(a,b)\in A_{ij}}\exp(\ell_{ab})T_{ab}}
+                        {\sum_{(a,b)\in A_{ij}}\exp(\ell_{ab})}.
+
+If the valid grid is a Cartesian product and the centers depend only on
+their own atom and index, the softmax separates into two atomic factors.
+For example, :math:`w_{ia}=\operatorname{softmax}_a[-4(n_i-c_a)^2]`.
+When the table is trainable, equal initial centers can receive independent
+gradients. The layer keeps the pair interpolation in that case.
+
 For D4 let :math:`a,b` label atomic reference environments and
 :math:`s=\operatorname{softplus}(\theta)` with parameter
 ``_scaleq``. The normalized coordination weights :math:`g_{ia}`
@@ -373,6 +390,31 @@ fixed scale use the same table.
 old table length 87 is accepted for compatibility. When loading an
 older checkpoint with a complete set of tables missing the last row,
 the loader appends the corresponding original reference row.
+
+.. _eq-physical-pair-scores:
+
+D3 on a separable grid and D4 both reduce to a dot product. Set
+:math:`w_i` to the atomic weights, using :math:`\zeta_i` for D4.
+Precompute the row for each receiver :math:`i` and partner species
+:math:`s`. Then
+
+.. math::
+
+   Q_{isb}=\sum_a w_{ia}T_{Z_i a,sb},\qquad
+   K_{jb}=w_{jb},\qquad C_{6,ij}=Q_{i,Z_j,:}K_j^\top.
+
+Weighted Coulomb uses the same operation with one group,
+:math:`Q_{ic}=\lambda_c q_{ic}` and :math:`K_{jc}=q_{jc}`.
+Distances and damping still depend on the actual edges.
+
+For many pairs, one may form matrices :math:`Q_{:,s,:}K_{J_s}^\top`,
+where :math:`J_s=\{j:Z_j=s\}`. Their combined width is the atom count.
+Reading the original edge addresses from these blocks keeps directed
+edges, repeated images and their order. In the reverse pass, each
+cotangent adds to its matrix entry. With the resulting sparse matrix
+:math:`G_s` the two contributions are :math:`G_sK_{J_s}` and
+:math:`G_s^\top Q_{:,s,:}`. Their summation order differs from a direct
+edge reduction. See :ref:`measured-pair-scores` for the numerical checks.
 
 ``TSQDODispersionEnergy`` scales free-atom polarizability and dispersion by
 the positive volume ratio :math:`h_i`, then mixes pairs.

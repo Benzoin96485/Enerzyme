@@ -225,9 +225,88 @@ def _padded_index(table, sources, targets, edges, device):
     return safe
 
 
+def _dense_cpu_scores(query, key, receiver, sender, trial, *, groups=None):
+    """Score a dense rectangular bank once and select the original directed edges."""
+    edges, width = receiver.numel(), query.shape[-1]
+    cells = len(query) * len(key)
+    # At most four times the dot work. Bound the matrix and both
+    # input copies by the footprint of the two omitted edge gathers.
+    copies = query.numel() + key.numel()
+    if groups is not None:
+        # Concatenate grouped products and restore the directed edge order.
+        # Include the live blocks, flat edge addresses, permutations and key sort.
+        copies += cells + edges + 4 * len(key) + query.shape[1]
+        if key.dtype == torch.float32:
+            copies += (key.numel() + 1) // 2
+    if edges < 4096 or not cells or cells > 4 * edges or cells + copies > edges * width:
+        return
+    from ..backend_precision import full_precision_matmul
+    from .triton_support import is_batched
+
+    if (query.dtype != key.dtype or query.dtype not in (torch.float32, torch.float64)
+            or not allow_eager_kernels() or torch.is_autocast_enabled("cpu")
+            or torch._C._are_functorch_transforms_active()
+            or torch.are_deterministic_algorithms_enabled() or not full_precision_matmul()
+            or getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0
+            or any(type(t) not in (Tensor, nn.Parameter) or t.device.type != "cpu" or t.layout != torch.strided
+                   for t in (query, key, receiver, sender))
+            or is_batched(query, key, receiver, sender) or receiver.min() < 0 or sender.min() < 0):
+        return
+    if groups is not None and (
+            type(groups) is not Tensor or groups.device.type != "cpu" or groups.layout != torch.strided
+            or groups.dtype != torch.long or groups.shape != (len(key),) or groups.min() < 0
+            or query.ndim != 3 or groups.max() >= query.shape[1] or key.shape != (len(query), width)
+            or receiver.max() >= len(query) or sender.max() >= len(key)
+            or receiver.shape != (edges,) or sender.shape != (edges,)
+            or any(i.dtype not in (torch.int32, torch.int64) for i in (receiver, sender))):
+        return
+    # An unused NaN would propagate into dense VJPs even with a zero
+    # cotangent. Also avoid changing the overflow behavior of edge dots.
+    qmin, qmax = map(float, torch.aminmax(query.detach()))
+    kmin, kmax = map(float, torch.aminmax(key.detach()))
+    peak = max(-qmin, qmax) * max(-kmin, kmax)
+    info = torch.finfo(query.dtype)
+    if not peak <= info.max / (2 * width):
+        return
+    # If positive and negative terms sum to P and -N, the absolute
+    # sum is |P-N| + 2 min(P,N). Bound both signs to screen out dots
+    # at risk of losing half the working precision to cancellation.
+    positive = max(0., qmin * kmin, qmax * kmax)
+    negative = max(0., -qmin * kmax, -qmax * kmin)
+    condition = max(1., 2 * width * min(positive, negative))
+    if width * info.eps * condition > math.sqrt(info.eps) / 2:
+        return
+    # This screen covers the dot, not cancellation in its cotangent.
+    # A layer can request this order only after comparing derivatives.
+    workspace = 8 * (cells + copies + (edges if query.dtype == torch.float32 else 0))
+    if not trial.choose(query, key, receiver, sender, workspace):
+        return
+    # The VJP can run under a different autocast policy from the forward.
+    # Like the gathered operands, keep independent values for a delayed
+    # VJP even if a caller updates the original FP64 banks in-place.
+    if groups is None:
+        left = query.to(dtype=torch.float64, copy=True)
+        right = key.to(dtype=torch.float64, copy=True)
+        matrix = left @ right.T
+        result = matrix[receiver, sender, None].to(query.dtype)
+    else:
+        # Q[i, group[j]] dot K[j]. Sort only the key rows. Group order
+        # may change at every invocation, including same-size replays.
+        order = groups.argsort(stable=True)
+        sizes = groups.bincount(minlength=query.shape[1]).tolist()
+        left = query.transpose(0, 1).to(dtype=torch.float64, copy=True, memory_format=torch.contiguous_format)
+        right = key.index_select(0, order).to(torch.float64)
+        blocks = [x @ y.T for x, y in zip(left.unbind(), right.split(sizes), strict=True)]
+        matrix = torch.cat(blocks, dim=1)
+        indices = order.argsort().index_select(0, sender).add_(receiver, alpha=len(key))
+        result = matrix.reshape(-1).index_select(0, indices)[:, None].to(query.dtype)
+    trial.used = True
+    return result
+
+
 def sparse_head_dot(
     query: Tensor, key: Tensor, receiver: Tensor, sender: Tensor, heads: int, *,
-    gate: Tensor | None = None, scale: float = 1.0, optimize: bool = True, table=None,
+    gate: Tensor | None = None, scale: float = 1.0, optimize: bool = True, table=None, trial=None,
 ) -> Tensor:
     """Score pairs drawn from two node banks, optionally using an existing padded table."""
     if query.ndim != 2 or key.ndim != 2 or query.shape[1] != key.shape[1]:
@@ -248,7 +327,12 @@ def sparse_head_dot(
         padded = sparse_qk(query.unflatten(-1, (heads, dim)), key.unflatten(-1, (heads, dim)),
                            index, table.pad(gate), scale=scale)
         return padded.flatten(0, 1).index_select(0, table.slots)
-    logits = _coo(query, key, receiver, sender, heads, dot=True, optimize=optimize)
+    logits = None
+    if (trial is not None and optimize and heads == 1 and query.device.type == "cpu"
+            and not torch.jit.is_scripting() and not torch.jit.is_tracing() and not torch.compiler.is_compiling()):
+        logits = _dense_cpu_scores(query, key, receiver, sender, trial)
+    if logits is None:
+        logits = _coo(query, key, receiver, sender, heads, dot=True, optimize=optimize)
     if gate is not None:
         logits = logits * gate
     return logits * scale if scale != 1.0 else logits

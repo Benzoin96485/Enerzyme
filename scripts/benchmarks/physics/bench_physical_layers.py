@@ -27,7 +27,7 @@ def original_pairs(positions, batch_seg):
     return i, j
 
 
-def original_scores(pair, charges, weights, left, right):
+def original_scores(pair, charges, weights, left, right, *, trial=None):
     return (pair[:, None] * charges[left] * charges[right] * weights).sum(-1)
 
 

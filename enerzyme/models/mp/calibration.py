@@ -677,7 +677,7 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         return "workspace budget" if info.get("backend_workspace_bytes", 0) > budget else "backend declined"
 
     def needs_confirmation(key):
-        return stress or key["rule"] in ("recipe_contractions", "drude_mesh_field")
+        return stress or key["rule"] in ("recipe_contractions", "drude_mesh_field", "dense_pair_scores")
 
     def confirmation_pairs(key):
         if policy.algebra and key["rule"] == "recipe_contractions":
@@ -713,7 +713,7 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         if values is None:
             report["skipped"].append(dict(info, reason=refused(info)))
             continue
-        elementwise = strict or key["rule"] == "drude_mesh_field"
+        elementwise = strict or key["rule"] in ("drude_mesh_field", "dense_pair_scores")
         warm, candidate = controls(info, values, elementwise)
         if warm is None:
             report["skipped"].append(dict(info, reason=refused(info)))

@@ -193,6 +193,10 @@ class _Project(torch.autograd.Function):
         return dx, None, *other
 
 
+def projection_budget(rbf: Tensor) -> int:
+    return (32 if rbf.is_cuda else 8) * 1024**2
+
+
 def project_radial_group(
     rbf: Tensor,
     weights: Sequence[Tensor],
@@ -234,7 +238,7 @@ def project_radial_group(
     ):
         return None
     widths = [w.shape[0] for w in weights]
-    budget = max_output_bytes if max_output_bytes is not None else (32 if rbf.is_cuda else 8) * 1024**2
+    budget = max_output_bytes if max_output_bytes is not None else projection_budget(rbf)
     if rbf.shape[0] * sum(widths) * rbf.element_size() > budget:
         return None
     if biases is not None and (

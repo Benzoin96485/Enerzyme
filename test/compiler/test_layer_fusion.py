@@ -162,6 +162,15 @@ def test_partial_objective_does_not_decay_unused_weights():
     assert not frozen[0].requires_grad and frozen[1].requires_grad
 
 
+def test_oversized_radial_group_rejects_before_the_module_walk():
+    model = _model("schnet")
+    group = [model.get_submodule(p) for p in model.layer_plan.projections[0]]
+    rows = 1 + (8 << 20) // (8 * sum(m.weight.shape[0] for m in group))
+    x = torch.empty(1, group[0].weight.shape[1], dtype=torch.double).expand(rows, -1)
+    with patch.object(fusion, "_projection_barrier", side_effect=AssertionError):
+        assert model.layer_plan._project(model, "rbf", x, 1, group) is None
+
+
 def test_reuse_short_range_window():
     model = _model("so3lr")
     assert model.layer_plan.window_consumers == ("embed",)
