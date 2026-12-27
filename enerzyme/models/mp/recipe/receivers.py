@@ -383,6 +383,17 @@ def _sum_chain(program, extra):
     return SumChain(Call.from_graph(fn))
 
 
+def _check_source(model):
+    # An unchanged FX call does not guarantee the same module at its target.
+    # A replacement that mixes rows can silently change both tiles and padding.
+    from ...preset_source import checked_source, matches_recipe
+
+    if hasattr(model, "_preset_source"):
+        checked_source(model)
+    elif not matches_recipe(model):
+        raise ValueError("Receiver execution requires the original recipe module structure.")
+
+
 def _regions(model, *, masked=False):
     from .bind import interaction_adapter
 
@@ -442,6 +453,7 @@ class ReceiverPlan:
                 or any(type(k) is not int or k < 0 for k in retain) or len(set(retain)) != len(retain)):
             raise ValueError("Invalid receiver schedule.")
         self.limit, self.retain = limit, retain
+        _check_source(model)
         self.regions = tuple(_regions(model))
         self.radial = getattr(model, "block_recipe", {}).get("radial", {}).get("path")
         if not self.regions or any(i >= len(self.regions) for i in retain):
@@ -461,6 +473,7 @@ class ReceiverPlan:
                 or getattr(model, "_precision_steps", None) is not None or getattr(model, "_precision_radial", False)
                 or any(not can_inline(m) for m in model.modules())):
             return
+        _check_source(model)
         layout = Layout(ctx.receiver, ctx.num_nodes, self.limit)
         ctx.cache["tile_edges"] = (ctx.receiver, ctx.sender)
         if self.radial is not None:

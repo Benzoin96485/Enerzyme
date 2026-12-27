@@ -407,6 +407,41 @@ def test_masked_receivers_do_not_change_softmax_or_gradients(name):
     torch.testing.assert_close(actual, reference, rtol=1.e-10, atol=1.e-10)
 
 
+def test_receiver_schedule_rejects_replaced_edge_primitive():
+    from enerzyme.models.mp.recipe.continuity import explain_continuity
+    from enerzyme.models.mp.recipe.symmetry import analyze_symmetry
+    from enerzyme.models.mp.recipe.receivers import MaskedReceivers, ReceiverPlan
+
+    model = _copy_model(build("scalar.yaml").float().train())
+    assert "unsupported" not in analyze_symmetry(model)
+    assert explain_continuity(model)["status"] == "guarded"
+    MaskedReceivers(model)
+    # The generated FX call still has identical operands and source
+    # code, but this replacement now couples different receiver groups.
+    model.blocks[0].fn.op_w1 = torch.nn.Softmax(dim=0)
+    assert "module structure" in analyze_symmetry(model)["unsupported"]
+    assert explain_continuity(model)["status"] == "unknown"
+    assert analyze_rewrites(model)["status"] == "unknown"
+    with pytest.raises(ValueError, match="recipe module structure"):
+        MaskedReceivers(model)
+    with pytest.raises(ValueError, match="recipe module structure"):
+        ReceiverPlan(model, 4, ())
+
+
+@pytest.mark.parametrize("name", ["scalar.yaml", "painn"])
+def test_receiver_tiles_check_the_live_primitive(name):
+    model = build(name)
+    policy = FusionPolicy(receiver_tile_edges=2)
+    compile_layers(model, policy=policy)
+    if name == "scalar.yaml":
+        model.blocks[0].fn.op_w1 = torch.nn.Softmax(dim=0)
+    else:
+        model.embed.filter_net = torch.nn.Sequential(model.embed.filter_net, torch.nn.Softmax(dim=0))
+    for action in (lambda: train_step(model, graph()), lambda: compile_layers(model, policy=policy)):
+        with pytest.raises(ValueError, match="module structure|changed after construction"):
+            action()
+
+
 def test_masked_schedule_rejects_remapped_edges_and_physical_pairs():
     from enerzyme.models.mp.recipe.receivers import MaskedReceivers
 

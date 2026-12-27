@@ -987,6 +987,8 @@ def explain_continuity(model, *, order=1, max_neighbors=None, external_cutoff=No
 
 
 def _live_mismatch(model, spec, programs):
+    from ...preset_source import matches_recipe
+
     # Plain source dictionaries and hypothetical edits do not own a
     # concrete schedule. A live standalone recipe does.
     if not hasattr(model, "recipe_plan"):
@@ -1014,6 +1016,8 @@ def _live_mismatch(model, spec, programs):
         target, _ = plan(program, options["optimize"], fuse_edges=options["fuse_edges"])
         if target.describe() != getattr(block, "_recipe_program", None):
             return (name, "program")
+    if not matches_recipe(model):
+        return ("module_structure",)
 
 
 def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input=None):

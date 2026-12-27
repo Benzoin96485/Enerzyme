@@ -363,6 +363,15 @@ lists retry ordinary execution on the snapshot. Without a capacity the
 recording also requires the candidate count and the membership mask
 to stay the same for a hit. Equal lengths alone do not identify a graph.
 
+Build the recipe with the operations that will actually run. Replacing
+an edge map by a softmax over all edges, for instance, lets padding
+change the scores of real edges. A change to the module types invalidates
+the original lowering. The receiver planner checks the installed types
+when it builds a plan and again before splitting a batch into tiles.
+Rebuild from the modified source and recapture any CUDA graph. The
+structural check cannot detect arbitrary changes to Python behavior
+within one module type.
+
 For ASE, compare the original calculator with an independently captured
 one on the same trajectory. This example assumes a trained short-range
 recipe that accepts all 420 directed non-self pairs of a 21-atom molecule.

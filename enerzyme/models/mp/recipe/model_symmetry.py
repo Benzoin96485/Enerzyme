@@ -1437,6 +1437,11 @@ def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=Fa
         else:
             report = _Pipeline(core, _core_source(core), stress=stress, spherical_radius=spherical_radius,
                                bound_spherical_products=bound_spherical_products).run(sites=sites)
+        # Report specific wiring errors first when the ordinary rules find one.
+        if hasattr(core, "recipe_spec"):
+            from ...preset_source import matches_recipe
+
+            _expect(matches_recipe(core), "Expected the original recipe module structure.")
     except _Unsupported as error:
         report = dict(version=1, outputs={}, unsupported=str(error))
     assumptions = report.get("assumptions", []) if type(core) is CloudCore else list(_ASSUMPTIONS)

@@ -362,6 +362,7 @@ def support_mismatch(core, spec):
 
 
 def _attach(core, spec, programs, optimize, fuse_edges):
+    from ...preset_source import record_recipe
     from .bind import register_stage
 
     core.block_recipe = dict(
@@ -398,6 +399,7 @@ def _attach(core, spec, programs, optimize, fuse_edges):
         blocks=diagnostics,
         schedule=core.schedule.copy(),
     )
+    record_recipe(core)
     return core
 
 

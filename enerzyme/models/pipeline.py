@@ -101,6 +101,10 @@ def build_model(
             from .mp.equivariant.e3nn.dispatch import install_generated_kernels
 
             install_generated_kernels(core)
+            if preset == "recipe":
+                from .preset_source import record_recipe
+
+                record_recipe(core)
     if preset == "mace" and codegen != "default":
         from .mace.compile import prepare_edge_tensor_products
 

@@ -1036,4 +1036,9 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
 
         core.cutoff_sr = spec["cutoff"]
         register_path_radial(core, embedding.geometry.spherical, "embed.geometry.spherical")
+    # A typed edge operator may run on a subset of its rows only while
+    # it still has the module structure produced by its original lowering.
+    from ...preset_source import record_recipe
+
+    record_recipe(core)
     return core

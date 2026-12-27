@@ -23,6 +23,15 @@ def _signature(core):
     return sha256(repr(key).encode()).digest()
 
 
+def record_recipe(core):
+    """Bind a standalone program to the module types installed by lowering."""
+    core._recipe_signature = _signature(core)
+
+
+def matches_recipe(core):
+    return getattr(core, "_recipe_signature", None) == _signature(core)
+
+
 def record_source(core, preset, cutoff):
     backend = "recipe" if hasattr(core, "block_recipe") else "native"
     core._preset_source = preset, backend, cutoff, _signature(core)
