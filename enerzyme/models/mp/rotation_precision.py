@@ -48,6 +48,10 @@ def _identity(model):
                 target=numerical_target(device), runtime=runtime())
 
 
+def _prior_policies(model):
+    return [p["policy_sha256"] for p in getattr(model, "_certification_policies", ())]
+
+
 def _bind_selected_weights(net, report):
     """Transfer provenance only across a verified source-to-policy conversion."""
     if hasattr(net, "_certification_tensors_sha256"):
@@ -420,6 +424,10 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
                   graph_sha256=[tensor_digest((k, t) for k, t in g.items() if torch.is_tensor(t))
                                 for g in (*graphs, *extra)],
                   edge_multiset_sha256=[edge_multiset_digest(g) for g in (*graphs, *extra)])
+    # A parent can select the original weights and still use frames that
+    # must count as overlaps when the child is replayed in another process.
+    if prior := _prior_policies(model):
+        design["prior_policies"] = prior
     rows = []
     scope = ("Mean risk under uniform sampling of the supplied graphs."
              if frame_sampling == "uniform" else "Joint risk over all supplied graphs.")
@@ -539,6 +547,9 @@ def apply_rotation_precision(model, report):
     if report.get("policy_sha256") != policy_digest(report):
         raise ValueError("The precision report was edited or is incomplete. Re-run calibration.")
     _validate_graph_digests(report.get("design"))
+    prior = report["design"].get("prior_policies")
+    if prior is not None and prior != _prior_policies(model):
+        raise ValueError("Replay the preceding precision policies in order before applying this policy.")
     selected = [row for row in report["candidates"] if row["name"] == report["selected"]]
     if (len(selected) != 1 or not selected[0].get("validation", {}).get("accepted")
             or not selected[0].get("identity_drift", {}).get("accepted")):

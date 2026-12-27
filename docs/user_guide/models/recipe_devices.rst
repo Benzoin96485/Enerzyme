@@ -984,9 +984,14 @@ keep input fingerprints on the returned Python module. Passing that
 module directly to ``assess`` reports ``precision_policy.source`` as
 ``attached`` and checks every retained selection. This is provenance
 only. An explicit ``precision_policy`` request verifies the saved
-configuration, defaults to ``eval`` and reports ``replay``. A bare
-``state_dict`` carries no policy history. Keep the selection JSON when
-moving weights to a new process.
+configuration, defaults to ``eval`` and reports ``replay``.
+
+If you select again on a returned model, save each report. Replay them
+in order with ``apply_rotation_precision``, even when an earlier policy
+chose ``original``. A bare ``state_dict`` carries no policy history.
+Older chained selections without ``design.prior_policies`` cannot detect
+a missing step. Repeat those selections before assessing transfer.
+Standalone reports need no such field.
 
 .. _original-pose-budget:
 

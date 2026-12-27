@@ -96,6 +96,26 @@ def test_policy_reuse_flags_exact_graphs_even_outside_control_frames(monkeypatch
     assert "calibration 2  holdout 1" in _summary(report)
 
 
+def test_chained_selection_cannot_drop_earlier_graphs_on_replay():
+    source = load_model("schnet", init_seed=43, dtype=torch.float64)
+    options = dict(tolerance={"Fa": .01}, max_local=0, allow_downcast=False,
+                   screen_pairs=1, max_probability=.5, confidence=.8, repeats=1)
+    first, parent = compile_rotation_precision(source, PILOT, holdouts=[HELD_OUT], **options)
+    other = dict(PILOT, Ra=[[0., 0., 0.], [1.3, .13, -.2]])
+    second, child = compile_rotation_precision(first, other, seed=23, **options)
+    parent, child = json.loads(json.dumps([parent, child]))
+    assert parent["selected"] == child["selected"] == "original"
+    assert "prior_policies" not in parent["design"]
+    with pytest.raises(ValueError, match="preceding precision policies"):
+        apply_rotation_precision(source, child)
+    replay = apply_rotation_precision(apply_rotation_precision(source, parent), child)
+    for net in (second, replay):
+        report = assess(net, dataset=[PILOT, HELD_OUT], all_frames=True, mode="eval",
+                        limits={"rotation_Fa": .01})
+        assert report["status"] == "review" and "precision_policy_overlap" in report["review"]
+        assert report["sample"]["policy_graph_matches"] == {"calibration": 1, "holdout": 1}
+
+
 def test_returned_models_remember_selection_inputs_and_rounding(tmp_path, monkeypatch):
     from copy import deepcopy
     from example.compiler.paired import summarize
