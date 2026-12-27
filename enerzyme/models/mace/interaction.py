@@ -658,7 +658,7 @@ class MACEBlock(Module):
             output = receiver_tiles(messages, torch.stack((ctx.sender, ctx.receiver)),
                                     (node_feats, node_attrs, ctx.inputs["Za"]), (edge_attrs, ctx.rbf),
                                     edge_limit=limit)
-            return state._replace(equi=output)
+            return state.with_equi(output)
         if hasattr(self, "fn"):
             from ..mp.recipe.bind_irreps import mace_step
 
@@ -670,4 +670,4 @@ class MACEBlock(Module):
             edge_feats=ctx.rbf, sender=ctx.sender, receiver=ctx.receiver,
         )
         species = None if torch.compiler.is_compiling() else ctx.inputs["Za"]
-        return state._replace(equi=self.product(node_feats=node_feats, sc=sc, node_attrs=node_attrs, species=species))
+        return state.with_equi(self.product(node_feats=node_feats, sc=sc, node_attrs=node_attrs, species=species))

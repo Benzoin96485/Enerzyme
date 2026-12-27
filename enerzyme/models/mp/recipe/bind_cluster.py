@@ -85,9 +85,9 @@ def cartesian_step(block, state, ctx):
         window = aux["cutoff"]
         if window is None:
             window = ctx.rbf.new_ones((ctx.num_edges, 1))
-        options.update(j=edges[0], i=edges[1], n=ctx.num_nodes, window=window)
+        options = dict(j=edges[0], i=edges[1], n=ctx.num_nodes, window=window)
     values = _fn(block, ctx)(block, extra=(*features, aux["node_attrs"], state.edge, *axes), **options)
-    return state._replace(equi={r: unpack_rank(x, r) for r, x in zip(block.product.ls_out, values)})
+    return state.with_equi({r: unpack_rank(x, r) for r, x in zip(block.product.ls_out, values)})
 
 
 def cluster_step(block, state, ctx, *, local):
@@ -103,9 +103,10 @@ def cluster_step(block, state, ctx, *, local):
         if not torch.compiler.is_compiling() and use_receiver_tiles(layer, ctx.rbf):
             return None
         attrs, edges = state.scalar, aux["edge"]
-        options.update(wigner=aux["rotation"], inverse=aux["inverse"])
+        options = dict(wigner=aux["rotation"], inverse=aux["inverse"])
         if layer.use_graph_softmax:
-            options.update(rbf=ctx.rbf, radial_cache=_radial_cache(ctx))
+            options["rbf"] = ctx.rbf
+            options["radial_cache"] = _radial_cache(ctx)
     else:
         if not torch.compiler.is_compiling() and block.interaction._edge_tile_size(state.equi, ctx.num_edges):
             return None
@@ -117,4 +118,4 @@ def cluster_step(block, state, ctx, *, local):
     (features,) = _fn(block, ctx)(
         block, extra=(state.equi, attrs, state.edge), j=edges[0], i=edges[1], n=ctx.num_nodes, window=window, **options
     )
-    return state._replace(equi=features)
+    return state.with_equi(features)

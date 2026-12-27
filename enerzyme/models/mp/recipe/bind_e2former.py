@@ -61,21 +61,21 @@ class _AttentionStep(FnBlock):
             inputs[self.vectors] = graph["edge_vec"].reshape(-1, 3, 1)
         if self.fragment:
             extra = state.equi, features
-            inputs.update(
+            inputs.update(dict(
                 fragment_position=aux["centers"].unsqueeze(-1),
                 _membership=aux["ids"],
                 fragment_neighbor_distance=graph["edge_dis"].reshape(-1, 1),
                 fragment_neighbor_source=graph["f_sparse_idx_node"].flatten(),
                 fragment_neighbor_mask=graph["present"],
-            )
+            ))
         else:
             extra = (state.equi,)
-            inputs.update(
+            inputs.update(dict(
                 neighbor_rbf=features,
                 neighbor_distance=graph["edge_dis"].reshape(-1, 1),
                 neighbor_source=graph["f_sparse_idx_node"].flatten(),
                 neighbor_mask=graph["present"],
-            )
+            ))
             if self.axial:
                 # Reuse the single random roll per atom from NeighborhoodEmbed
                 # and the per-block frozen CG tables loaded from the checkpoint.
@@ -83,7 +83,7 @@ class _AttentionStep(FnBlock):
                 inputs["_axial_frame"] = graph["wigner"], graph["wigner_inv"], tp.selected_idx, tp.CG_weight
         args = {"n": ctx.num_nodes} if self.aggregate else {}
         (out,) = _fn(self, ctx)(self, extra=extra + tuple(inputs[k] for k in self.fixed), **args)
-        return state._replace(equi=out)
+        return state.with_equi(out)
 
 
 def bind(core, cutoff, name):

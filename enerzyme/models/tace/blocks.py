@@ -66,4 +66,4 @@ class SphericalTACEBlock(Block):
             node_feats=state.equi, node_attrs=node_attrs, edge_feats=edge_feats,
             edge_attrs=state.aux["edge_attrs"], edge_index=edge_index, cutoff=state.aux["cutoff"],
         )
-        return state._replace(equi=self.product(node_feats=features, node_attrs=node_attrs, sc=skip))
+        return state.with_equi(self.product(node_feats=features, node_attrs=node_attrs, sc=skip))

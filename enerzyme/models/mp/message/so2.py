@@ -138,13 +138,13 @@ class ChannelBlock(Block):
         x = self.module(*args) if projected is None else self.module(*args, projected=True)
         if self.residual:
             x.embedding = state.equi.embedding + x.embedding
-        return state._replace(equi=x)
+        return state.with_equi(x)
 
 
 def channel_attention(layer, state, ctx):
     x = layer(state.equi, state.aux["Za"], ctx.rbf, state.edge, batch=state.aux["batch"],
               rotation=state.aux["rotation"], num_graphs=batch_size_from_counts(ctx.inputs.get("N")))
-    return state._replace(equi=x)
+    return state.with_equi(x)
 
 
 class FusedChannelEmbed(Embed):
@@ -176,7 +176,7 @@ def fused_attention(layer, state, ctx):
     aux = state.aux
     x = layer(state.equi, aux["source_z"], aux["target_z"], ctx.rbf, state.edge,
               aux["window"], aux["batch"], rotation=aux["rotation"], num_graphs=batch_size_from_counts(ctx.inputs.get("N")))
-    return state._replace(equi=x)
+    return state.with_equi(x)
 
 
 class SmoothChannelEmbed(_DegreeChannelEmbed):
@@ -224,4 +224,4 @@ def smooth_convolution(layer, state, ctx):
     aux = state.aux
     x = layer(state.equi, aux["radial"], aux["distance"], state.edge, aux["rotation"],
               window=smooth_window(layer.edge_wise, aux))
-    return state._replace(equi=x)
+    return state.with_equi(x)

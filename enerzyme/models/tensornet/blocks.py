@@ -198,10 +198,10 @@ class TensorNetBlock(Block):
             first = cached_projection(self, ctx) if state.edge[2] is ctx.rbf else None
             args = (state.equi, *state.edge, state.aux["charge_scale"])
             features = self.interaction(*args) if first is None else self.interaction(*args, projected=first)
-            return state._replace(equi=features)
+            return state.with_equi(features)
         features = self.interaction(state.equi, state.scalar, *state.edge)
         charges = self.charge_head(features, state.aux["total_charge"], ctx.batch)
-        return state._replace(scalar=charges, equi=features)
+        return state.with_updates(scalar=charges, equi=features)
 
 
 class TensorNetHead(Head):

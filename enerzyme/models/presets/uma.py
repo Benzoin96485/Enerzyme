@@ -71,14 +71,14 @@ class UMAEmbed(Embed):
             from ..esen.uma_degree import DegreeScatter
             degree_sum = DegreeScatter.apply(state.aux["packed_rotation"], state.aux["envelope"], dst,
                                              d, state.aux["pair"], self.degree_table, len(x))
-            return state._replace(equi=x + degree_sum)
+            return state.with_equi(x + degree_sum)
 
         state.aux["radial"] = torch.cat((self.basis(d), self.source(z[src]), self.target(z[dst])), -1)
 
         def degree(nodes, radial, distance, edges, rotation):
             return self.degree(radial, distance, edges, rotation, nodes.shape[0])
 
-        return state._replace(equi=x + _messages(degree, x, state))
+        return state.with_equi(x + _messages(degree, x, state))
 
 
 def conditioned_esen(block, state, ctx):
@@ -97,7 +97,7 @@ def conditioned_esen(block, state, ctx):
     channels = x[:, 0, :3]
     balanced = channels + (state.aux["charge"] - channels.sum(0)) / x.shape[0]
     scalar = torch.cat((balanced, x[:, 0, 3:]), -1)
-    return state._replace(equi=torch.cat((scalar[:, None], x[:, 1:]), 1))
+    return state.with_equi(torch.cat((scalar[:, None], x[:, 1:]), 1))
 
 
 class MolecularEnergy(Head):

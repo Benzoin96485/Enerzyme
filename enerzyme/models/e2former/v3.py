@@ -141,4 +141,4 @@ class RoleBlock(Block):
             streams = target, low
         else:
             streams = high, target
-        return state._replace(equi=streams)
+        return state.with_equi(streams)

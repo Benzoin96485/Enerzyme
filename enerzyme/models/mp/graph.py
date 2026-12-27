@@ -38,6 +38,22 @@ class TopologyRequest(Protocol):
 
 
 @dataclass(frozen=True)
+class EdgeSelectionRequest:
+    """Rows of a radius subgraph, with all geometry left in the force graph."""
+
+    cutoff: float
+    strict: bool = True
+    defer: bool = True
+
+    @property
+    def force_cache_key(self):
+        return ("edge_indices", self.cutoff, self.strict)
+
+    def prepare(self, ctx):
+        return ctx.edge_indices(self.cutoff, strict=self.strict)
+
+
+@dataclass(frozen=True)
 class TripletRequest:
     """A path, receiver or line graph; indices refer to the selected edge list."""
 
@@ -616,6 +632,27 @@ class GraphContext:
             length = self.edge_length()
             return torch.where(length < cutoff if strict else length <= cutoff)[0]
         return self.cached(("edge_indices", cutoff, strict), select)
+
+    def with_local_endpoints(self, receiver: Tensor, sender: Tensor, num_nodes: int) -> "GraphContext":
+        """Assign the local endpoint numbering of a dedicated, selected view.
+
+        The edge order and the view's cache are shared. The caller must
+        reserve that cache for this indexing, e.g. a single bipartite route.
+        """
+        return GraphContext(
+            receiver, sender, num_nodes, vec=self.vec, dist=self.dist, rbf=self.rbf,
+            cutoff_values=self.cutoff_values, batch=self.batch, inputs=self.inputs,
+            cache=self.cache, key=self.key, _origin=self._origin,
+        )
+
+    def with_rbf(self, rbf: Optional[Tensor]) -> "GraphContext":
+        """Retain discrete edge selections, never values derived from the old basis."""
+        indices = {k: v for k, v in self.cache.items() if isinstance(k, tuple) and k and k[0] == "edge_indices"}
+        return GraphContext(
+            self.receiver, self.sender, self.num_nodes, vec=self.vec, dist=self.dist,
+            rbf=rbf, cutoff_values=self.cutoff_values, batch=self.batch, inputs=self.inputs,
+            cache=indices, key=self.key, _origin=self._origin,
+        )
 
     def _select(self, indices: Tensor, step: Optional[Hashable], csr_key: Optional[Hashable]) -> "GraphContext":
         fields = (self.sender, self.vec, self.dist, self.rbf, self.cutoff_values)

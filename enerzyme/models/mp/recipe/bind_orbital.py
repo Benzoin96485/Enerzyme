@@ -155,4 +155,4 @@ def step(block, state, ctx):
     density, coeff, pair, psi = _fn(block, ctx)(
         block, extra=extra, i=ctx.receiver, j=_sender_indices(ctx), n=ctx.num_nodes, **options
     )
-    return state._replace(scalar=density, equi=(coeff, species, psi), edge=(pair, window, hyper, shell, packed))
+    return state.with_updates(scalar=density, equi=(coeff, species, psi), edge=(pair, window, hyper, shell, packed))

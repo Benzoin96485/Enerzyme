@@ -39,6 +39,16 @@ class BlockState(NamedTuple):
     def with_equi(self, value: Any) -> "BlockState":
         return BlockState(self.scalar, value, self.edge, self.aux)
 
+    def with_updates(self, **fields: Any) -> "BlockState":
+        """Replace any subset of fields, including explicit `None` values."""
+        for name in fields:
+            if name not in ("scalar", "equi", "edge", "aux"):
+                raise ValueError(f"Unknown BlockState field {name!r}")
+        return BlockState(
+            fields.get("scalar", self.scalar), fields.get("equi", self.equi),
+            fields.get("edge", self.edge), fields.get("aux", self.aux),
+        )
+
     def with_aux(self, **items: Any) -> "BlockState":
         aux = dict(self.aux) if self.aux else {}
         aux.update(items)

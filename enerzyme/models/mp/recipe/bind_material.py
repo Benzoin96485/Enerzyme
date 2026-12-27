@@ -172,7 +172,7 @@ def attention_step(block, state, ctx):
     node, = _fn(block, ctx)(block, x=state.scalar, extra=(ctx.inputs["graphormer_rbf"],),
                             window=state.aux["attention_mask"][:, None], i=ctx.receiver, j=_sender_indices(ctx),
                             n=ctx.num_nodes, radial_cache=_radial_cache(ctx))
-    return state._replace(scalar=node)
+    return state.with_scalar(node)
 
 
 def material_step(block, state, ctx):

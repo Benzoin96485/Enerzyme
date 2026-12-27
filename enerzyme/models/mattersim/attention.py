@@ -162,4 +162,4 @@ class GraphormerMessage(GraphormerBlock):
             state.scalar, ctx.inputs["graphormer_rbf"], state.aux["attention_mask"], ctx.receiver, ctx.sender,
             projected_bias=projected,
         )
-        return state._replace(scalar=node)
+        return state.with_scalar(node)

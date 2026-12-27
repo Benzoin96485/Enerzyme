@@ -226,8 +226,8 @@ class _RepFlowStep(FnBlock):
         if self.module.update_angle:
             weight = ctx.cached("repflow_gate", lambda: angle_weight(angular_gate, first, second))
             extra += (state.equi, weight[:, None])
-            indices.update(incoming=second, outgoing=first, ne=state.edge.shape[0])
+            indices = dict(incoming=second, outgoing=first, ne=state.edge.shape[0])
             if not self.module.smooth_edge_update:
                 extra += (ctx.within(self.cutoff).rbf[:, :1],)
         values = _fn(self, ctx)(self, x=state.scalar, extra=extra, i=i, j=j, n=state.scalar.shape[0], **indices)
-        return state._replace(scalar=values[0], edge=values[1], equi=values[2] if self.module.update_angle else state.equi)
+        return state.with_updates(scalar=values[0], edge=values[1], equi=values[2] if self.module.update_angle else state.equi)

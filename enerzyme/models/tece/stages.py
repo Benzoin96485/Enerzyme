@@ -166,4 +166,4 @@ class ClusterExpansionBlock(Block):
                                    edge_index=aux["edge"], wigner=aux["rotation"], wigner_inv=aux["inverse"],
                                    radial_basis=basis, cutoff=aux["cutoff"], **extra)
         x = self.product(node_feats=x, node_attrs=state.scalar, sc=skip)
-        return state._replace(equi=x)
+        return state.with_equi(x)

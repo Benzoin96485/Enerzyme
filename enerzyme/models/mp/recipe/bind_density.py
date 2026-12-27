@@ -170,7 +170,7 @@ def density_step(block, state, ctx):
     extra = (state.scalar, state.equi.flatten(1, 2), edge.flatten(1, 2), block.mix)
     kwargs = {}
     if "a" in block.kinds or "b" in block.kinds:
-        kwargs.update(i=ctx.receiver, j=ctx.sender, n=ctx.num_nodes)
+        kwargs = dict(i=ctx.receiver, j=ctx.sender, n=ctx.num_nodes)
     if "a" in block.kinds:
         extra += (ctx.dist[:, None],)
         kwargs["window"] = window[:, None]

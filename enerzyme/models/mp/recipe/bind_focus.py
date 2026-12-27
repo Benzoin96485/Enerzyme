@@ -146,4 +146,4 @@ class _FocusStep(FnBlock):
             wigner=rotation,
             inverse=inverse,
         )
-        return state._replace(equi=value.unsqueeze(2))
+        return state.with_equi(value.unsqueeze(2))

@@ -173,4 +173,4 @@ def step(block, state, ctx, env, coord):
         rbf=state.aux["rbf"], i=ctx.receiver, j=_sender_indices(ctx), n=ctx.num_nodes,
         inverse=state.edge.transpose(1, 2), **options,
     )
-    return state._replace(scalar=values[0], equi=values[1] if len(values) == 2 else None)
+    return state.with_updates(scalar=values[0], equi=values[1] if len(values) == 2 else None)

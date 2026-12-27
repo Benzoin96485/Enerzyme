@@ -100,4 +100,4 @@ def execute(block, state, ctx, projection):
     messages, = _fn(block, ctx)(
         block, x=atoms, extra=(state.edge, distance_embed, projection), i=receiver, j=sender,
     )
-    return state._replace(edge=messages)
+    return state.with_updates(edge=messages)
