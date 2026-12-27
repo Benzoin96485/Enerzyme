@@ -603,15 +603,18 @@ now contains a learned polynomial through degree three. Multiplication
 by ``features`` raises the highest degree in those features to four.
 This edit changes the model and requires a new fit.
 
-Independently of that design choice, the eager CPU implementation can
+The eager implementation can
 :ref:`share the lower-order coefficients <eq-ir-symmetric>` when the
 attribute has one column and there are at least two lower orders.
+It supports FP32 and FP64 on CPU. On CUDA, the path requires FP64 and
+more than one angular component per channel. A scalar-only input would
+otherwise turn a multiplication into many one-by-one matrix products.
 Random masks on weights, hooks on component maps, autocast and edited FX
 expressions retain their usual calls. The implementation never caches
 fitted coefficients across updates. Check a force loss as well as the
 forward result since ``density`` itself varies with the coordinates.
 For a comparison with public weights, see the
-:ref:`MACE-POLAR CPU measurements <polar-shared-coefficients>`.
+:ref:`MACE-POLAR measurements <polar-shared-coefficients>`.
 
 Allegro builds local environments from spherical harmonics. Here the
 scalar and vector terms of ``sh`` each have multiplicity one.

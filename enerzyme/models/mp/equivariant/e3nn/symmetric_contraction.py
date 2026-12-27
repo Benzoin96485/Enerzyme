@@ -10,7 +10,7 @@ from torch import Tensor, nn
 from torch.nn import Module, ModuleList, Parameter, ParameterList
 
 from ...backend_precision import full_precision_matmul
-from ...nn.guards import can_inline
+from ...nn.guards import can_inline, generated_signature
 from .tools import U_matrix_real
 
 
@@ -148,6 +148,11 @@ class Contraction(Module):
         # Keep the generated expressions to recognize edited FX programs.
         if num_elements == 1 and correlation >= 3:
             self._generated_programs = self._programs()
+            # Flattening the U axes and using mm requires the original axes
+            # and exact coefficient widths. The generated terms can broadcast.
+            self._shared_shapes = tuple(
+                tuple(self._buffers[f"U_matrix_{nu}"].shape) for nu in range(correlation, 0, -1)
+            )
 
     def forward(self, x: Tensor, y: Tensor, species: Optional[Tensor] = None):
         if species is not None:
@@ -159,7 +164,7 @@ class Contraction(Module):
             y,
         )
         if not torch.jit.is_scripting() and not torch.compiler.is_compiling():
-            if self._shared_element_cpu(x, y):
+            if self._shared_element(x, y):
                 return self._shared_tail(x, y, out)
         for i, (weight, contract_weights, contract_features) in enumerate(
             zip(self.weights, self.contractions_weighting, self.contractions_features)
@@ -176,26 +181,34 @@ class Contraction(Module):
 
     def _programs(self):
         return tuple(
-            # FX synthesizes a class per instance. Its base may override __call__.
-            (type(m).__base__, m.code) if isinstance(m, torch.fx.GraphModule) else None
+            generated_signature(m)
             for m in (self.graph_opt_main, *self.contractions_weighting, *self.contractions_features)
         )
 
-    def _shared_element_cpu(self, x: Tensor, y: Tensor) -> bool:
+    def _shared_element(self, x: Tensor, y: Tensor) -> bool:
         # Parametrizations may sample a mask or update state on every read.
         # Exclude them before inspecting any of the weights.
         return (
             type(x) is Tensor and type(y) is Tensor and not torch.jit.is_tracing()
-            and x.device.type == "cpu" and not torch.is_autocast_enabled("cpu")
+            and (x.device.type == "cpu" or (x.is_cuda and x.dtype == torch.float64))
+            and not torch.is_autocast_enabled(x.device.type)
+            and x.layout == y.layout == torch.strided
             and type(self) is Contraction and type(self.weights) is ParameterList
             and hasattr(self, "_generated_programs") and self.correlation >= 3
-            and self.weights_max.size(0) == 1
+            and "U_tensors" not in vars(self)
+            and len(getattr(self, "_shared_shapes", ())) == self.correlation
             and x.dtype in (torch.float32, torch.float64) and x.dtype == y.dtype == self.weights_max.dtype
             and (x.dtype == torch.float64 or full_precision_matmul())
             and x.ndim == 3 and x.numel() > 0 and y.shape == (x.size(0), 1)
-            and x.size(1) == self.num_features and x.size(2) == self.U_tensors(1).size(-2)
-            and all(w.size(0) == 1 and w.size(2) == x.size(1) and w.dtype == x.dtype for w in self.weights)
+            # A scalar-only CUDA layout would create one 1x1 bmm per site and channel.
+            and (not x.is_cuda or x.size(2) > 1)
+            and x.size(1) == self.num_features and x.size(2) == self._shared_shapes[-1][-2]
             and len(self.weights) == self.correlation - 1
+            and all(
+                getattr(self, f"U_matrix_{self.correlation - i}").shape == shape
+                and w.shape == (1, shape[-1], self.num_features) and w.dtype == x.dtype
+                for i, (w, shape) in enumerate(zip((self.weights_max, *self.weights), self._shared_shapes))
+            )
             and self._generated_programs == self._programs()
             and all(can_inline(m) for m in self.modules())
         )

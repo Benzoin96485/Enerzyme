@@ -31,6 +31,20 @@ def has_forward_override(module):
     )
 
 
+def generated_signature(module):
+    """Capture an FX program, including edits to its generated class method.
+
+    FX can rename locals on deepcopy. Compare executable instructions, not
+    generated text. This also sees replacements of type(module).forward
+    which do not update the graph.
+    """
+    if isinstance(module, torch.fx.GraphModule):
+        code = getattr(type(module).forward, "__code__", None)
+        if code is not None:
+            return type(module).__base__, code.co_code, code.co_names, code.co_consts, code.co_freevars
+    return None
+
+
 def can_inline(module):
     """Do not bypass or change the outputs seen by instrumented layers."""
     return (
