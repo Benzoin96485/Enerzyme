@@ -60,9 +60,13 @@ def test_periodic_moment_rewrites(name, count, device):
 
     # Full-length FFT filters have a fixed workspace even on a tiny graph.
     budget = 512 if name == "spinconv" else 32
-    # Keep all original algebraic alternatives alongside a CPU lowering.
-    cpu_rule = {"mace": "bmm_channel_products", "grace": "packed_cg", "grace_fs": "packed_cg"}.get(name)
-    schedule = cpu_rule if device == "cpu" else None
+    # Keep all original algebraic alternatives alongside the additional
+    # FP64 receiver schedule. Each one must pass the image stress test.
+    schedules = {
+        "cpu": {"mace": "bmm_channel_products", "grace": "packed_cg", "grace_fs": "packed_cg"},
+        "cuda": {"mace": "segmented_channel_products"},
+    }
+    schedule = schedules[device].get(name)
     count += int(schedule is not None)
     report = calibrate_layers(model, fields, repeats=3, stress=True, algebra=True,
                               max_variants=max(16, count), workspace_bytes=budget << 20)
