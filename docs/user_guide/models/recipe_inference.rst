@@ -258,6 +258,15 @@ The default budget is 64 MiB across that call. Construction uses additional
 temporary storage. An empty mapping means that no table was installed.
 Use ``max_bytes=0`` to release the tables on that model.
 
+As with a reassociated matrix product, different intermediates can
+overflow or underflow. Preparation skips nonzero frozen factors whose
+magnitudes lie outside :math:`[2^{-160},2^{160}]`. For
+:math:`U b x^3 y` there are at most six factors. With inputs on this
+scale the exponent of each nonzero product stays within :math:`\pm960`
+before summation. Cancellation can still affect relative accuracy. Runtime
+features and attributes are not scanned. For unusually scaled inputs
+use the ordinary product and check the result against a reference.
+
 The plan runs in eager FP64 on CPU and CUDA. Training, integer species
 lookups, changed tensors, instrumentation and large intermediates use
 the ordinary operation. Reloading a state dictionary invalidates the

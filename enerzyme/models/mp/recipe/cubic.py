@@ -23,6 +23,13 @@ def _dims(layout):
     return tuple(ir.dim for _, ir in layout)
 
 
+def _bounded(t):
+    # Six factors in U*w*x^3*y and at most 6*2**23 contributions. Leave
+    # exponent headroom if inputs use the same scale as the frozen factors.
+    mag = t.abs()
+    return ((mag == 0) | ((mag >= 2.**-160) & (mag <= 2.**160))).all()
+
+
 def _table(tp, channels):
     """Evaluate the frozen bilinear map on pairs of basis vectors.
 
@@ -64,8 +71,9 @@ class _Cubic(torch.autograd.Function):
     def forward(ctx, x, *pack):
         jac = _jacobian(x, *pack)
         ctx.save_for_backward(x, jac, *pack)
-        # Euler's identity for homogeneous cubics.
-        return (jac * x.unsqueeze(-2)).sum(-1) / 3
+        # Divide before the dot. The unscaled sum is 3*f and can overflow
+        # even when the homogeneous polynomial and Jacobian are finite.
+        return (jac * (x / 3).unsqueeze(-2)).sum(-1)
 
     @staticmethod
     def backward(ctx, dy):
@@ -153,7 +161,7 @@ def _plan(first, second):
     if max(a * a * max(a, mid) * channels, mid * a * max(mid, a, d) * channels, d * a**3) > 1_000_000:
         return None
     left, right = _table(p, channels), _table(q, channels)
-    if left is not None and right is not None:
+    if left is not None and right is not None and _bounded(left) & _bounded(right):
         plan = FrozenCubic(first, second, channels, left, right)
         if plan.weight.numel() and torch.isfinite(plan.weight).all():
             return plan.eval()
@@ -298,7 +306,7 @@ def _symmetric_plan(module, budget):
             paths += d * u.size(-1)
     if paths * (a + 1)**3 > 2**23:
         return None
-    if not torch.stack([t.isfinite().all() for t in chain(module.parameters(), module.buffers())]).all():
+    if not torch.stack([_bounded(t) for t in chain(module.parameters(), module.buffers())]).all():
         return None
     j, k = torch.triu_indices(a + 1, a + 1, device=ref.device)
     groups = [_lift(m, a, j, k) for m in module.contractions]

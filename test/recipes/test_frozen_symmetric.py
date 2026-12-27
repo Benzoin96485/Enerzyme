@@ -99,6 +99,41 @@ def test_prepare_skips_dynamic_and_nonfinite_weights():
     assert prepare_frozen_products(m) == {}
 
 
+@pytest.mark.parametrize("which", ["weight", "basis", "underflow", "input"])
+def test_extreme_finite_cubic_factors(which):
+    m = SymmetricContraction("1x0e+1x1o", "1x0e", 3, num_elements=1).double().eval().requires_grad_(False)
+    c = m.contractions[0]
+    for p in c.parameters():
+        p.zero_()
+    x0, y0 = 1., 1.
+    if which == "underflow":
+        # (3*U)*b and 3*(U*b) round differently near the subnormal limit.
+        c.U_tensors(3)[0, 0, 0, 0] = 1e-300
+        c.weights_max[0, 0, 0] = 1e-24
+        x0, y0 = 1e100, 1e30
+    elif which == "input":
+        # x**3 fits, but 3*x**3 overflows before multiplication by y.
+        c.weights_max[0, 0, 0] = 1.
+        x0, y0 = 4.5e102, 1e-300
+    else:
+        c.weights[1][0, 0, 0] = 8e307 if which == "weight" else 1.
+        if which == "basis":
+            c.U_tensors(1)[0, 0] = 8e307
+    x = torch.tensor([[[x0, 0., 0., 0.]]], dtype=torch.double, requires_grad=True)
+    y = torch.tensor([[y0]], dtype=torch.double, requires_grad=True)
+
+    def values():
+        out = m(x, y)
+        dx, dy = torch.autograd.grad(out.sum(), (x, y), create_graph=True)
+        mixed, = torch.autograd.grad(dx[..., 0].sum(), y)
+        return out, dx, dy, mixed
+
+    expected = values()
+    assert all(torch.isfinite(t).all() for t in expected)
+    assert bool(prepare_frozen_products(m)) == (which == "input")
+    torch.testing.assert_close(values(), expected, atol=0, rtol=2e-15)
+
+
 def test_private_copy_preserves_only_current_frozen_tables():
     import copy
     from enerzyme.models.mp.calibration import _copy_model
