@@ -229,10 +229,19 @@ class Polar1(nn.Module):
                 t.copy_(state[key])
                 assigned.add(key)
             # The angular basis and electrostatic constants are part of the release.
+            # Reconstructing them in the current default dtype changes even
+            # a subsequent FP64 calculation with identical learned weights.
+            for key, buffer in self.interactions.named_buffers():
+                if "._w3j_" in key:
+                    buffer.copy_(state[f"interactions.{key}"])
             for i, product in enumerate(self.products):
                 for key, buffer in product.named_buffers():
                     if ".U_matrix_" in key:
                         buffer.copy_(state[f"products.{i}.{key}"])
+            for layer, source in ((f.potential, "electric_potential_descriptor.realspace_features"),
+                                  (f.coulomb, "coulomb_energy.realspace_energy")):
+                for axis in "xyz":
+                    layer.get_buffer(f"shift_{axis}").copy_(state[f"{source}.{axis}"])
             for dst, src in {
                 "total_width": "total_width_factors",
                 "l0_factors": "l0_factors",

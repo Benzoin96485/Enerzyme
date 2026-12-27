@@ -24,6 +24,31 @@ def test_analytic_polar_field_rotates_with_published_basis(size):
     assert data["max_force_eV_per_A"] < 2e-7
 
 
+@pytest.mark.parametrize("size", ["s", "m", "l"])
+def test_polar_buffers_use_release_values_even_under_double_default(size):
+    import torch
+
+    name = f"mace-polar-1-{size}"
+    path = os.environ.get(f"ENERZYME_MACE_POLAR_1{size.upper()}")
+    if path is None:
+        pytest.skip(f"Set the converted {name} checkpoint")
+    previous = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float64)
+        model = pretrained_calculator(name, path, device="cpu", default_dtype="float64").model
+    finally:
+        torch.set_default_dtype(previous)
+    release = torch.load(path, map_location="cpu", weights_only=True)["state"]
+    keys = [k for k in release if k.startswith("interactions.") and "._w3j_" in k]
+    assert bool(keys) == (size != "s")
+    for key in keys:
+        assert torch.equal(model.get_buffer(key), release[key].double())
+    for dst, src in (("potential", "electric_potential_descriptor.realspace_features"),
+                     ("coulomb", "coulomb_energy.realspace_energy")):
+        for axis in "xyz":
+            assert torch.equal(model.get_buffer(f"field.{dst}.shift_{axis}"), release[f"{src}.{axis}"].double())
+
+
 @pytest.mark.parametrize("name", ["mace-polar-1-s", "uma-s-1p2p1", "so3lr-tauri-s-2606"])
 def test_analytic_field_override_requires_multipoles(name):
     with pytest.raises(ValueError, match="electrostatics_backend"):

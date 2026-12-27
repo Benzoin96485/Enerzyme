@@ -277,6 +277,12 @@ and mathematical guarantees and their conditions.
 Compare the two MACE-POLAR fields
 ----------------------------------
 
+The tensor export includes angular coupling tables and Cartesian site
+offsets. The loader takes these values from the release. Rebuilding the
+same formulas with a different PyTorch default dtype can change forces
+even when you subsequently request FP64. Use the same converted archive
+on both devices. This fix requires no new conversion.
+
 The published M and L models encode directions in :math:`(y,z,x)` order.
 The analytic option applies that same permutation before evaluating the
 Cartesian field. Just switching the pair kernel inside a model would mix
