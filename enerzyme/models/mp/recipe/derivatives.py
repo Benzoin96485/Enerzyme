@@ -6,8 +6,9 @@ grid nodes. A derivative audit must visit the actual operands of those nodes.
 """
 
 from fractions import Fraction
-from math import inf, nextafter
+from math import inf
 
+from ....certification._dyadic import upper_float
 from .spherical_symmetry import GRID_MAPS, GRIDS
 from .symmetry import ACTIONS
 
@@ -107,9 +108,7 @@ def softmax_shift_bound(epsilon, *, mass_lower):
         return 0.0  # On the defined branch the shift cancels.
     eps = Fraction(epsilon)
     mass = max(eps, Fraction(mass_lower))
-    bound = eps*mass / (eps + mass)**2
-    value = float(bound)
-    return nextafter(value, inf) if value < bound else value
+    return upper_float(eps*mass / (eps + mass)**2)
 
 
 def maximum_response(node):

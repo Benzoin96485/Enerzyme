@@ -6,6 +6,7 @@ from flint import arb
 import numpy as np
 import torch
 
+from .._dyadic import lower_float
 from .compiled import evaluate as reference
 from .jets import balls, maximum
 
@@ -32,10 +33,7 @@ def max_response(model, data, frozen):
     if not total.v[0].overlaps(frozen.v[0]):
         raise ValueError("Restoring maximum responses changed the reference energy.")
     delta = total.j - frozen.j
-    lo = sum((v.abs_lower() ** 2 for v in delta.flat), arb(0)).sqrt().lower()
-    lower = float(lo)
-    if arb(lower) > lo:
-        lower = math.nextafter(lower, 0.)
+    lower = lower_float(sum((v.abs_lower() ** 2 for v in delta.flat), arb(0)).sqrt().lower())
     ambiguous = sum(n > 1 for n in branches)
     return dict(status="branch_envelope" if ambiguous else "smooth_branch", heads=len(branches),
                 ambiguous=ambiguous, base_force_gap=[lower, upward(norm(delta))],
@@ -107,10 +105,7 @@ def enclose(model, data, poses):
     def interval(diff, error):
         d = sum(v*v for v in diff.flat)
         lo = max(arb(0), (max(arb(0), d.lower()).sqrt()-error).lower())
-        lower = float(lo)
-        if arb(lower) > lo:
-            lower = math.nextafter(lower, 0.)
-        return [lower, upward(d.abs_upper().sqrt()+error)]
+        return [lower_float(lo), upward(d.abs_upper().sqrt()+error)]
 
     df = x.j.reshape(-1, 3) @ a.T - y.j.reshape(-1, 3) @ b.T
     return dict(energy=interval(x.v-y.v, x.r+y.r), force=interval(df, x.g+y.g))

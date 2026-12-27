@@ -7,9 +7,9 @@ kernel. See the recipe symmetry guide for the generator argument.
 
 from fractions import Fraction
 from itertools import product
-from math import inf, isfinite, isqrt, nextafter
+from math import inf, isqrt
 
-from ....certification._dyadic import integers
+from ....certification._dyadic import integers, upper_float
 
 
 def quaternion_frame_bound(min_length):
@@ -27,15 +27,7 @@ def quaternion_frame_bound(min_length):
     delta = min(1, e2 / r**2)
 
     def upward(x):
-        try:
-            value = float(x)
-        except OverflowError as error:
-            raise ValueError("Quaternion bound exceeds binary64 range.") from error
-        if value < x:
-            value = nextafter(value, inf)
-        if not isfinite(value):
-            raise ValueError("Quaternion bound exceeds binary64 range.")
-        return value
+        return upper_float(x, error="Quaternion bound exceeds binary64 range.")
 
     # The aligned blend has norm >= 1/3. For its normalized quaternion
     # q the axis intertwining residual is <= 30 delta, its scaled
@@ -155,9 +147,7 @@ def _residual_squares(tensor, axes, degree):
 def _upper(numerator, denominator):
     # Outward-round the square root, then round the rational endpoint upward.
     root = isqrt(numerator)
-    x = Fraction(root + (root * root != numerator), denominator)
-    f = float(x)
-    return nextafter(f, inf) if f < x else f
+    return upper_float(Fraction(root + (root * root != numerator), denominator))
 
 
 def _block_norms(squares, scale, sizes):

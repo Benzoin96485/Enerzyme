@@ -6,9 +6,11 @@ dataflow. Its reference treats stored parameters and tables as exact.
 
 from collections import Counter
 from hashlib import sha256
-from math import inf, isfinite, nextafter
+from math import inf, isfinite
 
 import torch
+
+from .....certification._dyadic import lower_float, upper_float
 
 
 class _ReportOverflow(ValueError):
@@ -16,12 +18,8 @@ class _ReportOverflow(ValueError):
 
 
 def _upper(x):
-    from flint import arb
-
     hi = x.upper()
-    value = float(hi)
-    if arb(value) < hi:
-        value = nextafter(value, inf)
+    value = upper_float(hi)
     if value == inf and hi.is_finite():
         raise _ReportOverflow("Finite error enclosure exceeds the reporting range. Increase reference precision.")
     if not isfinite(value) or value < 0:
@@ -30,11 +28,7 @@ def _upper(x):
 
 
 def _lower(x):
-    from flint import arb
-
-    lo = x.lower()
-    value = float(lo)
-    return max(0., nextafter(value, 0.) if arb(value) > lo else value)
+    return max(0., lower_float(x.lower()))
 
 
 def _compare(reference, candidate, *, observed=False):
@@ -63,8 +57,10 @@ def _compare(reference, candidate, *, observed=False):
 def _check_observation(interval, result):
     from .fx import balls
 
-    if any(not x.contains(y) for x, y in zip(interval.flat, balls(result).flat, strict=True)):
+    actual = balls(result)
+    if any(not x.contains(y) for x, y in zip(interval.flat, actual.flat, strict=True)):
         raise ValueError("The observed output contradicts the assumed rounding model.")
+    return actual
 
 
 def _capture(model, data):
@@ -223,24 +219,29 @@ def _reverse_bound(envelope, forward):
     return dict(status="conditional_on_saved_forward", reverse=envelope, Fa=combined)
 
 
-def _transfer(graph, saved, actual, units, forward, frozen, *, caps=None, block_size=None):
+def _signed(actual, reference, radii, charges, message):
     from flint import arb
-    from .fx import balls
+
+    for a, b, r in zip(actual.flat, reference.flat, radii.flat, strict=True):
+        if (a-b).abs_lower() > r.upper():
+            raise ValueError(message)
+    bounds = dict(max_abs=max(map(_upper, radii.flat), default=0.),
+                  frobenius=_upper(sum((r*r for r in radii.flat), arb(0)).sqrt()))
+    items = sorted(((name, _upper(cost)) for name, cost in charges.items()), key=lambda p: -p[1])
+    return bounds, dict(items[:10])
+
+
+def _transfer(graph, saved, actual, units, forward, frozen, *, caps=None, block_size=None):
     from .transfer import Transfer
 
     analysis = Transfer(graph, actual.dtype, units, caps=caps, block_size=block_size)
     _, active = analysis.run(initial_env=saved.copy())
     intervals, radii, contributions = analysis.reverse(active)
-    _check_observation(intervals, actual)
-    for a, b, r in zip(balls(actual).flat, frozen.flat, radii.flat, strict=True):
-        if (a-b).abs_lower() > r.upper():
-            raise ValueError("The observed VJP contradicts the signed error model.")
-    envelope = dict(max_abs=max(map(_upper, radii.flat), default=0.),
-                    frobenius=_upper(sum((r*r for r in radii.flat), arb(0)).sqrt()))
-    items = sorted(((name, _upper(cost)) for name, cost in contributions.items()), key=lambda p: -p[1])
+    envelope, largest = _signed(_check_observation(intervals, actual), frozen, radii, contributions,
+                                "The observed VJP contradicts the signed error model.")
     report = dict(**_reverse_bound(envelope, forward), sites=len(analysis.tape.entries), slots=analysis.tape.size-1,
                   dual_remainder_l1=_upper(analysis.tape.dual_remainder),
-                  norm_refinements=analysis.refinements, largest_l1_contributions=dict(items[:10]))
+                  norm_refinements=analysis.refinements, largest_l1_contributions=largest)
     if analysis.joint is not None:
         report["ellipsoids"] = analysis.joint.stats()
     if caps is not None:
@@ -251,26 +252,23 @@ def _transfer(graph, saved, actual, units, forward, frozen, *, caps=None, block_
     return report
 
 
-def _joint_bounds(rounded, reference, actual, simulated, bounds):
+def _propagated(rounded, reference, actual, simulated, joint):
     """Intersect direct and signed bounds only after checking both against observation."""
-    from flint import arb
-    from .fx import balls
-
+    observed = [_check_observation(y, v) for y, v in zip(simulated, actual, strict=True)]
+    bounds = {k: _compare(y, z) for k, y, z in zip(("E", "Fa"), reference, simulated, strict=True)}
+    if not joint:
+        return dict(status="conditional", **bounds)
     result = dict(status="conditional")
     detail = dict(interval=bounds, signed={}, largest_l1_contributions={}, dual_remainder_l1={},
                   diameter_slots=sum(int(mask.sum()) for mask in rounded.tape.stops.values()),
                   sites=len(rounded.tape.entries), slots=rounded.tape.size-1)
-    for k, ref, output, trace in zip(("E", "Fa"), reference, actual, simulated, strict=True):
+    for k, ref, output, trace in zip(("E", "Fa"), reference, observed, simulated, strict=True):
         radii, charges = rounded.reverse(trace)
-        for a, b, r in zip(balls(output).flat, ref.flat, radii.flat, strict=True):
-            if (a-b).abs_lower() > r.upper():
-                raise ValueError(f"The observed {k} contradicts the signed joint rounding model.")
-        signed = dict(max_abs=max(map(_upper, radii.flat), default=0.),
-                      frobenius=_upper(sum((r*r for r in radii.flat), arb(0)).sqrt()))
+        signed, largest = _signed(output, ref, radii, charges,
+                                  f"The observed {k} contradicts the signed joint rounding model.")
         detail["signed"][k] = signed
         detail["dual_remainder_l1"][k] = _upper(rounded.tape.dual_remainder)
-        items = sorted(((name, _upper(cost)) for name, cost in charges.items()), key=lambda p: -p[1])
-        detail["largest_l1_contributions"][k] = dict(items[:10])
+        detail["largest_l1_contributions"][k] = largest
         result[k] = {metric: min(value, bounds[k][metric]) for metric, value in signed.items()}
     return dict(result, joint_transfer=detail)
 
@@ -522,11 +520,7 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                 rounded = Interpreter(graph, x.dtype, elementary_units)
             try:
                 simulated = rounded.run(inputs.copy())
-                for interval, result in zip(simulated, actual, strict=True):
-                    _check_observation(interval, result)
-                bounds = {k: _compare(y, z) for k, y, z in zip(("E", "Fa"), reference, simulated, strict=True)}
-                report["propagated"] = (_joint_bounds(rounded, reference, actual, simulated, bounds)
-                                        if joint_block_size else dict(status="conditional", **bounds))
+                report["propagated"] = _propagated(rounded, reference, actual, simulated, joint_block_size)
             except ValueError as error:
                 report["propagated"] = dict(status="unknown", reason=str(error).splitlines()[0])
             if joint_block_size:
