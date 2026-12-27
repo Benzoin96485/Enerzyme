@@ -62,6 +62,16 @@ def test_presnapshot_parity(path, monkeypatch):
     # GRACE can regenerate canonical 3j coefficients when widened. Load the
     # archived values last, as in the checkpoint reader.
     dtype = payload.get("dtype", torch.float64)
+    if arch == "spookynet":
+        # 1aa0f8b computed the nonpersistent D4 table at construction,
+        # then rounded it to FP32 and widened it with the model. Reproduce
+        # this constant only in the archived Core comparison. Today's
+        # trained charge scale must rebuild the table after loading.
+        from enerzyme.models.layers.dispersion.grimme_d4 import GrimmeD4EnergyLayer
+
+        d4, = (m for m in model.modules() if isinstance(m, GrimmeD4EnergyLayer))
+        archived = d4.refc6.to(dtype)
+        monkeypatch.setattr(d4, "_reference_table", lambda: archived)
     model = model.to(dtype)
     model.load_state_dict(state, strict=True)
     if arch == "spinconv":
