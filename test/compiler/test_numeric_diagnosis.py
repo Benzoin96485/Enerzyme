@@ -114,6 +114,25 @@ def channel_mixing():
     return model, batch
 
 
+def test_mixed_geometry_anchor_keeps_double_coordinates(channel_mixing):
+    from enerzyme.models.mp.rotation_precision import _input_policies
+
+    model, batch = channel_mixing
+    wide = {k: v.double() if torch.is_tensor(v) and v.is_floating_point() else v for k, v in batch.items()}
+    wide["Ra"][0, 0] += 1e-11
+    name, mixed, _ = next(_input_policies(model.eval(), selected="fp32_fp64_geometry"))
+    mixed.train()
+    result = diagnose(mixed, wide, "project_uvw", fp64_anchor=True)
+    assert result["input_policy"] == name
+    assert result["dtype"] == "torch.float64" and result["tolerance"] == 1e-8
+    assert result["float64_controls"]["verified"]
+    assert result["against_fp64"]["reference"]["errors"]["outputs_elementwise"] > 0
+    assert any(t.dtype == torch.float32 for t in mixed.parameters())
+    assert not torch.equal(wide["Ra"], wide["Ra"].float().double())
+    with pytest.raises(ValueError, match="explicit mixed"):
+        diagnose(mixed.double(), wide, "project_uvw", fp64_anchor=True)
+
+
 def test_output_contract_allows_packed_ensembles_and_checks_precision():
     from enerzyme.models.layers.gradient import energy_force_outputs
 

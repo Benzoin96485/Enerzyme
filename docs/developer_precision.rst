@@ -155,6 +155,11 @@ Read the results in this order.
    unknown. This control still uses the model's cutoffs,
    regularization and discretization. It cannot validate these modeling
    choices or recover information already lost when storing the inputs.
+   In Python, ``diagnose(..., fp64_anchor=True)`` also accepts explicit
+   mixed input policies. The model's FP64 coordinates remain unchanged
+   when its FP32 layers are promoted. Check ``input_policy`` and specify
+   the same ``tolerance`` used in calibration. By default both use
+   ``1e-8`` for FP64 coordinates, even with FP32 weights.
 #. **Separate loss terms.** For training use ``--loss energy``, ``forces``
    or, on the mesh, ``stress``. The joint loss adds mean squared energy,
    mean squared force and, where enabled, squared Frobenius stress.

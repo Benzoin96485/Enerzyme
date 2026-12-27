@@ -251,6 +251,8 @@ def diagnose(
     No timings or deployable policy are emitted.
     Use keep_recipe and a loss weight dict in model units to match the
     corresponding calibrate_layers control and supervised loss_weights.
+    An explicit mixed input policy also admits an FP64 anchor. The
+    default tolerance still follows the coordinate dtype, as in calibration.
     """
     if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
         raise ValueError("energy and force diagnostics need autograd enabled")
@@ -262,8 +264,15 @@ def diagnose(
         raise ValueError("expected FP32 or FP64 coordinates")
     if x.device.type not in ("cpu", "cuda") or torch.is_autocast_enabled(x.device.type):
         raise ValueError("use an unautocast CPU or CUDA batch")
-    if fp64_anchor and x.dtype != torch.float32:
-        raise ValueError("the FP64 anchor is for an FP32 batch")
+    input_policy = None
+    if x.dtype == torch.float64:
+        # A double geometry does not imply double contractions. Preserve
+        # the coordinates and promote only the remaining FP32 operands.
+        from enerzyme.models.mp.recipe.precision_report import _mixed_input_policy
+
+        input_policy = _mixed_input_policy(model)
+        if fp64_anchor and input_policy is None:
+            raise ValueError("the FP64 anchor needs FP32 inputs or an explicit mixed input policy")
     tolerance = _validation_tolerance(x.dtype, tolerance)
     options = dict(
         algebra=True,
@@ -306,6 +315,7 @@ def diagnose(
         workspace_mib=workspace_mib,
         sites=key.get("sites"),
         layout=key.get("layout"),
+        **({"input_policy": input_policy} if input_policy is not None else {}),
         training=net.training,
         **objective,
         stress=stress,
