@@ -226,6 +226,29 @@ def test_actual_training_graph_reuses_only_proven_node_rewrites(
     assert not any(e["selected"] for e in different)
 
 
+def test_retained_radial_control_needs_two_endpoints_for_a_node_edit():
+    from enerzyme.models.presets import default_params
+
+    params, layers = default_params("et")
+    net = build("et", layers, dict(params, block_backend="recipe")).double()
+    fit = dict(format=FORMAT, algebra=True, keep_recipe=True, keep_projections=True, max_variants=8)
+    empty = FusionPolicy(dict(fit, records=[]))
+
+    def trial(sizes, active=empty):
+        batch = make_batch(random_molecules(34, sizes), torch.double)
+        _, rows = _step(net, batch, torch.double, active)
+        return next(e for e in rows if set(e["workload"].get("operations", ())) == {"parallel_linear"})
+
+    low, high = trial([4, 5]), trial([2, 7])
+    assert low["edge_kernel"] and not low["node_local"]
+    one = FusionPolicy(dict(fit, records=[dict(measured(low), node_local=True)]))
+    assert trial([4, 5], one)["reason"] == "measured saving"
+    assert not trial([3, 6], one)["selected"]
+    both = FusionPolicy(dict(fit, interpolate_edges=True, records=[measured(low), measured(high)]))
+    row = trial([3, 6], both)
+    assert row["selected"] and row["reason"] == "between measured edge counts"
+
+
 def test_projection_with_edge_weights_requires_bracketing_and_excludes_mixed_graphs():
     source = CONFIG / "recipes/weighted_paths.yaml"
     with torch.random.fork_rng(devices=[]):

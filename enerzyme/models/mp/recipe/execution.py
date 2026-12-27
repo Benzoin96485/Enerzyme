@@ -605,7 +605,11 @@ class RecipeSearch:
             if c.per_slot:
                 key = dict(key, slot_shape=list(ctx.inputs["biknn_graph"].neighbor_index.shape[1:]))
             if c.node_local and plain_rows and model.node_field != "edge_embedding":
-                node_graphs.add(key["graph_id"])
+                # The domain proof is relative to the search reference. An
+                # installed block can also change the edge work, e.g. a
+                # grouped radial map disappears when selecting a node edit.
+                # Require both endpoints for that comparison.
+                (edge_kernels if policy.keep_recipe else node_graphs).add(key["graph_id"])
             if c.edge_kernel and plain_rows:
                 if "angular_bmm" in key["operations"]:
                     # Only a common unrestricted row layout may transfer.
