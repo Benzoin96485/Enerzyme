@@ -28,8 +28,9 @@ _REPEATED = {
     **{f"fp64_{k}": (f"fp64_repeat_{k}", f"unstable_fp64_{k}") for k in ("E", "Fa", "stress")},
 }
 _POSE_LIMITS = tuple(prefix + field for prefix in ("fp64_", "fp64_repeat_") for field in ("E", "Fa", "stress"))
+_LABEL_METRICS = {"energy_mae_per_atom": "E", "force_mae": "Fa", "stress_mae": "stress"}
 _LIMITS = {
-    "Labels": ("energy_mae_per_atom", "force_mae", "stress_mae"),
+    "Labels": tuple(_LABEL_METRICS),
     "Fixed controls": ("symmetry_E", "symmetry_Fa", "symmetry_stress", "cutoff_flips"),
     "Repeatability": ("repeat_E", "repeat_Fa", "repeat_stress"),
     "FP64 control": _POSE_LIMITS,
@@ -1523,7 +1524,7 @@ def _summary(report):
         if data["checked_frames"]:
             action = data["symmetry_witnesses"]["symmetry_Fa"]["action"]
             worst = data["control_maxima"][action]["Fa"]
-            lines.append(f"Frame {worst['frame']}  {action} on {worst['atoms']} atoms  "
+            lines.append(f"Symmetry  frame {worst['frame']}  {action} on {worst['atoms']} atoms  "
                          f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
             for key in report["exceeded"]:
                 prefix, _, field = key.rpartition("_")
@@ -1579,9 +1580,15 @@ def _summary(report):
                 if not key.endswith("_dL"):
                     continue
                 worst = g["worst"]
-                ratio = "outside FP64 range" if g["relative_l2"] is None else f"{g['relative_l2']:.5g}"
-                lines.append(f"  Training gradient {key}  {location(g)}  {worst['name']}[{worst['index']}]  "
-                             f"relative L2 {ratio}")
+                if worst["error"] == 0:
+                    # Every component ties at zero. The first index is arbitrary.
+                    if key not in report["limits"] and key in report["metrics"]:
+                        continue
+                    detail = "all compared components agree"
+                else:
+                    ratio = "outside FP64 range" if g["relative_l2"] is None else f"{g['relative_l2']:.5g}"
+                    detail = f"{worst['name']}[{worst['index']}]  relative L2 {ratio}"
+                lines.append(f"  Training gradient {key}  {location(g)}  {detail}")
                 samples = g.get("samples", ())
                 if key in report["limits"] and samples:
                     counts = ", ".join(str(s["outside"]) for s in samples)
@@ -1610,8 +1617,11 @@ def _summary(report):
             probe = data["gradient_probe"]
             lines.append(f"Frame {probe['frame']}  CPU FP64 omitted force response  "
                          + (f"{probe['omitted_Fa']:.5g}" if "omitted_Fa" in probe else probe["reason"]))
-    if report["metrics"]:
-        lines.append("  ".join(f"{k}={v:.5g}" for k, v in report["metrics"].items()))
+    # Rounding a budgeted value can make a strict violation look like a tie.
+    values = [f"{k}={v}" if k in report["limits"] else f"{k}={v:.5g}"
+              for k, v in report["metrics"].items() if k not in report["exceeded"]]
+    if values:
+        lines.append("  ".join(values))
     if "comparison_skipped" in report:
         lines.append(f"Comparison skipped  {report['comparison_skipped']}")
     if "comparison" in report:
@@ -1624,7 +1634,17 @@ def _summary(report):
             lines.append(f"  {name}  {old} -> {new}")
         if diff["candidate_minus_baseline"]:
             lines.append("Change  " + "  ".join(f"{k}={v:+.5g}" for k, v in diff["candidate_minus_baseline"].items()))
-    for key in ("exceeded", "invalid", "missing", "review"):
+    labels = report.get("sample", {}).get("label_witnesses", {})
+    for key in report["exceeded"]:
+        line = f"Exceeded  {key}={report['metrics'][key]} > {report['limits'][key]}"
+        if row := labels.get(_LABEL_METRICS.get(key)):
+            line += f"  worst residual {row['error']:+.5g} on frame {row['frame']}"
+            if "atom" in row:
+                line += f"  atom {row['atom']} {row['axis']}"
+            if "component" in row:
+                line += f"  component {row['component']}"
+        lines.append(line)
+    for key in ("invalid", "missing", "review"):
         if report.get(key):
             lines.append(f"{key.capitalize()}  {', '.join(report[key])}")
     return "\n".join(lines)

@@ -985,6 +985,15 @@ Use held-out data and explicit limits for a deployment decision.
        --dataset heldout.npz --all-frames --device cuda --reference-device cpu \
        --limit force_mae=0.05 --limit device_Fa=1e-4 --json --require-pass
 
+Omit ``--json`` to see the decision in the terminal. When an average
+exceeds a limit, the summary prints both values at enough precision
+to distinguish them. For a failed label check, it also identifies
+the largest signed residual, its frame and, where relevant, the atom
+and Cartesian direction or the stress component. This is a useful
+example to inspect. The limit still applies to the aggregate error
+across the selected frames. The symmetry line can identify a different
+frame because it measures the change under a transformation.
+
 For a checkpoint trained on normalized energies
 :math:`(E-\mu)/s`, use ``--energy-scale std --energy-shift mean``
 when the stored statistics describe that transformation. With raw

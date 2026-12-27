@@ -521,6 +521,8 @@ def test_swap_cli_forwards_fixed_state_and_distinguishes_review(tmp_path, monkey
 
 
 def test_strict_checkpoint_observations_and_mae(tmp_path):
+    from enerzyme.diagnostics.assessment import _summary
+
     model = load_model(EXAMPLE, init_seed=12, dtype=torch.double)
     ckpt = tmp_path / "data.pt"
     torch.save(dict(model=model.state_dict(), std=3., mean=-2.), ckpt)
@@ -540,6 +542,16 @@ def test_strict_checkpoint_observations_and_mae(tmp_path):
     assert worst["Fa"]["error"] == pytest.approx(-1)
     assert worst["E"]["error"] == pytest.approx(-1)
     assert worst["Fa"]["axis"] in "xyz"
+    assert " > 0.1  worst residual -1 on frame 1" in _summary(r)
+    # The failed budget and MAE agree to five significant digits. The largest
+    # residual is on a different frame than the symmetry control.
+    value = r["metrics"]["force_mae"]
+    limit = float(np.nextafter(value, 0.))
+    tight = assess(EXAMPLE, **kw, all_frames=True, control_indices=[0], limits={"force_mae": limit})
+    text = _summary(tight)
+    assert text.count("force_mae=") == 1 and f"Exceeded  force_mae={value} > {limit}" in text
+    assert f"worst residual -1 on frame 1  atom {worst['Fa']['atom']} {worst['Fa']['axis']}" in text
+    assert "Symmetry  frame 0" in text
     s = assess(EXAMPLE, **kw, limits={"force_mae": 1e-10, "symmetry_Fa": 1e-9})
     assert s["status"] == "pass"
     assert s["sample"]["graphs_sha256"] != r["sample"]["graphs_sha256"]
@@ -1450,6 +1462,7 @@ def test_label_stream_keeps_unprobed_errors_and_separates_each_control(tmp_path)
 
 
 def test_periodic_assessment_measures_tensor_labels_and_rotates_the_cell(tmp_path, monkeypatch, capsys):
+    from enerzyme.diagnostics.assessment import _summary
     from enerzyme.models.mp.stress import energy_forces_stress
     from enerzyme.data.neighbor_list import cutoff_neighbor_list
 
@@ -1475,6 +1488,7 @@ def test_periodic_assessment_measures_tensor_labels_and_rotates_the_cell(tmp_pat
     r = assess(EXAMPLE, **opts, reference_device="cpu", repeats=1, limits={"stress_mae": .04})
     assert r["status"] == "fail" and r["exceeded"] == ["stress_mae"]
     assert r["sample"]["label_witnesses"]["stress"] == dict(frame=1, component="xy", error=pytest.approx(-.9))
+    assert "worst residual -0.9 on frame 1  component xy" in _summary(r)
     assert r["metrics"]["stress_mae"] == pytest.approx(.05)
     assert r["metrics"]["device_stress"] == r["metrics"]["repeat_stress"] == 0.
     assert r["metrics"]["symmetry_stress"] < 1e-10 and r["metrics"]["median_ms"] > 0.
@@ -1957,7 +1971,9 @@ def test_single_device_loss_checks_repeats_without_timing_or_a_second_device():
                     mode="train", loss_weights={"Fa": 1.}, limits={"repeat_dL": 0})
     assert "device_dL" not in record["metrics"] and record["metrics"]["repeat_dL"] == 0
     assert "timing" not in record["sample"] and record["sample"]["training_gradients"]["repetitions"] == 2
-    assert not record["invalid"] and "Training gradient" in _summary(record)
+    text = _summary(record)
+    assert not record["invalid"] and "Training gradient repeat_dL" in text
+    assert "all compared components agree" in text and "Components over limit per comparison" in text
     with pytest.raises(ValueError, match="dataset"):
         assess(EXAMPLE, mode="train")
 
@@ -2065,7 +2081,10 @@ def test_fp64_training_control_uses_rounded_graph_and_supervised_loss(monkeypatc
     assert metrics["repeat_dL"] == metrics["device_dL"] == metrics["fp64_repeat_dL"] == 0.
     row = result["sample"]["training_gradients"]["fp64_dL"]
     assert row["frame"] == 1 and 0 < row["worst"]["error"] == metrics["fp64_dL"]
-    assert row["worst"]["name"] in _summary(result)
+    text = _summary(result)
+    assert row["worst"]["name"] in text and text.count("Training gradient ") == 1
+    for key in ("repeat_dL", "device_dL", "fp64_repeat_dL"):
+        assert f"{key}=0" in text
     assert all(p.grad is None for p in source.parameters())
 
 
