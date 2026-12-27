@@ -131,7 +131,7 @@ def _verify_inputs(guards, stored):
 
 
 def _signature(data):
-    return tuple((k, tuple(v.shape), str(v.dtype)) if torch.is_tensor(v)
+    return tuple((k, tuple(v.shape), v.stride(), str(v.dtype)) if torch.is_tensor(v)
                  else (k, repr(v)) for k, v in sorted(data.items()))
 
 
@@ -199,15 +199,18 @@ class TraceControl:
         return [order[self.layout[id(data)]] for data in graphs]
 
     def _build(self, data):
-        from ..precision_report import _prepare
+        from ..precision_report import _energy_forces, _prepare
 
-        inputs = _prepare(data, *self.fmt, None)
+        # Random poses use a matrix product which can change input strides.
+        # Capture the identity through the same preparation as those poses.
+        identity = torch.eye(3, dtype=torch.float64, device="cpu") if self.layout else None
+        inputs = _prepare(data, *self.fmt, identity)
         keys = tuple(k for k in sorted(inputs) if torch.is_tensor(inputs[k]))
         fixed = {k: x for k, x in inputs.items() if k not in keys}
 
         def run(*tensors):
             out = self.model(dict(fixed, **dict(zip(keys, tensors, strict=True))))
-            return out["E"], out["Fa"]
+            return _energy_forces(out, inputs["Ra"].shape)
 
         def arguments():
             return tuple(inputs[k].detach().clone().requires_grad_(k == "Ra") for k in keys)
@@ -244,6 +247,8 @@ class TraceControl:
                                   "Check JIT warm-up, custom kernels, branch changes or nondeterminism.")
 
     def compare(self, data, inputs):
+        from ..precision_report import _energy_forces
+
         signature = self.layout[id(data)] if self.layout else _signature(data)
         if signature not in self.cache:
             # A size limit keeps a long, heterogeneous trajectory from
@@ -254,7 +259,7 @@ class TraceControl:
         program = self.cache[signature]
         args = [inputs[k].detach().clone() for k in program.keys]
         out = self.model(inputs)
-        actual = out["E"], out["Fa"]
+        actual = _energy_forces(out, data["Ra"].shape)
         with torch.no_grad():
             try:
                 result, *current, labels = program.low(*(x.clone() for x in args))

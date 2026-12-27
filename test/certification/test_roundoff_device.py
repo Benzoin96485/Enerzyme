@@ -27,6 +27,52 @@ class Polynomial(torch.nn.Module):
         return dict(E=e, Fa=-torch.autograd.grad(e.sum(), x)[0])
 
 
+@pytest.mark.parametrize("method", ["roundoff", "vjp", "trace"])
+@pytest.mark.parametrize("broken", [
+    lambda e, f: dict(E=e, Fa=f[:0]),
+    lambda e, f: dict(E=e, Fa=f.sum(0, keepdim=True)),
+    lambda e, f: dict(E=e.expand(len(f)), Fa=f),
+    lambda e, f: dict(E=e[:, None].expand(-1, 2), Fa=f[..., None]),
+    lambda e, f: dict(E=e),
+    lambda e, f: dict(Fa=f),
+])
+def test_incomplete_outputs_cannot_pass_a_force_budget(method, broken):
+    class Broken(Polynomial):
+        def forward(self, data):
+            out = super().forward(data)
+            return broken(out["E"], out["Fa"])
+
+    with pytest.raises(ValueError, match="E and Fa tensor|per atom per member"):
+        certify(Broken().eval(), PAIR, method=method)
+
+
+def test_roundoff_preserves_member_axis_and_rejects_packed_input_as_one_molecule():
+    class Members(Polynomial):
+        def forward(self, data):
+            out = super().forward(data)
+            return dict(E=out["E"][:, None].expand(-1, 2), Fa=out["Fa"][..., None].expand(-1, -1, 2))
+
+    model = Members().eval()
+    assert certify(model, PAIR, method="roundoff").status == "observed"
+    with pytest.raises(ValueError, match="single molecule"):
+        certify(model, dict(PAIR, N=[1, 1]), method="roundoff")
+
+
+def test_low_level_roundoff_checks_each_structure_in_a_packed_input():
+    class Packed(Polynomial):
+        def forward(self, data):
+            x = data["Ra"]
+            e = (self.p*x.square()).sum(1)
+            return dict(E=e, Fa=-torch.autograd.grad(e.sum(), x)[0])
+
+    inputs = dict(Ra=torch.tensor(PAIR["Ra"]), N=[1, 1])
+    analyze_roundoff(Packed().eval(), inputs, compare_device="cpu")
+    with pytest.raises(ValueError, match="per atom per member"):
+        analyze_roundoff(Polynomial().eval(), inputs, compare_device="cpu")
+    with pytest.raises(ValueError, match="per atom per member"):
+        analyze_roundoff(Polynomial().eval(), dict(inputs, N=[]))
+
+
 def test_repeated_observations_have_separate_scope_and_leave_cpu_proof_unchanged():
     model = Polynomial().eval()
     original = certify(model, PAIR, method="roundoff", elementary_units=4)

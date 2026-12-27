@@ -44,7 +44,7 @@ def execute(model, data, device, repeats):
     from .....certification.inputs import model_digest
     from ...calibration import _copy_model
     from ...precision_tables import _pin_lookups
-    from ..precision_report import _fixed_execution
+    from ..precision_report import _energy_forces, _fixed_execution
 
     info = comparison_target(device, repeats)
     dev = torch.device(info["location"])
@@ -61,13 +61,12 @@ def execute(model, data, device, repeats):
             inputs = {k: v.detach().to(device=dev, copy=True) if torch.is_tensor(v) else deepcopy(v)
                       for k, v in data.items()}
             inputs["Ra"].requires_grad_()
-            prediction = replica(inputs)
+            energy, force = _energy_forces(replica(inputs), data["Ra"].shape, data.get("N"))
             pair = []
             # The caller verifies the energy format against the CPU trace.
-            for field, allowed in (("E", (torch.float32, torch.float64)), ("Fa", (data["Ra"].dtype,))):
-                out = prediction[field]
-                if (not torch.is_tensor(out) or out.device != dev or out.dtype not in allowed
-                        or not torch.isfinite(out).all()):
+            for field, out, allowed in (("E", energy, (torch.float32, torch.float64)),
+                                        ("Fa", force, (data["Ra"].dtype,))):
+                if out.device != dev or out.dtype not in allowed or not torch.isfinite(out).all():
                     raise ValueError(f"Expected finite {field} in the requested device and format.")
                 pair.append(out.detach().to(device="cpu", copy=True))
             outputs.append(tuple(pair))
@@ -78,13 +77,13 @@ def execute(model, data, device, repeats):
 
 def promoted_observation(model, data):
     """Measure a promoted CPU run on the actual bits of the trace inputs."""
-    from ..precision_report import _fixed_execution, _promoted, _promoted_inputs
+    from ..precision_report import _energy_forces, _fixed_execution, _promoted, _promoted_inputs
 
     with _fixed_execution():
         copy, info = _promoted(model)
         fingerprint = _state(copy)
-        out = copy(_promoted_inputs(data))
-        values = tuple(out[k].detach().clone() for k in ("E", "Fa"))
+        out = _energy_forces(copy(_promoted_inputs(data)), data["Ra"].shape, data.get("N"))
+        values = tuple(t.detach().clone() for t in out)
         if any(t.dtype != torch.float64 or t.device.type != "cpu" or not torch.isfinite(t).all() for t in values):
             raise ValueError("Expected finite FP64 energies and forces from the promoted CPU control.")
         if _state(copy) != fingerprint:

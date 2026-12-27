@@ -309,6 +309,26 @@ def test_low_precision_agreement_cannot_hide_a_specialized_host_read(read):
         certify(HiddenBranch().eval(), DATA, method="sampled", pairs=2, fp64_mode="trace", compare_fp64=True)
 
 
+def test_trace_matches_actual_input_strides_for_streams_and_rotated_poses():
+    from enerzyme import certify_frames
+
+    class LayoutBranch(LiteralSpring):
+        def forward(self, inputs):
+            x = inputs["Ra"]
+            c = 1. if x.is_contiguous() else 3.
+            k = (self.scale.new_ones(())*c + 2**26) - 2**26
+            energy = (k*x.square()).sum().reshape(1)
+            return dict(E=energy, Fa=-torch.autograd.grad(energy.sum(), x)[0])
+
+    model = LayoutBranch().eval()
+    other = dict(DATA, Ra=torch.tensor(DATA["Ra"]).T.contiguous().T)
+    stream = certify_frames(model, [DATA, other, other], method="trace", reuse_trace=True)
+    assert [r.checks["Fa"]["frobenius"] for r in stream] == [2., 6., 6.]
+    # The rotated coordinates are contiguous, even when the source was strided.
+    sample = certify(model, other, method="sampled", pairs=2, compare_fp64=True, fp64_mode="trace")
+    assert sample.checks["fp64_Fa"]["max"] == pytest.approx(2.)
+
+
 def test_offline_stream_recaptures_a_changed_branch_and_reuses_only_checked_layouts():
     from enerzyme import certify_frames
 
