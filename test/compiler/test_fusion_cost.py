@@ -421,6 +421,42 @@ def test_recalibrate_legacy_profiles_without_input_precision_or_parameter_mask(f
     assert not any(r["selected"] for r in step(net, data)[1])
 
 
+@pytest.mark.parametrize("training", [True, False])
+def test_replay_binds_structure_count_without_reading_segment_values(training):
+    net = _indexed_replay().train(training).requires_grad_(training)
+    packed = make_batch(random_molecules(1542, [6, 3]), torch.float32)
+    whole = dict(packed, N=[9], batch_seg=torch.zeros(9, dtype=torch.long), Q=packed["Q"][:1], S=packed["S"][:1])
+    key = _replay_record(net, whole, "indexed_cg")
+    assert key["structures"] == 1
+    assert any(e["selected"] for e in step(net, whole)[1])
+    # Same coordinates, topology, atom and edge counts, different readout.
+    assert not any(e["selected"] for e in step(net, packed)[1])
+    key = _replay_record(net, packed, "indexed_cg")
+    assert key["structures"] == 2
+    policy = net.layer_plan.policy
+    assert any(e["selected"] for e in step(net, dict(packed, N=torch.tensor([6, 3])))[1])
+    for n in (9, None):
+        _, events = step(net, dict(packed, N=n))
+        row, = [e for e in events if e["workload"]["operations"] == ["indexed_cg"]]
+        assert row["reason"] == "incomplete calibration key" and not row["selected"]
+        assert row["workload"]["structures"] is None
+        assert not policy.decide(row["target"], row["workload"], 0)[0]
+    old = dict(key)
+    del old["structures"]
+    with pytest.warns(UserWarning, match="Recalibrate"):
+        legacy = FusionPolicy(profile(record(workload=old)), expected_calls=100)
+    assert not legacy.decide(target("cpu"), old, 0)[0]
+    assert not legacy.decide(target("cpu"), key, 0)[0]
+
+
+def test_unresolved_segment_count_does_not_create_a_record():
+    data = batch(6)
+    del data["N"]
+    result = calibrate_layers(build("schnet").train(), data, repeats=3)
+    assert not result["records"]
+    assert {r["reason"] for r in result["skipped"]} == {"incomplete calibration key"}
+
+
 def test_binding_radial_precision_after_compilation_rebuilds_workload():
     from enerzyme.models.mp.fusion_cost import program_signature
     from enerzyme.models.mp.precision_core import bind_precision_spans
@@ -618,6 +654,24 @@ def test_local_kernels_follow_policy_without_mutating_layers(arch, rule):
     assert not events
     torch.testing.assert_close(plain, ref, rtol=2e-4, atol=2e-3)
     assert not any(getattr(m, "fused_pairs", False) or getattr(m, "use_fused_rbf", False) for m in model.modules())
+
+
+@pytest.mark.parametrize("training", [True, False])
+def test_default_zero_targets_never_supply_missing_predictions(training):
+    from enerzyme.models.mp.calibration import LOSS_FIELDS, _split_labels
+    from enerzyme.models.mp.precision import compile_precision
+
+    net = _indexed_replay().train(training)
+    assert type(net.post_sequence[-1]).__name__ == "ForceLayer"
+    del net.post_sequence[-1]
+    data = batch(6)
+    data.update(E=torch.zeros(1), E_per_atom=torch.zeros(1), Fa=torch.full_like(data["Ra"], 42.), stress=torch.eye(3))
+    fields, terms = _split_labels(data, None)
+    assert terms is None and not fields.keys() & set(LOSS_FIELDS)
+    for check in (calibrate_layers, compile_precision):
+        with pytest.raises(ValueError, match="energy and force outputs"):
+            check(net, data, max_variants=1)
+    assert data["Fa"].eq(42).all()
 
 
 def test_calibration_validates_loss_on_each_graph_and_at_execution_precision():

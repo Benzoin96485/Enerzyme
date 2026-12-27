@@ -213,8 +213,6 @@ class _Probe:
             before_backward=trace.before_backward if trace else None,
             targets=self.targets[promote],
         )
-        if not {"E", "Fa"} <= out.keys():
-            raise ValueError("precision calibration needs energy and force outputs")
         layout = {k: (v.shape, v.dtype) for k, v in out.items() if torch.is_tensor(v)}
         snapshot = _snapshot(net, out, extra_outputs=("Ea", "Qa", "Q"))
         gradients = {k: (v.shape, v.dtype) for k, v in snapshot[1].items()}

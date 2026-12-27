@@ -23,6 +23,7 @@ from pathlib import Path
 import torch
 
 from .backend_precision import matmul_precision
+from .ops import batch_size_from_counts
 
 
 FORMAT = 1
@@ -43,6 +44,13 @@ def workload_inputs(model, fields):
     ra, cell, offsets = fields.get("Ra"), fields.get("cell"), fields.get("offsets")
     dtype = ra.dtype if torch.is_tensor(ra) else None
     inputs = dict(input_dtype=str(dtype) if dtype is not None else None)
+    if dtype is not None:
+        # Match structure_sum. A scalar N may count the atoms of a packed
+        # batch. Never read device segment IDs to infer a missing size.
+        size = batch_size_from_counts(fields.get("N"))
+        if size is None and fields.get("batch_seg") is None and fields.get("batch") is None:
+            size = int(bool(ra.numel()))
+        inputs["structures"] = size
     if (boundary := getattr(model, "_precision_after_geometry", None)) is not None:
         inputs["graph_after_geometry"] = str(boundary.dtype)
     if torch.is_tensor(offsets):
@@ -368,7 +376,11 @@ def _row_workload(key):
 def _incomplete_key(key):
     # Full-model records carry 'frozen'. A FP32 internal tensor can come
     # from FP64 geometry, even with no parameters requiring gradients.
-    return "frozen" in key and ("input_dtype" not in key or (not key["frozen"] and "parameter_grad" not in key))
+    return "frozen" in key and (
+        "input_dtype" not in key
+        or (key["input_dtype"] is not None and type(key.get("structures")) is not int)
+        or (not key["frozen"] and "parameter_grad" not in key)
+    )
 
 
 class FusionPolicy:
@@ -461,7 +473,7 @@ class FusionPolicy:
             cost = estimate(row, comparisons=count)
             self.records.append((deepcopy(row["target"]), deepcopy(row["workload"]), row["verified"], cost))
         if any(_incomplete_key(key) for _, key, *_ in self.records):
-            warnings.warn("Older fusion records lack the input precision or parameter gradient mask. "
+            warnings.warn("Fusion records lack the input precision, structure count or parameter gradient mask. "
                           "Recalibrate to use those workloads.", stacklevel=2)
         # The graph ID only narrows the lookup. Target, workload and
         # duplicate checks still happen in decide().
@@ -539,10 +551,10 @@ class FusionPolicy:
     def decide(self, device, workload, workspace, *, node_local=False, edge_kernel=False):
         if workspace > self.workspace_bytes:
             return False, "workspace budget", None
-        if self._trial is not None:
-            return self._trial == workload, "calibration", None
         if _incomplete_key(workload):
             return False, "incomplete calibration key", None
+        if self._trial is not None:
+            return self._trial == workload, "calibration", None
         graph = workload.get("graph_id")
         indexed = isinstance(graph, str) and hasattr(self, "_graph_records")
         rejected = self._graph_rejections.get(graph, ()) if indexed else getattr(self, "rejections", ())

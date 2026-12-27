@@ -146,9 +146,11 @@ def _targets(terms, device, dtype, batch):
 
 def _split_labels(batch, weights):
     """Keep labels out of the network and round from source independently for each precision."""
-    if not weights:
-        return batch, None
+    # The layer pipeline also returns unchanged input fields. A label must
+    # never stand in for a missing prediction, even with zero targets.
     inputs = {k: v for k, v in batch.items() if k not in LOSS_FIELDS}
+    if not weights:
+        return inputs, None
     if not all(torch.is_tensor(batch.get(k)) and not batch[k].is_complex() and batch[k].dtype != torch.bool
                for k in map(loss_label, weights)):
         raise ValueError("Supply real label tensors for every requested training loss in each batch.")
@@ -189,6 +191,8 @@ class DisconnectedLoss(ValueError):
 
 def _force_step(net, fields, stress, reduction="mean", *, before_backward=None, targets=None):
     out = _stress_output(net, fields) if stress else net(fields)
+    if not torch.is_tensor(out.get("E")) or not torch.is_tensor(out.get("Fa")):
+        raise ValueError("Calibration requires a model with energy and force outputs")
     if net.training:
         parts = iter(_loss_terms(out, stress, reduction, targets).values())
         loss = next(parts)
@@ -601,8 +605,6 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         del high
     with trace_fusions() as candidates:
         _, _, ref = step(None, True)
-    if not {"E", "Fa"}.issubset(ref[0]):
-        raise ValueError("Calibration requires a model with energy and force outputs")
     warm_ref, original = controls(None, ref, strict)
     report["reference_controls"] = original
     report["reference_repeat_verified"] = original["verified"]
@@ -691,7 +693,7 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         if key in seen:
             continue
         seen.append(key)
-        if info["workspace_bytes"] > budget:
+        if info["workspace_bytes"] > budget or info["reason"] == "incomplete calibration key":
             report["skipped"].append(info)
             continue
         if max_search_calls is not None:

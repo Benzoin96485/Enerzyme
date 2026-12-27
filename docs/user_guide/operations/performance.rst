@@ -569,16 +569,35 @@ model makes that record ineligible. An ordinary optimizer update that
 preserves the mask keeps it eligible. This does not certify the new
 weight values. Recheck representative checkpoints.
 
-**Recalibrate profiles that lack input precision**, even for frozen
-models. The same FP32 block can receive features computed from FP32 or
-FP64 coordinates. The workload records the input dtype and any explicit
+**Recalibrate whole-model profiles without input precision or a
+structure count**, even for frozen models. The same FP32 block can
+receive features computed from FP32 or FP64 coordinates. The workload records the input dtype and any explicit
 cast after geometry. For trainable models it also needs the full
 ``parameter_grad`` mask. An incomplete older record cannot authorize a
 rewrite. Ordinary named configurations and checkpoint tensors stay
 unchanged. Binding local precision spans rebuilds the layer plan and
 checks the new program identity before selecting any rewrite.
 
-For a small counterexample, use ``indexed_channels.yaml``, initialization
+For a packed input pass ``N`` as a vector of atom counts, one entry per
+structure. A scalar total and ``batch_seg`` alone do not give a batch size
+without reading tensor values. In that case the policy reports
+``incomplete calibration key``. For a single structure with no segment
+array, omitting ``N`` is fine. Labels ``E``, ``E_per_atom``, ``Fa`` and
+``stress`` are withheld even when using zero targets. A pipeline without
+a force prediction must not pass calibration by echoing input labels.
+
+This matters even with identical coordinates and edges. With
+``indexed_channels.yaml`` and seed 1542, take the two groups from
+``random_molecules(1542, [6, 3])`` and shift the second along the first
+axis by 12 Å. A single CPU thread on both PyTorch stacks gave a largest
+scaled gradient error of :math:`1.79\times10^{-7}` for ``packed_cg`` when
+the readout pooled one energy. Pooling two energies gave
+:math:`2.75\times10^{-7}` under the same mean squared loss on energies
+and forces. The first measurement cannot authorize the second at a
+budget of :math:`2\times10^{-7}`. Matching the number of structures
+still leaves the actual partition, geometries and labels to validate.
+
+To see why the gradient mask matters, use ``indexed_channels.yaml``, initialization
 seed 1542, and a nine-atom graph from ``random_molecules(1542, [9])``.
 On a single Xeon 8260 thread, calibrating with just the last energy
 bias trainable selected ``indexed_cg`` at tolerance :math:`10^{-7}`.
