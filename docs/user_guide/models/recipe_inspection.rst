@@ -91,7 +91,9 @@ for each run, and repeats the dropout seed.
 
 The :download:`complete script <../../../example/compiler/verify.py>`
 checks energy, force, the set of participating parameters and their
-gradients under an energy-plus-force loss. This exercises mixed derivatives.
+gradients under an energy-plus-force loss and a force-only loss. The
+second check requires a nonzero mixed derivative signal. If it is missing,
+check the force path and choose coordinates inside your interaction range.
 Its three-atom FP64 example is a smoke test. Add rotated and translated
 structures, disconnected atoms, boundary distances, periodic images where
 applicable, deployment precision and representative training batches before

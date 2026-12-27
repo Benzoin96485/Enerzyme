@@ -56,6 +56,7 @@ Historical measurements under `test/fixtures` retain their original commands and
 
 | Former file under `scripts/` | Installed entry point |
 | --- | --- |
+| `audits/audit_recipe_roundoff.py` | [`enerzyme certify <source> --method roundoff`](../docs/user_guide/models/recipe_numerics.rst) on a chosen graph or `enerzyme audit roundoff` on synthetic inputs |
 | `audit_coverage.py`, `audit_recipe_migration.py`, `audit_recipe_search.py` | `enerzyme audit coverage`, `enerzyme audit migration`, `enerzyme audit search` |
 | `check_compiled_forces.py`, `check_e3nn_dispatch.py` | `enerzyme audit forces`, `enerzyme audit e3nn` |
 | `calibrate_periodic_mesh.py`, `calibrate_layers.py` | `enerzyme audit mesh`, `enerzyme calibrate` |

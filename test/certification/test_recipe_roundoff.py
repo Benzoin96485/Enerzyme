@@ -699,17 +699,29 @@ def test_interval_overlap_is_not_a_tie_and_subnormal_error_is_charged():
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_lowered_network_pair(dtype):
-    from scripts.audits.audit_recipe_roundoff import audit
+    from pathlib import Path
 
+    from enerzyme.certification import molecular_graph
+    from enerzyme.models.mp.recipe import load_recipe
+    from example.compiler.verify import build
+
+    recipe = load_recipe(Path(__file__).resolve().parents[2] / "example/compiler/first_network.yaml")
+    data = molecular_graph(dict(Za=[8, 1, 6, 7], Ra=[
+        [.14, .67, .25], [1.41, .25, .17], [.25, 1.52, .5], [.15, .2, 1.44]]))
+    data = {k: v.to(dtype) if torch.is_tensor(v) and v.is_floating_point() else v for k, v in data.items()}
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(105)
+        a, b = [build(recipe, optimize, dtype).eval() for optimize in (False, True)]
+    b.load_state_dict(a.state_dict(), strict=True)
     precision = flint.ctx.prec
-    plain, optimized = audit("first", dtype=dtype, elementary_units=4, split_vjp=True)
+    reports = [analyze_roundoff(net, data, elementary_units=4, split_vjp=True) for net in (a, b)]
     assert flint.ctx.prec == precision
-    for row in (plain, optimized):
+    for row in reports:
         _check(row)
         assert row["observed"]["Fa"]["frobenius"] > 0
-    assert plain["operations"] != optimized["operations"]
-    assert optimized["observed_order_difference"]["Fa"] <= sum(
-        r["propagated"]["Fa"]["frobenius"] for r in (plain, optimized))
+    assert reports[0]["operations"] != reports[1]["operations"]
+    fa, fb = [net(dict(data, Ra=data["Ra"].clone().requires_grad_()))["Fa"] for net in (a, b)]
+    assert (fa.double()-fb.double()).norm() <= sum(r["propagated"]["Fa"]["frobenius"] for r in reports)
 
 
 def test_diagonal_permutation_and_index_offsets_keep_storage_aliases():

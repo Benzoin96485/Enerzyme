@@ -6,18 +6,12 @@ import torch
 
 from enerzyme.models.ff import build_model
 from enerzyme.models.mp.recipe import load_recipe
+from enerzyme.models.presets.recipe import _standalone_params
 
 
-def build(spec, optimize):
-    settings = dict(
-        dim_embedding=spec["channels"],
-        num_rbf=spec["num_rbf"],
-        cutoff_sr=spec["cutoff"],
-        max_Za=94,
-        recipe=spec,
-        optimize=optimize,
-    )
-    return build_model("recipe", build_params=settings, verbose=0).double().train()
+def build(spec, optimize, dtype=torch.float64):
+    settings = _standalone_params(spec, optimize=optimize)
+    return build_model("recipe", build_params=settings, verbose=0).to(dtype).train()
 
 
 def evaluate(model):
@@ -25,7 +19,7 @@ def evaluate(model):
     i, j = torch.where(~torch.eye(3, dtype=torch.bool))
     batch = dict(
         Ra=torch.tensor([[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]],
-                        dtype=torch.float64, requires_grad=True),
+                        dtype=next(model.parameters()).dtype, requires_grad=True),
         Za=torch.tensor([8, 1, 1]),
         idx_i=i,
         idx_j=j,
@@ -34,10 +28,23 @@ def evaluate(model):
     )
     torch.random.default_generator.manual_seed(17)  # Same dropout mask for both passes.
     out = model(batch)
-    loss = out["E"].square().mean() + out["Fa"].square().mean()
-    loss.backward()
-    gradients = {key: p.grad for key, p in model.named_parameters() if p.grad is not None}
-    return out["E"].detach(), out["Fa"].detach(), gradients
+
+    def gradients(loss, *, retain_graph=False):
+        model.zero_grad(set_to_none=True)
+        if loss.requires_grad:
+            loss.backward(retain_graph=retain_graph)
+        grads = {key: p.grad for key, p in model.named_parameters() if p.grad is not None}
+        if not torch.isfinite(loss) or not all(torch.isfinite(g).all() for g in grads.values()):
+            raise ValueError("Non-finite loss or parameter gradient.")
+        return grads
+
+    # An energy bias alone can make the joint loss look differentiable.
+    force_loss = out["Fa"].square().mean()
+    force_grads = gradients(force_loss, retain_graph=True)
+    if not any(g.any() for g in force_grads.values()):
+        raise ValueError("No force-loss gradient. Check the force path and use a geometry with active neighbors.")
+    joint_grads = gradients(out["E"].square().mean() + force_loss)
+    return out["E"].detach(), out["Fa"].detach(), joint_grads, force_grads
 
 
 def verify(path):
@@ -49,9 +56,9 @@ def verify(path):
         optimized.load_state_dict(reference.state_dict(), strict=True)
         expected = evaluate(reference)
         actual = evaluate(optimized)
-    assert expected[2] and expected[2].keys() == actual[2].keys()
     torch.testing.assert_close(actual, expected, rtol=1e-7, atol=1e-8)
-    print(f"{path} passed for E, Fa and {len(actual[2])} parameter gradients")
+    print(f"{path} passed for E, Fa and parameter gradients "
+          f"({len(actual[2])} joint, {len(actual[3])} force only)")
 
 
 if __name__ == "__main__":

@@ -234,15 +234,34 @@ real data.
    enerzyme audit roundoff schnet --backend both --elementary-units 4 \
      --adjoint-block-size 32 > schnet.jsonl
 
-From a source checkout, the first command below compares the plain
-and optimized schedules in :doc:`recipe_tutorial`. The second includes
-a larger SchNet control and the pinned EquiformerV3 example, which can
-take several minutes on one CPU core.
+For a new recipe, start with the force-loss comparison in
+:doc:`recipe_inspection`. Then use the same ``certify`` command
+with your own coordinates. Here we select one pose, keep the weights
+fixed and ask how much the saved forward values and the subsequent
+backward calculation contribute to the force error.
 
 .. code-block:: bash
 
-   python -m scripts.audits.audit_recipe_roundoff --dtype float32
-   python -m scripts.audits.audit_recipe_roundoff --models first schnet v3 --elementary-units 4 --split-vjp
+   printf '%s\n' '{"Za":[8,1,1],"Ra":[[0,0,0],[0.96,0,0],[-0.24,0.93,0]]}' > water.json
+   enerzyme certify example/compiler/first_network.yaml --init-seed 105 \
+     --dtype float32 --dataset water.json --method roundoff --split-vjp \
+     --elementary-units 4 --json
+
+On a single CPU thread with PyTorch 2.13, the force error on these
+three atoms had Frobenius norm :math:`1.84\times10^{-8}`. The forward
+and backward gaps were :math:`1.45\times10^{-8}` and
+:math:`1.28\times10^{-8}`. The two error vectors can partly cancel.
+Adding their norms gives an upper bound. The complete conditional
+rounding bound, :math:`8.26\times10^{-6}`, is much looser. If that
+bound exceeds your budget, inspect the observed gap before rejecting
+the new recipe.
+
+For a trained model, replace ``--init-seed 105`` with
+``--checkpoint model.pt``. Check the two gaps under
+``evidence.saved_forward``. A small backward gap leaves the error in
+the saved values open. Try another pose or another dtype before
+changing the backward implementation. The script that used preset
+labels ``first``, ``schnet`` and ``v3`` has been retired.
 
 For your own model use an eager, deterministic evaluation with gradients
 enabled, all floating inputs and tensors in the same CPU FP32 or FP64
