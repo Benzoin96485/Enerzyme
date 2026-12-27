@@ -366,10 +366,15 @@ Code 0 means the available records agree. Inspect the verdicts and
   training IDs can arise from resampling. When an ID appears in
   **both** splits, ``model.fit.train_valid_overlap`` counts it once.
   The assessment requests review and the script withholds the summary.
-* ``tensors_within_pairs`` distinguishes a fixed-weight intervention
-  (``shared``) from pairs with different tensors (``different``).
-  The script declines to pool these or reuse weights across pair IDs.
-  Different tensor digests alone cannot establish independent fitting.
+* ``tensors_within_pairs`` reports whether all evaluation tensors
+  match. Check ``pairs[ID].same_parameters`` and ``same_buffers``
+  separately. For example, changing only a running variance is a valid
+  intervention. Giving it a new seed label does not create another fit.
+  The script withholds the summary if a nonempty parameter set is
+  reused across IDs, or if pairs mix shared tensors, buffer changes
+  and refits. Older reports can lack separate digests. Check for
+  ``parameter_identity`` in ``unverified``. Even distinct parameter
+  values do not establish independent fitting.
   Use ``median_ms`` on unlabeled inputs for timing. Label-error
   measurements require the corresponding targets.
 * Preserve the source ``index`` array when exporting an NPZ subset.
@@ -538,6 +543,43 @@ and ``paired.py`` withholds that comparison. Load the intended checkpoint
 with its dtype and device at the start to bind the right metadata.
 A matching digest alone cannot establish which frames a third party
 used for training.
+
+Separate model drift from arithmetic drift
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A fixed seed can still yield different tensors. Compare reports before
+attributing a difference to the GPU or compiler.
+
+.. code-block:: python
+
+   for field in ("program_sha256", "parameters_sha256", "buffers_sha256"):
+       print(field, a["model"][field] == b["model"][field])
+
+On compatible runs, ``comparison.same_tensors`` reports the last two
+matches. Older reports may only have ``model.tensors_sha256``, which
+combines the parameters and effective evaluation buffers. Each digest
+includes names, shapes, dtypes and values. It does not identify the
+order of arithmetic or establish that two programs use the same equations.
+Keep training masks, graphs, targets and units fixed too.
+
+In a CPU rerun of 111 definitions with seed 105, 110 FP32 and 108 FP64
+models had matching evaluation tensors on both software stacks. In all
+four mismatches the trainable values matched. Two FP64 GRACE variants
+differed in coupling coefficients near machine precision. Both Geodite
+runs differed in an ASE table. At indices 97 through 100 the entries
+were 0.2 Å with ASE 3.24.0 and 2.0 Å with ASE 3.27.0. Treat these as
+placeholders for missing radii. The two ordinary test structures did
+not use these indices. Replacing one index by 97 in a synthetic input
+exposed an order-one scaled discrepancy. Loading the same full state
+restored matching digests and reduced that discrepancy below
+:math:`6\times10^{-13}` across the measured outputs and loss gradients.
+The chemical validity of the table requires independent evidence.
+
+When testing a buffer change, keep the units fixed. A different
+normalization alone can appear to improve the fit. The comparison
+requires identical conversions for the same program, options and
+nonempty set of parameter values, even when a buffer changed.
+Compare different fits using the conversions from their own training.
 
 .. _recipe-energy-objective:
 

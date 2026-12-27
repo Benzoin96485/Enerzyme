@@ -1306,13 +1306,20 @@ def compare_assessments(baseline, candidate):
     # Distinct fits can need distinct conversions. Changing the units of
     # one fixed predictor cannot establish a smaller error.
     a, b = baseline.get("model", {}), candidate.get("model", {})
-    identity = ("architecture", "tensors_sha256")
+    identity = ("architecture",)
+    same_weights = a.get("tensors_sha256") and a["tensors_sha256"] == b.get("tensors_sha256")
     if a.get("program_sha256") and b.get("program_sha256"):
         identity += ("program_sha256", "options_sha256")
+        # A buffer edit can leave the predictor unchanged. Keep the units
+        # fixed when comparing the same program and nonempty parameter set.
+        params = a.get("parameters_sha256")
+        if (a.get("options_sha256") and params and params != sha256().hexdigest()
+                and params == b.get("parameters_sha256")):
+            same_weights = True
     else:  # Earlier reports identify the definition by its configuration.
         identity += ("config_sha256", "ff_id", "block_backend", "test_mode")
     conversions = ("energy_scale", "energy_shift") if "energy_mae_per_atom" in baseline["metrics"] else ("energy_scale",)
-    if (baseline["metrics"] and a.get("tensors_sha256") and all(a.get(k) == b.get(k) for k in identity)
+    if (baseline["metrics"] and same_weights and all(a.get(k) == b.get(k) for k in identity)
             and any(baseline.get(k) != candidate.get(k) for k in conversions)):
         raise ValueError("Use the same --energy-scale and --energy-shift for the same model and weights.")
     # Only a shared program gives parameter names the same meaning. Older
@@ -1337,8 +1344,13 @@ def compare_assessments(baseline, candidate):
     left, right = checks(baseline), checks(candidate)
     changes = {k: [left.get(k), right.get(k)] for k in sorted(left.keys() | right.keys())
                if left.get(k) != right.get(k)}
-    return dict(baseline=baseline["status"], candidate=candidate["status"], candidate_minus_baseline=delta,
-                changed_checks=changes, parameter_change=candidate["trainable_parameters"] - baseline["trainable_parameters"])
+    result = dict(baseline=baseline["status"], candidate=candidate["status"], candidate_minus_baseline=delta,
+                  changed_checks=changes, parameter_change=candidate["trainable_parameters"] - baseline["trainable_parameters"])
+    # Equal counts or a shared seed do not imply equal parameters. Older
+    # schema-1 reports only identify their combined evaluation tensors.
+    if all(a.get(k) and b.get(k) for k in ("parameters_sha256", "buffers_sha256")):
+        result["same_tensors"] = {k: a[k + "_sha256"] == b[k + "_sha256"] for k in ("parameters", "buffers")}
+    return result
 
 
 def add_arguments(subparsers):
@@ -1605,6 +1617,9 @@ def _summary(report):
     if "comparison" in report:
         diff = report["comparison"]
         lines.append(f"Baseline {diff['baseline']}  change in parameter count {diff['parameter_change']:+,}")
+        if "same_tensors" in diff:
+            lines.append("Tensor comparison  " + "  ".join(
+                f"{k}={'same' if same else 'changed'}" for k, same in diff["same_tensors"].items()))
         for name, (old, new) in diff["changed_checks"].items():
             lines.append(f"  {name}  {old} -> {new}")
         if diff["candidate_minus_baseline"]:

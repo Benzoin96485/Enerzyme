@@ -443,25 +443,46 @@ def _aux_inputs(data, z):
     return graph
 
 
-def model_digest(model):
-    """Include the effective evaluation tables, even on a cold copy."""
+def model_digest(model, *, parts=None):
+    """Include effective lookup values, even on a cold or invalidated cache.
+
+    Static reports can distinguish parameter changes from evaluation-table
+    drift without reading large device tensors back to the host twice.
+    """
     from ..models.mp.precision_tables import evaluation_buffers
 
-    return tensor_digest([*model.named_parameters(), *evaluation_buffers(model)])
+    parameters = list(model.named_parameters())
+    items = [*parameters, *evaluation_buffers(model)]
+    if parts is None:
+        return tensor_digest(items)
+    weights, buffers = sha256(), sha256()
+    names = {name for name, _ in parameters}
+    digest = _tensor_digest(items, lambda name: weights if name in names else buffers)
+    parts.update(parameters_sha256=weights.hexdigest(), buffers_sha256=buffers.hexdigest())
+    return digest
 
 
 def tensor_digest(items):
     """Fingerprint actual values, rejecting non-finite weights or numerical tables."""
+    return _tensor_digest(items, None)
+
+
+def _tensor_digest(items, partition):
     import torch
 
     h = sha256()
     for name, value in sorted(items):
-        h.update(repr((name, tuple(value.shape), str(value.dtype))).encode())
-        data = value.detach().cpu().contiguous().reshape(-1)
+        header = repr((name, tuple(value.shape), str(value.dtype))).encode()
+        data = value.detach().cpu().resolve_conj().resolve_neg().contiguous().reshape(-1)
         if (data.is_floating_point() or data.is_complex()) and not torch.isfinite(data).all():
             raise ValueError(f"Non-finite tensor values for {name}.")
-        raw = data.view(torch.uint8)
-        h.update(raw.numpy())
+        raw = data.view(torch.uint8).numpy()
+        h.update(header)
+        h.update(raw)
+        if partition is not None:
+            part = partition(name)
+            part.update(header)
+            part.update(raw)
     return h.hexdigest()
 
 

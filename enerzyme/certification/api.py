@@ -445,7 +445,10 @@ def _metadata(model, data, checked_digest=None):
         meta.update(architecture=model._preset_source[0],
                     block_backend="recipe" if hasattr(model, "block_recipe") else "native",
                     core=type(model).__name__)
-    digest = (checked_digest or model_digest)(model)
+    if data is None:
+        digest = model_digest(model, parts=meta)
+    else:
+        digest = (checked_digest or model_digest)(model)
     meta["tensors_sha256"] = digest
     # A live module may have been fine-tuned or loaded with a different
     # state_dict. Its original seed, split IDs and label units no longer apply.

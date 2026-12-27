@@ -729,6 +729,36 @@ def test_paired_fits_retain_budget_failures_and_block_incomplete_comparisons(tmp
     assert not summarize(pairs, [metric])["summary"]
 
 
+def test_paired_buffer_updates_are_not_new_parameter_fits(tmp_path):
+    from example.compiler.paired import summarize
+
+    spec = EXAMPLE.parents[2] / "enerzyme/config/recipes/moment_normalization.yaml"
+    path = tmp_path / "model.pt"
+
+    def measured(seed, weights, variance):
+        state = load_model(spec, init_seed=weights).state_dict()
+        next(t for name, t in state.items() if name.endswith(".running_var")).fill_(variance)
+        torch.save(dict(model=state, seed=seed), path)
+        return assess(spec, checkpoint=path, dataset=dict(WATER, Fa=np.zeros((3, 3))))
+
+    metrics = ["force_mae"]
+    first = ("a", measured(1, 7, 1.), measured(1, 7, 10.))
+    single = summarize([first], metrics)
+    row = single["pairs"]["a"]
+    assert single["summary"] and row["same_parameters"] and not row["same_buffers"]
+    # All four full digests differ, but the learned values are identical.
+    reused = ("b", measured(2, 7, 1.1), measured(2, 7, 10.1))
+    result = summarize([first, reused], metrics)
+    assert not result["summary"] and "parameters" in result["incomplete"]["b.candidate"]
+    refit = ("b", measured(2, 8, 1.), measured(2, 9, 10.))
+    mixed = summarize([first, refit], metrics)
+    assert not mixed["summary"] and "weights" in mixed["incomplete"]
+    for r in first[1:]:
+        del r["model"]["parameters_sha256"], r["model"]["buffers_sha256"]
+    legacy = summarize([first], metrics)
+    assert legacy["summary"] and "parameter_identity" in legacy["pairs"]["a"]["unverified"]
+
+
 def test_paired_timings_do_not_require_artificial_labels(tmp_path):
     from example.compiler.paired import summarize
 
@@ -933,13 +963,47 @@ def test_python_fits_differ_even_with_identical_parameter_counts_and_names():
     assert not summarize(pairs, metric)["summary"]
 
 
+def test_compare_reports_separates_weight_changes_from_table_changes():
+    from enerzyme.certification.inputs import model_digest, tensor_digest
+    from enerzyme.diagnostics import compare_assessments
+    from enerzyme.diagnostics.assessment import _summary
+
+    net = load_model(EXAMPLE, init_seed=43)
+    net.register_buffer("example_radii", torch.tensor([.2]))
+    original = assess(net)
+    meta = original["model"]
+    assert meta["tensors_sha256"] == model_digest(net)
+    assert meta["parameters_sha256"] == tensor_digest(net.named_parameters())
+    assert meta["buffers_sha256"] == tensor_digest(net.named_buffers())
+    net.example_radii.fill_(2.)
+    changed = assess(net)
+    assert changed["model"]["tensors_sha256"] != meta["tensors_sha256"]
+    table = compare_assessments(original, changed)
+    assert table["same_tensors"] == dict(parameters=True, buffers=False)
+    assert "parameters=same  buffers=changed" in _summary(dict(changed, comparison=table))
+    with torch.no_grad():
+        next(net.parameters()).add_(1.)
+    later = assess(net)
+    assert compare_assessments(changed, later)["same_tensors"] == dict(parameters=False, buffers=True)
+    del changed["model"]["buffers_sha256"]
+    assert "same_tensors" not in compare_assessments(changed, later)
+
+
+def test_report_digest_uses_logical_complex_and_negative_views():
+    from enerzyme.certification.inputs import tensor_digest
+
+    z = torch.tensor([1+2j, 3-4j])
+    for view in (z.conj(), z.conj().imag, z.real._neg_view()):
+        assert tensor_digest([("value", view)]) == tensor_digest([("value", view.clone())])
+
+
 def test_private_cli_load_hashes_the_actual_model_once(monkeypatch, capsys):
     from enerzyme.certification import api, inputs
 
     hashes, digest = [], inputs.model_digest
 
-    def count(model):
-        hashes.append(digest(model))
+    def count(model, **kwargs):
+        hashes.append(digest(model, **kwargs))
         return hashes[-1]
 
     monkeypatch.setattr(inputs, "model_digest", count)

@@ -46,6 +46,15 @@ def test_checkpoint_units_are_visible_and_cannot_flip_a_paired_verdict(tmp_path)
     assert compare_assessments(raw, bare)["candidate_minus_baseline"]["force_mae"] == 0.
     with pytest.raises(ValueError, match="energy-scale"):
         compare_assessments(full, bare)
+    # This Gaussian uses coeff and center. The stored width can drift
+    # without changing any predictions or any fitted parameter.
+    next(value for name, value in state.items() if name.endswith(".width")).mul_(1.01)
+    torch.save(state, path)
+    drift = assess(MODEL, **opts)
+    assert drift["metrics"] == bare["metrics"]
+    assert compare_assessments(drift, bare)["same_tensors"] == dict(parameters=True, buffers=False)
+    with pytest.raises(ValueError, match="energy-scale"):
+        compare_assessments(full, drift)
 
 
 def test_distinct_definitions_and_fits_can_use_their_own_conversion(tmp_path):

@@ -2,10 +2,13 @@
 
 import argparse
 import json
+from hashlib import sha256
 from pathlib import Path
 from statistics import median
 
 from enerzyme.diagnostics import compare_assessments
+
+_NO_PARAMETERS = sha256().hexdigest()
 
 
 def _units(report):
@@ -20,7 +23,7 @@ def _units(report):
 def summarize(pairs, metrics):
     """Keep failed budgets visible and withhold aggregates for incomplete comparisons."""
     runs, problems = {}, {}
-    first, seen = {}, {}
+    first, seen, parameter_runs = {}, {}, {}
     seeds = {"baseline": set(), "candidate": set()}
     trajectory_metrics = {k for k in metrics if k.startswith(("contact_", "swap_"))}
     needs_sample = bool(set(metrics) - trajectory_metrics)
@@ -50,6 +53,7 @@ def summarize(pairs, metrics):
                     problems[f"{key}.{side}"] = "Invalid or repeated fit seed on this side."
                 seeds[side].add(seed)
             digest = model.get("tensors_sha256")
+            parameters = model.get("parameters_sha256")
             row[side] = dict(
                 status=report["status"], tensors_sha256=digest,
                 fit=fit, fit_id_matches=matches, trajectory_fit_id_matches=trajectory,
@@ -67,6 +71,11 @@ def summarize(pairs, metrics):
                 problems[f"{key}.{side}"] = "Need measured label errors."
             elif seen.setdefault(digest, key) != key:
                 problems[f"{key}.{side}"] = "Repeated weights across pairs."
+            # Recalibrating running statistics changes the combined digest
+            # without fitting new parameters. Keep the old check for legacy reports.
+            elif (parameters and parameters != _NO_PARAMETERS
+                  and parameter_runs.setdefault(parameters, key) != key):
+                problems[f"{key}.{side}"] = "Repeated parameters across pairs despite changed buffers."
             if report.get("invalid") or report.get("missing"):
                 problems[f"{key}.{side}"] = "Invalid or missing measurements."
             ref = first.setdefault(side, report)
@@ -107,6 +116,10 @@ def summarize(pairs, metrics):
         except ValueError as error:
             problems[key] = str(error)
             continue
+        if parts := comparison.get("same_tensors"):
+            row.update(same_parameters=parts["parameters"], same_buffers=parts["buffers"])
+        else:
+            row["unverified"].append("parameter_identity")
         delta = comparison["candidate_minus_baseline"]
         missing = sorted(set(metrics) - delta.keys())
         if missing:
@@ -116,8 +129,8 @@ def summarize(pairs, metrics):
     if not runs or not metrics:
         raise ValueError("Supply pairs and the metrics to compare.")
     same = {r["same_tensors"] for r in runs.values()}
-    if len(same) > 1:
-        problems["weights"] = "Separate shared-weight interventions from pairs with different tensors."
+    if len(same) > 1 or len({r["same_parameters"] for r in runs.values() if "same_parameters" in r}) > 1:
+        problems["weights"] = "Separate unchanged tensors, buffer-only changes and distinct parameter sets."
     summary = {}
     if not problems:
         for name in metrics:
