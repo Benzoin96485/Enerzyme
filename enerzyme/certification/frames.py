@@ -46,6 +46,17 @@ def _npz_graphs(path, sparse, stress=False, source_ids=None):
             yield dict(Ra=positions, Za=z, **box, **shared, **{k: v[i] for k, v in columns.items()})
 
 
+def _stress_header(line):
+    from ase.io.extxyz import key_val_str_to_dict
+
+    info = key_val_str_to_dict(line)
+    # ASE decoded the column-major header. Pass a flat array through
+    # its calculator setup, which drops the lower triangle of 3x3 matrices.
+    if "stress" in info:
+        info["stress"] = info["stress"].ravel()
+    return info
+
+
 def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None):
     suffix = path.suffix.lower()
     if suffix == ".npz" and with_labels:
@@ -62,7 +73,8 @@ def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None):
         from ase.io import iread
         from ..data.datatype import ase_multiplicity
 
-        for atoms in iread(path, index=":", format="extxyz"):
+        options = dict(properties_parser=_stress_header) if with_labels and stress else {}
+        for atoms in iread(path, index=":", format="extxyz", **options):
             frame = dict(Ra=atoms.positions, Za=atoms.numbers)
             if atoms.pbc.any():
                 if not sparse:
@@ -76,6 +88,8 @@ def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None):
                 if stress and "stress" in atoms.calc.results:
                     from ase.stress import voigt_6_to_full_3x3_stress
                     value = atoms.calc.results["stress"]
+                    if value.shape == (9,):
+                        value = value.reshape(3, 3)
                     frame["stress"] = voigt_6_to_full_3x3_stress(value) if value.shape == (6,) else value
             if "charge" in atoms.info:
                 frame["Q"] = atoms.info["charge"]

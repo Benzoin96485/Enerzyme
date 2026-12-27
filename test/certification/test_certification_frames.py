@@ -146,6 +146,29 @@ def test_extxyz_spin_is_a_unique_positive_multiplicity(tmp_path, metadata):
         read(metadata)
 
 
+def test_extxyz_preserves_voigt_and_full_stress_on_each_frame(tmp_path):
+    import numpy as np
+    from ase import Atoms
+    from ase.calculators.singlepoint import SinglePointCalculator
+    from ase.io import write
+    from enerzyme.certification.frames import frames
+
+    path = tmp_path / "cells.extxyz"
+    atoms = Atoms("H2", positions=PAIR["Ra"], cell=[16] * 3, pbc=True)
+    atoms.calc = SinglePointCalculator(atoms, energy=2., stress=np.arange(6.))
+    write(path, atoms)
+    # Extended XYZ writes matrices in column-major order. Stress can be the only label.
+    cell = 'Lattice="16 0 0 0 16 0 0 0 16"'
+    with path.open("a") as stream:
+        stream.write(f'2\n{cell} stress="1 4 7 2 5 8 3 6 9"\nH 0 0 0\nH 1 0 0\n')
+        stream.write(f'2\n{cell}\nH 0 0 0\nH 1 0 0\n')
+    first, second, third = (g for _, g in frames(path, None, True, with_labels=True, graph_radius=5., stress=True))
+    assert first["E"] == 2.
+    np.testing.assert_array_equal(first["stress"], [[0, 5, 4], [5, 1, 3], [4, 3, 2]])
+    np.testing.assert_array_equal(second["stress"], np.arange(1, 10).reshape(3, 3))
+    assert "stress" not in third
+
+
 def test_frame_selection_is_streaming_and_follows_input_order():
     def stream():
         yield WATER

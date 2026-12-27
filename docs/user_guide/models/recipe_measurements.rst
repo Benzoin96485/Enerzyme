@@ -688,8 +688,13 @@ Use one cell per structure. NPZ accepts a fixed ``cell[3,3]`` or
 radius to cover the potential. Explicit graphs need both endpoints
 and a Cartesian ``offsets[edges,3]`` array, including zero rows.
 For label errors, supply ``stress[frames,3,3]`` in NPZ, one ``stress``
-matrix per JSON frame, or an ASE stress in extended XYZ. Use positive
-tension and energy per volume, for example eV/Å³. ``--energy-scale``
+matrix per JSON frame, or an ASE stress in extended XYZ. Extended XYZ
+lists matrix entries in column-major order. For example, the first three
+numbers inside ``stress="..."`` specify :math:`\sigma_{xx}`,
+:math:`\sigma_{yx}` and :math:`\sigma_{zx}`. The reader preserves all
+nine entries before conversion to ASE's symmetric six-component form
+can discard the lower triangle. A symmetric label written through ASE
+remains symmetric. Use positive tension and energy per volume, for example eV/Å³. ``--energy-scale``
 multiplies stress by the energy factor, with length units held fixed.
 A constant energy shift has no derivative.
 
