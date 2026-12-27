@@ -865,6 +865,26 @@ def test_modelhub_recipe_accepts_training_metadata_and_rejects_duplicate_operati
         load_model_document(path)
 
 
+def test_inline_recipe_yaml_matches_training_scalar_types(tmp_path):
+    from enerzyme.models.mp.recipe.ir import load_model_document
+    from enerzyme.utils.config_handler import YamlHandler
+
+    path = tmp_path / "inline.yaml"
+    text = (EXAMPLE.parents[2] / "enerzyme/config/recipe_painn.yaml").read_text()
+    path.write_text(text.replace("1.0e-8", "1e-8"))
+    parsed = YamlHandler(path).read_yaml()
+    assert load_model_document(path)[1] == parsed.Modelhub.internal_FFs.FF01
+    for source in (path, parsed):
+        with pytest.raises(ValueError, match="positive squared epsilon"):
+            assess(source)
+
+    # JSON serializers routinely omit the decimal point in small numbers.
+    path = path.with_suffix(".json")
+    document = yaml.safe_load(text)
+    path.write_text(json.dumps(document))
+    assert load_model_document(path)[1] == document["Modelhub"]["internal_FFs"]["FF01"]
+
+
 def test_repeated_modelhub_id_cannot_hide_a_recipe(tmp_path):
     from enerzyme.models.mp.recipe.ir import load_model_document
     from enerzyme.utils.config_handler import YamlHandler

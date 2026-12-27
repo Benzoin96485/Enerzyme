@@ -389,7 +389,7 @@ def run(args):
                                      reuse_trace=args.reuse_trace, **options)
         status = 0
         for report in reports:
-            if not args.output:
+            if args.json or not args.output:
                 print(report.to_json() if args.json else report.summary(), flush=True)
             if report.status == "unsupported":
                 status = 2

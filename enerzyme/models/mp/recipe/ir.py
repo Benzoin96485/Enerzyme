@@ -120,7 +120,7 @@ class _ModelhubLoader(_Loader):
 
 
 class _TrainingLoader(_ModelhubLoader):
-    # Keep named model values identical to training, even for scalars like 1e-6.
+    # Match training YAML for both named and inline models, including scalars like 1e-6.
     yaml_implicit_resolvers = yaml.SafeLoader.yaml_implicit_resolvers
 
 
@@ -179,10 +179,12 @@ def load_model_document(path, ff_id="FF01"):
     text = Path(path).read_text(encoding="utf8")
     document = yaml.load(text, Loader=_TrainingLoader)
     entry = modelhub_entry(document, ff_id, allow_named=True)
-    if entry is not None and entry["architecture"] != "recipe":
-        return document, entry
-    document = yaml.load(text, Loader=_ModelhubLoader if entry is not None else _Loader)
-    return document, modelhub_entry(document, ff_id, allow_named=True)
+    if entry is None:
+        return yaml.load(text, Loader=_Loader), None
+    if entry["architecture"] == "recipe" and Path(path).suffix.lower() == ".json":
+        document = yaml.load(text, Loader=_ModelhubLoader)
+        entry = modelhub_entry(document, ff_id, allow_named=True)
+    return document, entry
 
 
 def _name(value):

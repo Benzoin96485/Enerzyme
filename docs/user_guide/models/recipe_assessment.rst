@@ -887,8 +887,10 @@ Check the selected model
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 A nondefault ``--ff`` requires a Modelhub document. The reader accepts
-YAML merge defaults and numeric keys in Modelhub data settings. Standalone
-recipes use string keys. Python also accepts a built model or a dictionary
+YAML merge defaults and numeric keys in Modelhub data settings. In Modelhub
+YAML write floats such as ``1.0e-8`` with a decimal point and a signed
+exponent. The trainer reads ``1e-8`` as text. Standalone recipes use string
+keys. Python also accepts a built model or a dictionary
 such as the result of ``YamlHandler.read_yaml()``. Pass the file itself
 to detect duplicate keys before a dictionary discards them.
 

@@ -224,8 +224,11 @@ def test_cli_risk_exit_and_resume(tmp_path, monkeypatch, capsys):
     assert result["evidence"]["frame_pairs"] == 5 and "mean risk" in result["scope"]
     assert run(*test, "--pairs", "1") == 1
     sampled = ["--method", "sampled", "--pairs", "1", "--output", str(output)]
+    capsys.readouterr()
     assert run(*sampled) == 0
-    assert run(*sampled, "--resume", "--all-frames") == 0
+    assert not capsys.readouterr().out
+    assert run(*sampled, "--resume", "--all-frames", "--json") == 0
+    assert capsys.readouterr().out == output.read_text()
     assert len(output.read_text().splitlines()) == 2
     for invalid in ([*test, "--require-pass"], [*test, "--resume"], [*sampled, "--joint-frames"],
                     [*sampled, "--require-statistical-pass"], [*test[:5], "--frame-sampling", "uniform"]):
