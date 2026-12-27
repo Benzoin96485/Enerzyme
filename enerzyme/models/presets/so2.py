@@ -477,7 +477,7 @@ def equiformer_v3(
             )
         )
 
-    if use_fused_grid and attn_activation == "sep-merge_gates2_swiglu":
+    if use_fused_grid and attn_activation in ("sep-merge_gates2_swiglu", "sep-merge_gates2_swiglu_mem"):
         for block in blocks:
             block.ga.act.optimize_grid = True
             block.ga.act.packed_orders = bool(use_fused_edges)

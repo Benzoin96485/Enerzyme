@@ -367,7 +367,9 @@ The following components are also used by native presets.
   by degree and adds node gradients across repeated indices. The matrix
   gradient includes off-block entries even for block-diagonal inputs.
   The CUDA path needs at least 512 edges, 65,536 expanded scalars and
-  at most 16 global coefficients.
+  at most 32 global coefficients, at most five gate rows and no more
+  local than global coefficients. A rectangular 19 by 25 rotation can
+  use this path without adding six zero rows to the local basis.
 * ``mp.ops.attention`` handles multi-head dot products and weighted
   reductions, including the padded E2Former kernels. On unpadded CUDA
   graphs the two contractions implement each other's derivatives.
@@ -378,23 +380,58 @@ The following components are also used by native presets.
   at least 768 edges, four heads of width 16, nine global coefficients
   and 3, 7 or 9 local coefficients. The fallback can commute weights
   through a full inverse and keeps weights local for truncated frames.
-  Both new edge kernels compute the second adjoint by differentiating
-  the first adjoint in the supplied direction. Hessian symmetry gives
-  the required transpose. Keeping a graph for third derivatives selects
-  differentiable PyTorch expressions for the second adjoint.
+  Both edge fusions share a pullback. Take one edge after gathering its
+  rows and broadcasting its degree gates or attention weights. Given
+  :math:`Y=A(X\odot G)` and output cotangent :math:`D`, write
+  :math:`U=A^\mathsf{T}D`. Then
+
+  .. math::
+
+     \bar X=U\odot G,\qquad \bar G=U\odot X,\qquad
+     \bar A=D(X\odot G)^\mathsf{T}.
+
+  Sum :math:`\bar X` into the corresponding node rows and
+  :math:`\bar G` over the shared components. To differentiate a force
+  loss, take a direction :math:`(x,g,a)` in those inputs. Differentiate
+  the three formulas at fixed :math:`D` and propagate
+
+  .. math::
+
+     \bar D = a(X\odot G) + A(x\odot G + X\odot g).
+
+  For example, a probe of :math:`\bar X` alone creates no direct path
+  to :math:`X`. Returning a zero gradient for that path can make AdamW
+  decay an otherwise unused parameter. Preserve an absent gradient and
+  retain any dependence through :math:`D` or shared inputs. The bias of
+  the degree-zero query/key contraction has the same property. Batched
+  cotangents use tensor formulas even when the forward pass used CUDA.
+  Keeping a graph for third derivatives also selects a differentiable
+  second adjoint.
 * ``mp.equivariant.rotation.wigner_cartesian`` contracts the two
   Clebsch–Gordan factors into fixed, nonpersistent buffers. It applies
   each degree's map to the outer product of the frame and the previous
   degree. The edge-frame projection preserves the JD choice of chart and
   azimuth near the poles. Use the raw polynomial on orthogonal matrices
   only. Its ambient derivatives differ from those of the Euler projection.
-* ``mp.equivariant.s2.product`` evaluates a bilinear grid product in one
-  CUDA tile. The adjoints reuse this operation with transposed grid
-  matrices, keeping intermediate features in coefficient space. The
-  fast path targets eager FP32 tensors with at most 16 coefficients
-  and 64 grid points, at least 65,536 input elements, fixed transforms
-  and no grid dropout. Other layouts, deterministic execution and
-  unavailable Triton installations use PyTorch.
+* ``mp.equivariant.s2.product`` multiplies two fields on a common grid.
+  For fixed transforms :math:`A,B` to the grid and :math:`P` back to
+  coefficients, the result and first pullback are
+
+  .. math::
+
+     Y=P((AX)\odot(BZ)),\qquad
+     \bar X=A^\mathsf{T}((P^\mathsf{T}D)\odot(BZ)),\qquad
+     \bar Z=B^\mathsf{T}((AX)\odot(P^\mathsf{T}D)).
+
+  The same operation with transposed transforms gives each derivative.
+  Wide grids accumulate up to 32 samples at a time. The fast path
+  accepts eager FP32 tensors with at most 32 coefficients and 128 grid
+  points, at least 65,536 input elements, fixed transforms and no grid
+  dropout. For the checkpointed SwiGLU grid activation, ``use_fused_grid``
+  permits this product to save the coefficients directly. When it cannot
+  run, the original checkpoint policy still applies. Compare on the
+  target device with the same checkpoint policy, precision and derivative
+  order. Releasing a graph after inference is a separate memory choice.
 * ``mp.ops.gated_vector`` transports node features and edge directions in
   the same angular basis. Its CUDA implementation accepts three or eight
   components and interleaved attention heads. The first derivative has a

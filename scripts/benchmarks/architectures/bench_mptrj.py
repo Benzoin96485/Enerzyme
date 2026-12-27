@@ -91,6 +91,7 @@ def _step(graph, stress):
 
 def _named_step(graph, stress):
     """Keep upstream row order, shifting the target instead of the source."""
+    from enerzyme.models.layers.gradient import single_force_output
     from enerzyme.models.mp.stress import energy_forces_stress
 
     x, z = graph["Ra"], graph["Za"]
@@ -99,7 +100,8 @@ def _named_step(graph, stress):
                  cell=graph["cell"], pbc=True, batch_seg=torch.zeros_like(z), N=[len(z)])
 
     def predict(model):
-        out = energy_forces_stress(model, batch) if stress else model(dict(batch))
+        # Both implementations consume one frozen derivative for each request.
+        out = energy_forces_stress(model, batch) if stress else single_force_output(model, dict(batch))
         values = dict(E=out["E"].detach().reshape(()), Fa=out["Fa"].detach())
         if stress:
             # The fixture differentiates the symmetric part of its deformation.
@@ -193,11 +195,13 @@ def main():
     refs = ck["elementrefs"]["energy"]
     nets["uno"].references = refs["element_references"] = refs["element_references"].to(device, torch.double)
     del net
+    activation = nets["uno"].core_params["attn_activation"]
     if args.route != "adapter":
         nets["uno"] = nets["uno"].named(block_backend=args.route)
     fixture = Path(__file__).resolve().parents[3] / "test/fixtures/equiformer_v3_upstream/COMMIT_SHA"
     meta = dict(checkpoint=RELEASES["mptrj"][1], fixture=fixture.read_text().strip(), parameters=weights.pop(),
-                target=numerical_target(device), route=args.route, pose=args.pose, dtype=args.dtype, warmup=args.warmup,
+                target=numerical_target(device), route=args.route, pose=args.pose, dtype=args.dtype,
+                attention_activation=activation, warmup=args.warmup,
                 repeats=args.repeats, reverse=args.reverse, threads=torch.get_num_threads())
     if args.route != "adapter":
         meta["named_tensors"] = nets["uno"]._certification_tensors_sha256

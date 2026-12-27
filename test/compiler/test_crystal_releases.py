@@ -133,10 +133,12 @@ def test_mptrj_named_routes_preserve_weights_rng_and_periodic_derivatives():
         if backend == "recipe":
             assert MaskedReceivers(named).expected == ["blocks.0"]
         graph, _ = bench_mptrj._graph(atoms, "rotated", "cpu", dtype)
-        expected = bench_mptrj._step(graph, True)(port)
-        actual = bench_mptrj._named_step(graph, True)(named)
-        assert actual["E"].dtype == torch.double
-        torch.testing.assert_close(actual, expected, atol=1.e-10 if dtype == torch.double else 1.e-5, rtol=0.)
+        assert port.core_params["attn_activation"] == common["attn_activation"]
+        for stress in (False, True):
+            expected = bench_mptrj._step(graph, stress)(port)
+            actual = bench_mptrj._named_step(graph, stress)(named)
+            assert actual["E"].dtype == torch.double
+            torch.testing.assert_close(actual, expected, atol=1.e-10 if dtype == torch.double else 1.e-5, rtol=0.)
 
 
 def test_mptrj_self_image_work_and_paired_failures():

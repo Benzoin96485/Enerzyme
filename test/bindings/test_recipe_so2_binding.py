@@ -114,6 +114,7 @@ def _exported(native, bound):
             dict(mmax=1, use_rad_l_parametrization=False, use_envelope=False, norm_type="merge_rms_norm"),
         ),
         ("equiformer_v3", dict(use_fused_edges=True, use_fused_grid=True)),
+        ("equiformer_v3", dict(attn_activation="sep-merge_gates2_swiglu_mem")),
     ],
 )
 def test_exported_program(name, options):

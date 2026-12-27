@@ -112,8 +112,6 @@ class MPTrj(nn.Module):
 
         params = self.core_params.copy()
         build = {k: params.pop(k) for k in ("num_rbf", "dim_embedding", "max_Za", "cutoff_sr")}
-        # The release's _mem suffix checkpoints the same gated grid product.
-        params["attn_activation"] = params["attn_activation"].removesuffix("_mem")
         layers = [
             dict(name="RangeSeparation"),
             dict(name="GaussianRBF", params=dict(flavor="esen", apply_cutoff_fn=False)),

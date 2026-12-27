@@ -746,7 +746,7 @@ python -m scripts.benchmarks.architectures.bench_mptrj mptrj_gradient.pt \
     --dtype 64 --repeats 2 > mptrj-reference.jsonl
 ```
 
-The commands and timings here use the default `--route adapter`. To evaluate
+The commands above use the default `--route adapter`. To evaluate
 the complete named potential, add `--route native` or `--route recipe` to
 **both** the timed and FP64 commands and use separate output files. Both
 routes use `compile_layers` and include range selection, Gaussian expansion,
@@ -792,27 +792,51 @@ live allocation over the warmed state. Add `retained_pose_mib` for the
 pose tensors still held by the fixture between calls. Both models are
 resident. Neither quantity includes the static parameters.
 
-With the rotated pose on Si, LiF and MgO, the following FP32 pairs
-passed the direct, repeat and FP64 checks. Each cell in the first two
-timing columns is the median upstream/port ratio over six graphs. For
-each graph take the median time of all twelve steps per arm, across two
-fresh processes that alternate the first arm in opposite orders.
-The final column shows the largest additional allocation including
-the retained rotation over the six stress cases for each implementation.
+Each arm honors the published grid checkpointing option
+(`attention_activation` ending in `_mem`). Earlier named benchmarks
+removed this suffix. The new force-only command also consumes its
+single derivative without retaining the graph for another backward
+pass. Use the ordinary model call if another derivative is needed.
 
-| PyTorch on 32 GiB V100 | Atoms | Energy + forces | Also stress | Peak MiB, upstream / port |
+For the rotated Si, LiF and MgO inputs, each ratio is upstream time
+divided by local time. Take the median of twelve FP32 steps per arm
+across two fresh processes, each alternating the first implementation
+with opposite starting orders. The table reports the median of those
+ratios over six graphs, separately for energy + forces and for the same
+request including stress. Compare within a column. Each route had its
+own upstream run.
+
+| PyTorch, 32 GiB V100 | Atoms | Adapter | Named native | Named recipe | Stress peak MiB, upstream / native / recipe |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2.13.0 | 8 | 1.243 / 1.234 | 1.222 / 1.214 | 1.241 / 1.233 | 890 / 809 / 445 |
+| 2.13.0 | 64 | 1.154 / 1.152 | 1.148 / 1.148 | 1.265 / 1.264 | 6447 / 5800 / 2688 |
+| 2.5.1 | 8 | 1.136 / 1.132 | 1.120 / 1.118 | 1.131 / 1.124 | 890 / 809 / 445 |
+| 2.5.1 | 64 | 1.175 / 1.173 | 1.178 / 1.179 | 1.299 / 1.304 | 6447 / 5800 / 2688 |
+
+The last column gives each named run's largest incremental allocation
+plus retained pose over six stress graphs. The recipe uses the shared
+degree-gated rotation at 19 local by 25 full components on eligible
+edges. To isolate this one change, we enabled and disabled that kernel in
+the same recipe process on the 6,336-edge LiF input. With checkpointing
+and the single force derivative fixed, enabling it reduced incremental
+peak from 5,593 to 2,634 MiB. The median of eight paired time ratios
+was 1.087 on 2.13.0 and 1.100 on 2.5.1. Each toggle won eight comparisons.
+At 792 edges the ratios were 0.998 and 1.014. Peak memory and elapsed
+time can respond differently to the same change.
+
+| PyTorch, Xeon Platinum 8260, four threads | Atoms | Adapter | Named native | Named recipe |
 | --- | ---: | ---: | ---: | ---: |
-| 2.13.0 | 8 | 1.245 | 1.246 | 891 / 809 |
-| 2.13.0 | 64 | 1.159 | 1.158 | 6449 / 5798 |
-| 2.5.1 | 8 | 1.145 | 1.139 | 891 / 809 |
-| 2.5.1 | 64 | 1.186 | 1.185 | 6449 / 5798 |
+| 2.13.0 | 8 | 1.050 / 1.053 | 1.050 / 1.048 | 1.053 / 1.055 |
+| 2.13.0 | 64 | 1.077 / 1.068 | 1.073 / 1.073 | 1.078 / 1.075 |
+| 2.5.1 | 8 | 1.053 / 1.044 | 1.044 / 1.046 | 1.050 / 1.051 |
+| 2.5.1 | 64 | 1.066 / 1.066 | 1.072 / 1.072 | 1.077 / 1.070 |
 
-All 48 pairs favored the port with either starting order and either
-actual first arm. Maximum scaled component differences were below
-$1.31\times10^{-6}$ directly in FP32 and $8.59\times10^{-6}$ against
-FP64, including the repeat drift allowance. This measures the complete
-fixed-graph path through the released modules. It cannot assign that
-difference to an individual fusion.
+All 48 rotated FP32 comparisons per route and device favored the port
+under both starting orders and both launch positions. The largest direct
+scaled component difference was below $2.72\times10^{-6}$. Including
+allowances for repeat drift, the comparisons to FP64 stayed below
+$8.58\times10^{-6}$. These are two software stacks on one GPU family
+and one CPU family. Remeasure on the intended target.
 
 The single-cell FP64 probes on frame 19 give a different result. Both
 stacks produced finite upstream forces on the original axes with the
