@@ -252,6 +252,12 @@ def test_frozen_benchmark_requires_forward_and_vjp_inside_capture():
         with pytest.raises(ValueError, match="Incomplete frozen rms"):
             bench_periodic._require_frozen("rms", {**counts, **invalid})
 
+    counts.update(bmm_attempts=12, bmm=12, captured_bmm=2, captured_bmm_vjp=1)
+    bench_periodic._require_frozen("layouts", counts)
+    for invalid in (dict(bmm=11), dict(bmm_attempts=13), dict(captured_bmm_vjp=0), dict(captured_bmm=1)):
+        with pytest.raises(ValueError, match="Incomplete frozen layouts"):
+            bench_periodic._require_frozen("layouts", {**counts, **invalid})
+
 
 def test_cpu_product_benchmark_counts_dispatch_and_checks_stress_gradients(tmp_path):
     path = tmp_path / "crystal.npz"

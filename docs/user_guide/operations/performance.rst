@@ -1218,6 +1218,38 @@ PyTorch. This requires partitioned e3nn linear maps, full-precision
 matrix products and frozen weights. An FX model without the dual
 generated kernels may have no eligible projections.
 
+Within this trial, adjacent maps with equal input and output channel
+counts can use one batched matrix multiplication (BMM). Each map
+keeps its own weights. Pad only the magnetic rows to a common length.
+If block :math:`b` has :math:`d_b = 2\ell_b+1` components and the graph
+has :math:`N` sites, its useful rows end at :math:`N d_b`. For
+:math:`0\le r<N d_b` the two contractions are
+
+.. math::
+
+   Y_{brj} = \sum_c X_{brc} W_{bcj}, \qquad
+   \bar X_{brc} = \sum_j \bar Y_{brj} W_{bcj}.
+
+The inverse permutation reads only those rows. Pack at least three
+maps, with :math:`B \max_b d_b \le 2\sum_b d_b` for :math:`B` maps.
+A batch uses either a view of consecutive weight matrices or a stack
+of column groups already required for multi-output projections.
+Other layouts keep separate products. Inspect ``captured_bmm`` and
+``captured_bmm_vjp`` in the layout counters. Each count measures batches, which
+may contain several maps. A lower launch count can cost more
+when padding dominates. Compare on the intended graph and device.
+
+We compared the batched and separate products with all other choices
+fixed on Si (8 atoms) and LiF (64 atoms) for compact EquFlashV2, MACE
+and NequIP recipes. Each V100 test used both capture orders and
+alternated the timing order. Two additional recordings of the same
+implementation estimated the noise. On PyTorch 2.5.1 and 2.13.0 all
+six 64-atom cases and both small EquFlashV2 cases beat that control
+in both capture orders. Their balanced wall-time ratios ranged from
+1.006 to 1.022. For the remaining four cases the evidence was mixed.
+These small gains measure energy, forces and stress during replay.
+They exclude capture and do not measure a training step.
+
 These trials keep higher derivatives on differentiable PyTorch paths
 and leave ordinary training and saved weights unchanged. A successful
 replay only checks the requested first derivatives. It cannot validate

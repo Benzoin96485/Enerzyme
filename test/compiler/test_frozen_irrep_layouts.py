@@ -21,9 +21,12 @@ from enerzyme.models.mp.nn.md_kernels import (
 cuda = pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="CUDA")
 
 
-def _linear(repeated):
+def _linear(repeated, *, batch=False):
     src = "5x0e+3x1o+4x2e"
     dst = "9x1o+3x2e+5x0e" + ("+4x1o+2x2e" if repeated else "")
+    if batch:
+        src = "32x0e+32x1o+32x2e"
+        dst = "32x0e+32x2e+32x1o" + ("+" + src if repeated else "")
     with traceable_e3nn_kernels():
         layer = o3.Linear(src, dst, biases=False)
     return install_generated_kernels(layer).eval().requires_grad_(False)
@@ -45,6 +48,77 @@ def test_irrep_layout_context_does_not_extend_cpu_grouping(repeated):
         assert grouped == dict(attempts=int(repeated), executed=int(repeated))
         assert count["forward"] == 0
     assert before == md_kernel_settings()
+
+
+@pytest.mark.parametrize("repeated", [False, True])
+def test_staged_channel_batches_preserve_weight_order_and_lifetime(repeated):
+    from enerzyme.models.mp.equivariant.e3nn import _multioutput as op
+
+    layer = _linear(repeated, batch=True)
+    kernel = layer._compiled_main
+    w, plan = layer.weight, kernel._multioutput
+    with stage_md_tables() as tables:
+        for _ in range(2):
+            matrices = op._matrices(kernel, plan, w, batch=True)
+            assert len(matrices) == 1 and matrices[0].shape == (3, 32, 64 if repeated else 32)
+            assert (matrices[0].data_ptr() != w.data_ptr()) == repeated
+            torch.testing.assert_close(list(op._separate(matrices)), op._pack(plan, w), atol=0, rtol=0)
+            w.mul_(-2)
+        assert len(tables) == 1
+        # A grouped-only retry in this scope still expects unbatched matrices.
+        torch.testing.assert_close(op._matrices(kernel, plan, w), op._pack(plan, w), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("repeated", [False, True])
+def test_frozen_projection_under_backward_only_autocast(repeated):
+    pytest.importorskip("triton")
+    from enerzyme.models.mp.equivariant.e3nn import _layout_cuda, _multioutput
+
+    layer = _linear(repeated, batch=True)
+    # Two unscaled paths each contribute 38,400, but their total does
+    # not fit in FP16 until the native input scales have been applied.
+    layer.weight.fill_(1200)
+    x = torch.zeros(2, layer.irreps_in.dim, requires_grad=True)
+    y = layer(x)
+    g = torch.ones_like(y)
+    plan = layer._compiled_main._multioutput
+    weights = _multioutput._pack(plan, layer.weight)
+    matrices = tuple(_multioutput._batch(plan, layer.weight, weights))
+    with torch.autocast("cpu", dtype=torch.float16):
+        ref, = torch.autograd.grad(y, x, g)
+        for bank in (matrices, weights):
+            actual = _layout_cuda._native_vjp(g, plan, bank)
+            assert actual.dtype == ref.dtype and torch.isfinite(actual).all()
+            torch.testing.assert_close(actual, ref)
+
+
+def test_frozen_channel_batch_guards():
+    from enerzyme.models.mp.equivariant.e3nn import _multioutput as op
+
+    # Reject pairs, nonconsecutive direct weights, mixed layouts and a large padding tail.
+    for src, dst, instructions in (
+        ("32x0e+32x1o", "32x0e+32x1o", None),
+        ("32x0e+32x1o+32x2e", "32x0e+32x1o+32x2e", [(0, 0), (2, 2), (1, 1)]),
+        ("32x0e+32x1o+32x2e", "16x0e+16x0e+32x1o+32x2e", None),
+        ("32x0e+32x1o+32x7o", "32x0e+32x1o+32x7o", None),
+    ):
+        with traceable_e3nn_kernels():
+            layer = o3.Linear(src, dst, instructions=instructions, biases=False)
+        plan = install_generated_kernels(layer)._compiled_main._multioutput
+        weights = op._pack(plan, layer.weight)
+        assert all(w.ndim == 2 for w in op._batch(plan, layer.weight, weights))
+
+
+def test_frozen_channel_batch_checks_padded_offset():
+    pytest.importorskip("triton")
+    from enerzyme.models.mp.equivariant.e3nn._layout_cuda import _layout
+
+    plan = _linear(False, batch=True)._compiled_main._multioutput
+    # The unpadded layout fits int32. Padding each block to five rows per
+    # atom overflows. This examines just the index table, not the activations.
+    plan = plan._replace(inputs=(3000, 9000, 15000))
+    assert _layout(plan, "input", 65535, "cpu", (1, 1, 1)) is not None
+    assert _layout(plan, "input", 65535, "cpu", (3,)) is None
 
 
 def _eval(layer, x, g, v):
@@ -76,6 +150,23 @@ def test_irrep_layout_strides_and_higher_derivatives(repeated):
     for a, b, c in zip(actual, expected, wide):
         _check(a, b)
         _check(a, c)
+
+
+@cuda
+@pytest.mark.parametrize("repeated", [False, True])
+def test_irrep_channel_batches_do_not_require_shared_restored_storage(repeated):
+    pytest.importorskip("triton")
+    layer = _linear(repeated, batch=True).cuda()
+    x = torch.randn(7, layer.irreps_in.dim, device="cuda")
+    g = torch.randn(7, layer.irreps_out.dim, device="cuda")
+    v = torch.randn_like(x)
+    ref = _eval(deepcopy(layer).double(), x.double(), g.double(), v.double())
+    with (stage_md_tables(), md_inference_kernels(), frozen_irrep_layouts() as counts,
+          torch.autograd.graph.saved_tensors_hooks(lambda t: t.detach().clone(), lambda t: t)):
+        result = _eval(layer, x, g, v)
+    assert counts["bmm_attempts"] == 5 and counts["bmm"] == 3 and counts["higher"] == 2
+    for a, b in zip(result, ref):
+        _check(a, b)
 
 
 @cuda
@@ -158,9 +249,10 @@ def test_irrep_layout_known_launch_errors():
 
 
 @cuda
-def test_irrep_layout_stream_and_live_replay():
+@pytest.mark.parametrize("batch", [False, True])
+def test_irrep_layout_stream_and_live_replay(batch):
     pytest.importorskip("triton")
-    layer = _linear(True).cuda()
+    layer = _linear(True, batch=batch).cuda()
     x = torch.randn(7, layer.irreps_in.dim, device="cuda", requires_grad=True)
     g = torch.randn(7, layer.irreps_out.dim, device="cuda")
 
@@ -181,6 +273,7 @@ def test_irrep_layout_stream_and_live_replay():
             with torch.cuda.graph(graph, stream=stream):
                 y, dx = step()
             assert counts["captured"] == counts["captured_vjp"] == 1
+            assert counts.get("captured_bmm", 0) == counts.get("captured_bmm_vjp", 0) == int(batch)
             with torch.no_grad():
                 x.normal_()
                 g.normal_()

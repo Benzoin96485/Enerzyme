@@ -1,6 +1,7 @@
 """Group e3nn linear projections sharing a single input irrep."""
 
 import operator
+from itertools import groupby
 from typing import NamedTuple
 
 import torch
@@ -113,20 +114,50 @@ def _pack(plan, weight):
     return matrices
 
 
-def _matrices(kernel, plan, weight):
+def _batch(plan, weight, matrices):
+    """Coalesce consecutive equal channel maps without a second weight bank."""
+    for shape, run in groupby(zip(plan.blocks, matrices), key=lambda pair: pair[1].shape):
+        blocks, values = zip(*run)
+        n = len(blocks)
+        # Limit row padding to the original volume. Pairs alone saved too
+        # few launches to pay for padding in the measured frozen schedules.
+        if n >= 3 and max(b.dim for b in blocks) * n <= 2 * sum(b.dim for b in blocks):
+            if all(len(b.paths) > 1 for b in blocks):
+                yield torch.stack(values)  # replaces the individual column packs
+                continue
+            p = blocks[0].paths[0][0]
+            if all(len(b.paths) == 1 and b.where != "weight" and b.paths[0][0] == p + i
+                   for i, b in enumerate(blocks)):
+                yield weight.narrow(0, sum(plan.weights[:p]), n * values[0].numel()).view(n, *shape)
+                continue
+        yield from values
+
+
+def _separate(matrices):
+    for w in matrices:
+        if w.ndim == 3:
+            yield from w.unbind(0)
+        else:
+            yield w
+
+
+def _matrices(kernel, plan, weight, *, batch=False):
     tables = staged_tables()
     if (tables is None or kernel.training or weight.requires_grad or type(weight) is not torch.nn.Parameter
             or not weight.is_contiguous() or weight.is_inference() or torch.is_inference_mode_enabled()):
         return _pack(plan, weight)
     # Replay warms and captures a private, frozen model on the same stream.
     stream = torch.cuda.current_stream(weight.device).cuda_stream if weight.is_cuda else None
-    key = ("multioutput", kernel, stream)
+    key = ("multioutput", kernel, stream, batch)
     stamp = (weight._version, weight.data_ptr(), weight.dtype, weight.device)
     entry = tables.get(key)
     if entry is None or entry[0] is not weight or entry[1] != stamp:
         if weight.is_cuda and torch.cuda.is_current_stream_capturing():
             return
-        tables[key] = entry = (weight, stamp, _pack(plan, weight))
+        matrices = _pack(plan, weight)
+        if batch:
+            matrices = tuple(_batch(plan, weight, matrices))
+        tables[key] = entry = (weight, stamp, matrices)
     return entry[2]
 
 
@@ -156,13 +187,14 @@ def multioutput_linear(kernel, plan, x, weight, bias, *, grouped=True, layouts=N
                 raise
     if not grouped and packed is None:
         return
-    matrices = _matrices(kernel, plan, weight)
+    matrices = _matrices(kernel, plan, weight, batch=packed is not None)
     if matrices is None:
         return
     if packed is not None:
         y = packed(plan, x, weight, matrices, layouts)
         if y is not None or not grouped:
             return y
+        matrices = _separate(matrices)
     result = [None] * len(plan.weights)
     for src, block, w in zip(x.split(plan.inputs, -1), plan.blocks, matrices):
         a = src.unflatten(-1, (block.channels, block.dim))

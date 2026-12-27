@@ -96,9 +96,13 @@ _FROZEN = {"rms": frozen_irrep_rms, "sh": frozen_spherical_harmonics, "layouts":
 def _require_frozen(name, counts):
     # Warmup alone does not show that both kernels made it into the graph.
     fwd, bwd = counts.get("captured"), counts.get("captured_vjp")
+    batches = counts.get("bmm", 0)
+    captured_batches = counts.get("captured_bmm", 0) + counts.get("captured_bmm_vjp", 0)
     if (not fwd or not bwd or counts.get("unavailable") or counts["higher"]
             or counts["attempts"] != counts["forward"] or counts["forward"] % fwd
-            or counts["forward"] * bwd != counts["vjp"] * fwd):
+            or counts["forward"] * bwd != counts["vjp"] * fwd
+            or counts.get("bmm_attempts", 0) != batches
+            or counts["forward"] * captured_batches != batches * fwd):
         raise ValueError(f"Incomplete frozen {name} dispatch {counts}")
 
 

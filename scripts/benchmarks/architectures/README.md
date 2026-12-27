@@ -930,7 +930,10 @@ Retain the intermediate routes. The report checks both the forward and
 input VJP counters **during capture**, in addition to the warmups.
 In the OAM test, they were 20/19, 1/1 and 45/45 respectively. The 45
 layout changes include the 18 previously grouped maps. They do not
-represent 45 additional matrix products.
+represent 45 additional matrix products. In the last Enerzyme route,
+19 groups of compatible matrices share a batched product in each
+direction. A batch can contain different angular degrees. Only the
+shorter row ranges are padded, and the inverse map discards padding.
 
 On the same two sizes and six frames per size a new process measured
 the following medians. Capture peaks are increases over the live
@@ -939,26 +942,27 @@ median. Use the per-graph pairs for speed ratios.
 
 | Replay path in this run | 8 atoms, ms | 64 atoms, ms | Capture peak, MiB (8 / 64) |
 | --- | ---: | ---: | ---: |
-| Grouped projections | 24.16 | 55.80 | 413 / 1552 |
-| Add weighted RMS | 20.24 | 51.14 | 401 / 1531 |
-| Add real spherical harmonics | 19.84 | 50.74 | 402 / 1531 |
-| Add projection layouts | 16.34 | 46.53 | 402 / 1532 |
-| GGNN compiled replay | 13.48 | 39.58 | 179 / 1290 |
+| Grouped projections | 24.19 | 55.77 | 413 / 1553 |
+| Add weighted RMS | 20.22 | 51.11 | 401 / 1532 |
+| Add real spherical harmonics | 19.90 | 50.68 | 402 / 1531 |
+| Add projection layouts and batched products | 15.45 | 46.03 | 402 / 1529 |
+| GGNN compiled replay | 13.44 | 39.30 | 179 / 1290 |
 
 Each stage won all 12 pairs in both orders. Median ratios against the
-previous row were 1.159, 1.014 and 1.170. The directly measured
-grouped-to-final ratio was **1.379** (1.478 at 8 atoms and 1.199 at 64).
-The ratio of total times was 1.291. The median GGNN-to-final ratio
-was **0.828**, with GGNN ahead on all 12 graphs. Its advantage remains
-in both step time and peak allocation. The Enerzyme route also takes a
-private snapshot of the model. Median setup times were 9.68 s and
-2.48 s for final and GGNN replay after the common warmup and compilation.
-Capture order was fixed. Timings exclude construction and those setup costs.
+preceding Enerzyme route were 1.158, 1.011 and 1.209. The directly
+measured grouped-to-final ratio was **1.423** (1.566 at 8 atoms and
+1.212 at 64). The ratio of total times was 1.320. The median
+GGNN-to-final ratio was **0.858**, with GGNN ahead on all 12 graphs.
+Its advantage remains in both step time and peak allocation. The
+Enerzyme route also takes a private snapshot of the model. Median
+setup times were 9.42 s and 2.44 s for final and GGNN replay after
+the common warmup and compilation. Capture order was fixed. Timings
+exclude construction and those setup costs.
 
 All 204 direct comparisons across the 12 routes passed. For the final
 route against compiled GGNN replay, the largest scaled differences in
-energy, force and stress were below $2.65\times10^{-7}$,
-$3.06\times10^{-6}$ and $5.74\times10^{-8}$ respectively. These are
+energy, force and stress were below $3.20\times10^{-7}$,
+$3.05\times10^{-6}$ and $5.02\times10^{-8}$ respectively. These are
 differences between two FP32 implementations. Check each separately
 against a wider reference when comparing numerical accuracy.
 
