@@ -429,8 +429,8 @@ def compile_precision(
     max_variants = variant_limit(max_variants)
     if loss_reduction not in ("mean", "sum"):
         raise ValueError("loss_reduction must be mean or sum")
-    _check_training_branch(model, model.training)
     loss_weights = _loss_weights(loss_weights, model.training, stress)
+    _check_training_branch(model, model.training, loss_weights)
     if loss_weights and loss_reduction != "mean":
         raise ValueError("Supervised loss uses mean reduction.")
     if not 0 < tolerance < float("inf") or isinstance(tolerance, bool):

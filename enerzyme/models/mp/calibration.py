@@ -14,7 +14,8 @@ from .nn.guards import FrozenState, rebind_frozen_state
 from .precision_tables import _control_double
 from .stress import _stress as _stress, _stress_output, _validate_stress_batch
 from .fusion_cost import (
-    DEFAULT_MAX_VARIANTS, FORMAT, MAX_ADJUSTED_TAIL, FusionPolicy, _loss_tail, estimate, trace_fusions,
+    DEFAULT_MAX_VARIANTS, FORMAT, MAX_ADJUSTED_TAIL, FusionPolicy, _loss_tail, estimate,
+    force_mode_overrides, trace_fusions,
 )
 
 
@@ -73,9 +74,13 @@ def loss_label(term):
     return "E" if term == "E_per_atom" else term
 
 
-def _check_training_branch(model, training):
+def _check_training_branch(model, training, loss_terms=None):
     if training and getattr(model, "test_mode", False) is True:
         raise ValueError("For training, omit --test-mode or load the model with test_mode=False.")
+    if (training and model.training and (loss_terms is None or "Fa" in loss_terms or "stress" in loss_terms)
+            and any(writes for _, writes in force_mode_overrides(model))):
+        raise ValueError("An active ForceLayer in eval mode detaches the force contribution to the loss. "
+                         "Call model.train() or select only an energy loss.")
 
 
 def _loss_weights(weights, training, stress):
@@ -455,8 +460,8 @@ def calibrate_layers(
         raise ValueError("reference must be native or float64")
     if type(stress) is not bool:
         raise ValueError("stress must be boolean")
-    _check_training_branch(model, model.training)
     loss_weights = _loss_weights(loss_weights, model.training, stress)
+    _check_training_branch(model, model.training, loss_weights)
     if stress:
         _validate_stress_batch(batch)
     if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():

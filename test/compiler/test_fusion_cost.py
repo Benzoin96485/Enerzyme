@@ -436,6 +436,66 @@ def test_replay_rechecks_parameters_outside_the_selected_sites(recipe):
     assert run() == []
 
 
+@pytest.mark.parametrize("training", [True, False])
+def test_force_mode_is_live_at_replay(training):
+    net, data = build("schnet").train(training), batch(6)
+    key = _replay_record(net, data, "radial_projection")
+    assert "force_mode_overrides" not in key
+    force = net.post_sequence[-1]
+    force.train(not training)
+    (_, fa), rows = step(net, data)
+    assert fa.requires_grad != training
+    assert not any(r["selected"] for r in rows)
+    assert any(r["workload"].get("force_mode_overrides") for r in rows)
+    mixed = _replay_record(net, data, "radial_projection")
+    assert mixed != key
+    force.train(training)
+    assert not any(r["selected"] for r in step(net, data)[1])
+    force.train(not training)
+    assert any(r["selected"] for r in step(net, data)[1])
+
+
+def test_detached_force_rejects_force_training_but_allows_energy():
+    from enerzyme.diagnostics.assessment import assess
+    from enerzyme.diagnostics.numerics import _objective, diagnose
+    from enerzyme.models.layers.gradient import ForceLayer
+    from enerzyme.models.mp.precision import compile_precision
+
+    net, data = build("schnet").train(), batch(6)
+    force = net.post_sequence[-1]
+    assert isinstance(force, ForceLayer)
+    force.eval()
+    # E still supplies gradients and the forward loss stays finite, even
+    # though the derivative of the force term was lost.
+    with pytest.raises(ValueError, match="ForceLayer"):
+        calibrate_layers(net, data)
+    with pytest.raises(ValueError, match="ForceLayer"):
+        compile_precision(net, data, loss_weights={"Fa": 1.0, "E": 1.0})
+    with pytest.raises(ValueError, match="ForceLayer"):
+        diagnose(net, data, "radial_projection", loss="forces")
+    with pytest.raises(ValueError, match="ForceLayer"):
+        assess(net, dataset=[data], mode="train")
+    _objective(net, data, "energy", False)
+    _objective(net, data, {"E_per_atom": 1.0}, False)
+    result = calibrate_layers(net, dict(data, E=torch.zeros(1)), repeats=3, loss_weights={"E": 1.0})
+    assert result["reference_repeat_verified"]
+    periodic = dict(data, cell=torch.eye(3) * 20, offsets=torch.zeros(len(data["idx_i"]), 3))
+    with pytest.raises(ValueError, match="ForceLayer"):
+        _objective(net, periodic, {"stress": 1.0}, True)
+    force.eval_only = True
+    with pytest.raises(ValueError, match="ForceLayer"):
+        _objective(net, data, "joint", False)
+    force.eval_only = False
+    force.train_only = True
+    _objective(net, data, "joint", False)
+    force.train_only = False
+    force.test_only = True
+    _objective(net, data, "joint", False)
+    force.test_only = False
+    force.reset_field_name(Fa="auxiliary_force")
+    _objective(net, data, "joint", False)
+
+
 @pytest.mark.parametrize("frozen", [False, True])
 def test_recalibrate_legacy_profiles_without_input_precision_or_parameter_mask(frozen):
     net = _indexed_replay().eval().requires_grad_(not frozen)

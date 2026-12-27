@@ -82,16 +82,18 @@ _TERMS = {"energy": "E", "forces": "Fa", "stress": "stress"}
 
 
 def _objective(model, batch, loss, stress):
-    _check_training_branch(model, model.training)
     if stress:
         _validate_stress_batch(batch)
     if isinstance(loss, dict):
         loss = _loss_weights(loss, model.training, stress)
+        terms = loss
         info = dict(loss="supervised", training_loss=dict(mean_square=loss))
     else:
         if (loss != "joint" and loss not in _TERMS) or (loss == "stress" and not stress):
             raise ValueError("choose an available loss component")
+        terms = (_TERMS[loss],) if loss in _TERMS else None
         info = dict(loss=loss if model.training else None)
+    _check_training_branch(model, model.training, terms)
     if info["loss"] == "joint" or (isinstance(loss, dict) and len(loss) > 1):
         info["gradient_scope"] = "Combined loss only. Check individual terms separately."
     return info, loss

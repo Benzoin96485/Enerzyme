@@ -1200,7 +1200,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         raise ValueError("Use --precision-policy with a dataset in eval mode on the selected device, "
                          "without trajectory, stress, batch or reference-device checks.")
     model = _resolve(source, "static", checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
-    _check_training_branch(model, mode == "train")
+    _check_training_branch(model, mode == "train", loss_weights)
     # Source analysis reads the live eval module. Contact probes already run
     # on their own FP64 copy. Only a mode change or an observed forward needs
     # isolation here, especially for potentials with large parameter tables.

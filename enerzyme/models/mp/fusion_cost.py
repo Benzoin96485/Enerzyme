@@ -36,6 +36,24 @@ _KERNEL = ContextVar("enerzyme_layer_kernel", default=None)
 _MODEL_INPUTS = ContextVar("enerzyme_workload_inputs", default=None)
 
 
+def force_mode_overrides(model):
+    """List nonstandard force modes and whether they write the ordinary Fa field."""
+    changed = []
+    for index, layer in enumerate(getattr(model, "post_sequence", ())):
+        if layer.training == model.training:
+            continue
+        from ..layers.gradient import ForceLayer
+
+        if (not isinstance(layer, ForceLayer) or (layer.test_only and not model.test_mode)
+                or (layer.test_exclude and model.test_mode)):
+            continue
+        # BaseFFLayer chooses its branch with its own training flag. A
+        # disabled train-only force also changes the work being timed.
+        skipped = layer.eval_only if layer.training else layer.train_only
+        changed.append([index, not skipped and layer._name_mapping["Fa"] == "Fa"])
+    return changed
+
+
 @contextmanager
 def workload_inputs(model, fields):
     """Keep input precision and periodic derivatives visible inside the core."""
@@ -44,6 +62,8 @@ def workload_inputs(model, fields):
     ra, cell, offsets = fields.get("Ra"), fields.get("cell"), fields.get("offsets")
     dtype = ra.dtype if torch.is_tensor(ra) else None
     inputs = dict(input_dtype=str(dtype) if dtype is not None else None)
+    if overrides := force_mode_overrides(model):
+        inputs["force_mode_overrides"] = overrides
     if dtype is not None:
         # Match structure_sum. A scalar N may count the atoms of a packed
         # batch. Never read device segment IDs to infer a missing size.

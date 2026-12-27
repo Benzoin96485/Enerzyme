@@ -1688,6 +1688,32 @@ at the **same** poses before interpreting the trajectories. At 3,636
 such checks the policy selected a graph 2,286 times, including 842
 between measured edge counts. All 1,350 fallbacks were retained.
 
+Check which loss derivatives are active
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Call ``model.train()`` on the complete potential before calibrating a
+force loss. A ``Force`` layer individually left in evaluation mode can
+return exactly the same forces and scalar loss while omitting the force
+contribution to the parameter update. With
+
+.. math::
+
+   L=w_E\,\mathrm{MSE}(E,E^*)+w_F\,\mathrm{MSE}(F,F^*),\qquad
+   F=-\nabla_R E,
+
+the second term needs the mixed derivative
+:math:`-\partial_\theta\nabla_R E`. On two small SchNet and ViSNet
+controls, detaching this term changed the worst scaled gradient by 0.27
+and 0.53 respectively, even though every trainable tensor retained a
+gradient.
+
+For the ordinary ``Force`` layer, a training check for forces or stress
+now rejects that combination. An explicit energy-only objective remains
+available. A change in the force layer's mode invalidates measured
+execution choices. Recalibrate old profiles if you previously changed
+this layer's mode separately. Custom force code still needs direct
+gradient checks.
+
 Periodic field selection and stress
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
