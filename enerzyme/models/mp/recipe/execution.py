@@ -364,12 +364,26 @@ def _stage_layout(model, ctx, binding):
 
 
 def _layout(model, ctx, binding):
+    from ..ops.self_pairs import SelfPairInput, self_pair_mask
+
     if "stages" in binding:
         return _stage_layout(model, ctx, binding)
     preset = binding.get("preset")
     layout = []
     main = None
-    if preset in ("gemnet", "gemnet-q"):
+    if (isinstance(model.embed, SelfPairInput) and model.embed.include_self
+            and ctx.inputs.get("idx_added_self_sr") is None):
+        # A custom radial stack can leave insertion to the embedding. Its
+        # inputs alone do not say how many distinct on-site pairs are missing.
+        # Reuse the integer result, including the zero-length case, so this
+        # adds no extra CUDA nonzero synchronization to the ordinary forward.
+        if ctx.vec.dtype != ctx.inputs[model.node_field].dtype:
+            return None
+        present = self_pair_mask(ctx.num_nodes, ctx.receiver, ctx.sender, ctx.vec)
+        missing = (~present).nonzero(as_tuple=False).flatten()
+        ctx.cache["missing_self_pairs"] = missing
+        main = [ctx.num_edges + len(missing), 0]
+    elif preset in ("gemnet", "gemnet-q"):
         local = ctx.within(model.emb_cutoff)
         from ...gemnet.stages import _use_md_batched_sums
 
@@ -465,6 +479,15 @@ def _indexed_layout(model, ctx, binding, layout, nodes, endpoints, budget, *, pa
     return dict(indexed_layout=shapes, indexed_histograms=histograms)
 
 
+def _vector_target(x):
+    # Explicit MD execution owns its tiles and local kernels. In
+    # particular a tiled block may never enter its measured FX graph.
+    from ..nn.md_kernels import md_kernel_settings
+
+    return (x.is_cuda and torch.version.cuda is not None and x.dtype in (torch.float32, torch.float64)
+            and md_kernel_settings()["enabled"] is None)
+
+
 @dataclass(frozen=True)
 class RecipeSearch:
     reference: Execution
@@ -552,12 +575,22 @@ class RecipeSearch:
                 continue
             if not ctx.num_edges and ("receiver_moments_bmm" in key["operations"] or "weighted_lift" in key["operations"]):
                 continue
+            if "cuda_transport_sum" in key["operations"] or "cuda_rejection_inner" in key["operations"]:
+                if (not _vector_target(x) or not ctx.num_edges
+                        or ("cuda_transport_sum" in key["operations"] and torch.are_deterministic_algorithms_enabled())):
+                    continue
             if c.atomic_products and any(b.angle_table is not None for b in c.blocks) and (
                 not any(paths for _, paths in layout) or torch.are_deterministic_algorithms_enabled()
             ):
                 continue
             if c.reciprocal and (x.ndim != 2 or x.device.type != "cpu" or not x.numel() or x.shape[0] % 2):
                 continue
+            if "missing_self_pairs" in ctx.cache:
+                added = len(ctx.cache["missing_self_pairs"])
+                if added and c.grouped:
+                    # A projection of the old radial rows cannot be consumed.
+                    continue
+                key = dict(key, appended_self_pairs=added)
             if "indexed_endpoints" in key:
                 if (x.device.type != "cpu" or not plain_rows or not 0 < nodes <= ctx.num_edges
                         or getattr(model, "recipe_spec", {}).get("edge_views")):
@@ -783,7 +816,18 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
     moments = matrix and lifts and (recorded is None or "receiver_moments_bmm" in recorded)
     cuda = (channels or lifts) and any(p.is_cuda and p.dtype == torch.float32 for p in model.parameters())
     rows = cuda and lifts and (recorded is None or "weighted_lift" in recorded)
-    if not candidates and not channels and not angular and not moments and not rows:
+    # Vector transport can also consume FP64 gates. A row-local inner
+    # product has no atomic reduction and remains eligible in strict mode.
+    transport = matrix and fuse_edges and (recorded is None or "cuda_transport_sum" in recorded) and any(
+        op.kind in ("transport_sum", "sum_receiver") and
+        (p.ports[op.name].irrep == "1o" or p.ports[op.name].irrep.startswith("polynomial:"))
+        for p in programs.values() for op in p.ops
+    )
+    rejection = per_edge and (recorded is None or "cuda_rejection_inner" in recorded) and any(
+        op.kind == "rejection_inner" for p in programs.values() for op in p.ops
+    )
+    vectors = (transport or rejection) and any(_vector_target(p) for p in model.parameters())
+    if not candidates and not channels and not angular and not moments and not rows and not vectors:
         return None
     packed = columns = 0
     for group in groups:
@@ -842,6 +886,12 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
             choices.append(trial)
         return True
 
+    if vectors:
+        from .vector_contractions import vector_choices
+
+        for trial in vector_choices(reference, compile_one, workspace_bytes, transport=transport, rejection=rejection):
+            if not include(trial):
+                break
     if angular:
         from .angle_bmm import angle_choice
 

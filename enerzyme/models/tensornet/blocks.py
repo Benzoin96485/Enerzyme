@@ -65,6 +65,7 @@ class TensorNetEmbed(SelfPairInput, Embed):
         dist: Tensor,
         rbf: Tensor,
         window: Tensor,
+        missing: Optional[Tensor] = None,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
         radial = self._radial_holder[0] if self._radial_holder else None
         return insert_missing_self_pairs(
@@ -76,6 +77,7 @@ class TensorNetEmbed(SelfPairInput, Embed):
             rbf,
             window,
             enabled=self.include_self,
+            missing=missing,
             radial_basis=radial,
             num_rbf=self.num_rbf,
         )
@@ -109,6 +111,7 @@ class TensorNetEmbed(SelfPairInput, Embed):
         Dij_sr: Tensor,
         cutoff_values_sr: Optional[Tensor],
         completed: bool = False,
+        missing: Optional[Tensor] = None,
     ) -> tuple[int, Tensor, Tensor, Tensor, Tensor, Tensor]:
         """Validate the short-range graph and insert missing self pairs."""
         n_atoms = int(atom_embedding.shape[0])
@@ -149,7 +152,7 @@ class TensorNetEmbed(SelfPairInput, Embed):
         idx_i, idx_j = idx_i_sr.long(), idx_j_sr.long()
         if not completed:
             idx_i, idx_j, vij, dist, basis, window = self._augment_self(
-                n_atoms, idx_i, idx_j, vij, dist, basis, window
+                n_atoms, idx_i, idx_j, vij, dist, basis, window, missing
             )
         return n_atoms, idx_i, idx_j, unit_direction(vij, dist), basis, window
 
@@ -164,6 +167,7 @@ class TensorNetEmbed(SelfPairInput, Embed):
         n, receiver, sender, unit, basis, window = self._prepare_graph(
             embedding, ctx.rbf, ctx.receiver, ctx.sender, ctx.vec, ctx.dist, ctx.cutoff_values,
             completed=inputs.get("idx_added_self_sr") is not None,
+            missing=ctx.cache.get("missing_self_pairs"),
         )
         projections = None
         if not torch.compiler.is_compiling() and basis is ctx.rbf and "_projection_group" in ctx.cache:

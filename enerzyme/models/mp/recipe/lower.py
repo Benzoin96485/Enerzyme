@@ -511,6 +511,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
             for index, name in enumerate(op.outputs):
                 part = call(operator.getitem, (parts, index))
                 values[name] = graph.call_method("flatten", (part, -2))
+                values[name].meta["head_slice"] = (literal[0], literal[2])
             continue
         if kind in ("split", "split_widths"):
             sizes = literal if kind == "split_widths" else ports[op.name].width
@@ -637,6 +638,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                 out = call(_transport_sum, nodes, {"training": training})
             else:
                 out = module(_Transport, *nodes) if optimize else call(_transport_reference, nodes)
+            out.meta["vector_shape"] = args[0].shape
             if kind == "scaled_transport_sum":
                 out = call(operator.mul, (out, literal))
         else:
@@ -661,6 +663,8 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
             if len(op.outputs) > 1:
                 values.update(zip(op.outputs, out))
                 continue
+        if kind == "rejection_inner":
+            out.meta["vector_shape"] = args[0].shape
         if kind == "weighted_channels" and out.op == "call_method" and out.target == "__call__":
             out.meta["weighted_channels"] = True
         if kind in ("weighted_channels", "degree_modulate"):

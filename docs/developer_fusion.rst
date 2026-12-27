@@ -303,6 +303,67 @@ native FP32 and 1.66e-7 for the candidate. Check the seven-frame SCF
 trace and force errors alongside the timings. The double-reference run
 reused the earlier compiler cache.
 
+.. _vector-recipe-plans:
+
+Transport and projected inner products
+--------------------------------------
+
+Let :math:`e=(j\to i)` denote a directed edge, :math:`u_e\in\mathbb R^M`
+its angular features and :math:`v_{jc}\in\mathbb R^M` the state of sender
+:math:`j` in channel :math:`c`. Both transform by the same orthogonal
+representation. Scalar gates :math:`a,b` may be views into a multihead
+value projection. The transport sum is
+
+.. math::
+
+   y_{ic} = \sum_{e=(j\to i)}(a_{ec}u_e+b_{ec}v_{jc}).
+
+The rule applies to the typed sum or its gather, multiply, add and
+receiver reduction. A shared intermediate must still be available to
+its other consumers. When the gates have matching head partitions the
+kernel can read both with their original strides. It accumulates directly
+into the receiver, avoiding an :math:`E\times M\times C` message.
+With upstream :math:`g_{ic}=\partial L/\partial y_{ic}`, the pullback is
+
+.. math::
+
+   \bar a_{ec} &= u_e^\top g_{ic}, &
+   \bar b_{ec} &= v_{jc}^\top g_{ic}, \\
+   \bar u_e &= \sum_c a_{ec}g_{ic}, &
+   \bar v_{jc} &= \sum_{e=(j\to i)} b_{ec}g_{ic}.
+
+In the last sum :math:`j` is fixed. Repeated senders require accumulation
+just as repeated receivers do in the forward pass. The direction derivative
+must include **all channels**. A force loss differentiates the pullback,
+including its dependence on :math:`g`. If a gate has no gradient request,
+its partner may still contribute. An absent gradient must stay absent.
+
+For two angular features on an edge use :math:`P(u)=I-uu^\top`. The second
+direction can be :math:`-u` because :math:`P(-u)=P(u)`. The row operation is
+
+.. math::
+
+   r_c = (P(u)x_c)^\top(P(u)y_c), \qquad
+   P(u)^2 = I + (u^\top u-2)uu^\top .
+
+Only a unit direction gives the usual orthogonal projection. With a
+concatenated angular basis the norm may differ from one. Replacing
+:math:`P^2` by :math:`P` would change the values and derivatives.
+For a perturbation :math:`h` in the direction and :math:`p` in a feature,
+
+.. math::
+
+   D(P(u)x)[h,p] = P(u)p-h(u^\top x)-u(h^\top x).
+
+Apply this formula on both sides of the inner product. This remains
+defined for a zero direction. Rows are independent in this operation.
+It needs no atomic update across edges.
+
+:mod:`enerzyme.models.mp.recipe.vector_contractions` constructs the joint
+plan and the two isolated plans from typed operations. The combined trial
+has its own graph ID, workspace observations and force-loss checks.
+For an executable example see :ref:`vector-recipe-calibration`.
+
 Pullbacks of scaled Swish
 -------------------------
 
@@ -544,9 +605,10 @@ The following components are also used by native presets.
   order. Releasing a graph after inference is a separate memory choice.
 * ``mp.ops.gated_vector`` transports node features and edge directions in
   the same angular basis. Its CUDA implementation accepts three or eight
-  components and interleaved attention heads. The first derivative has a
-  CUDA path. Higher derivatives use differentiable PyTorch operations.
-  Small, incompatible or deterministic workloads keep the PyTorch path.
+  components and interleaved attention heads. For an admitted plan the
+  first derivative can use CUDA even when building the force-loss graph.
+  Further derivatives have a differentiable PyTorch path. Deterministic
+  execution excludes the atomic sum. See :ref:`vector-recipe-plans`.
 * ``mp.message.angular_tiles`` splits edge lists in frozen CUDA MD and
   recomputes each slice for coordinate gradients. QuinNet contributes
   partial sums at both endpoints. Geodite completes the full density

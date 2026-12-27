@@ -1218,6 +1218,49 @@ neighbor counts. Check ``independent_test.status`` and
 ``independent_test.active_by_rule`` before quoting a speedup. A
 correct fallback on every frame establishes no acceleration.
 
+.. _vector-recipe-calibration:
+
+Measure vector messages on your graph
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Suppose a new recipe combines attention gates with edge vectors. Request
+algebraic calibration. The same rules apply to named recipe blocks and
+to a network assembled from compatible operations. The example uses
+seven HcgC geometries with 545 atoms and a 5 Å graph. Frames 0 and 6
+bracket the edge counts of the three final tests on this particular file.
+
+.. code-block:: bash
+
+   enerzyme calibrate --only visnet --block-backend recipe \
+       --dataset hcg-frames.npz --graph-radius 5 \
+       --frame 0 --edge-frame 6 --holdout 1 2 --test-frames 3 4 5 \
+       --device cuda --mode train --dtype float32 --algebra \
+       --max-variants 3 --workspace-mib 2048 --repeats 6 \
+       --expected-calls 3000 --out vector.json
+
+The example checks the zero-target training step on initialized weights.
+For deployment, repeat it with your checkpoint, labels and objective.
+Use the default MD kernel settings for this experiment. Explicit MD kernel
+settings own their own tile and kernel choices and suppress these trials.
+The controls use eager CUDA and an available Triton installation.
+
+* Look for ``cuda_transport_sum`` in the selected operations. It accumulates
+  vector messages with 3 or 8 components and up to 256 channels. It uses
+  atomics and is excluded by ``--deterministic``.
+* ``cuda_rejection_inner`` evaluates the inner product after projecting
+  both features away from their shared direction. It accepts 3, 5, 7 or
+  8 components and up to 512 channels. Each edge has its own output. This
+  trial remains available in deterministic mode.
+* A joint plan must win its own calibration. Check the complete list of
+  selected operations on each independent test frame. A successful test
+  can mean the graph ran entirely through the ordinary implementation.
+  A trial that exceeded the workspace limit during force differentiation
+  cannot justify a timing claim for the requested kernel.
+
+The local estimates account for strided gradients and the larger
+force-training pullback. They do not bound total model allocation.
+See :ref:`vector-recipe-plans` for the formulas and supported rewrites.
+
 Combining edge and node schedules
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

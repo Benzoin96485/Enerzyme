@@ -4,7 +4,7 @@ from functools import lru_cache
 import torch
 from torch import Tensor
 
-from ..nn.md_kernels import md_cuda_enabled
+from ..nn.md_kernels import channel_kernel_enabled, md_cuda_enabled
 from .scatter import gather_sender, scatter_sum
 
 MIN_EDGE_FEATURES = 65536
@@ -24,6 +24,11 @@ def gated_vector_message(vector: Tensor, direction: Tensor, direction_gate: Tens
         message = source * vector_gate.unsqueeze(1) + direction_gate.unsqueeze(1) * direction[:, :, None, None]
         return message.flatten(2)
     return source * vector_gate.unsqueeze(1) + direction_gate.unsqueeze(1) * direction.unsqueeze(-1)
+
+
+def supports_transport(components, width):
+    """Channel layout accepted by the CUDA receiver reduction."""
+    return components in (3, 8) and 0 < width <= 256
 
 
 @lru_cache(maxsize=1)
@@ -55,3 +60,16 @@ def gated_vector_sum(vector: Tensor, direction: Tensor, direction_gate: Tensor, 
                     return result
     message = gated_vector_message(vector, direction, direction_gate, vector_gate, sender)
     return scatter_sum(message, receiver, num_nodes)
+
+
+def try_gated_vector_sum(vector, direction, direction_gate, vector_gate, receiver, sender, num_nodes, *, budget):
+    """Optional CUDA transport for an explicitly selected recipe, including force training."""
+    if (torch.compiler.is_compiling() or torch.jit.is_tracing() or torch.are_deterministic_algorithms_enabled()
+            or budget is None or not channel_kernel_enabled(vector, False, planned=True)):
+        return None
+    values = (vector, direction, direction_gate, vector_gate, receiver, sender)
+    if any(type(t) not in (Tensor, torch.nn.Parameter) or t.is_nested or t.layout != torch.strided
+           or t.is_inference() or any(getattr(t, "names", ())) for t in values):
+        return None
+    backend = _cuda_backend()
+    return None if backend is None else backend(*values, num_nodes, budget=budget)

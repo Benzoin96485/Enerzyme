@@ -164,6 +164,7 @@ class VectorAttentionEmbed(SelfPairInput, Embed):
         if self.include_self and inputs.get("idx_added_self_sr") is None:
             receiver, sender, vec, dist, basis, window = insert_missing_self_pairs(
                 n, receiver, sender, vec, dist, basis, window, enabled=True,
+                missing=ctx.cache.get("missing_self_pairs"),
                 radial_basis=self._radial_holder[0] if self._radial_holder else None, num_rbf=self.num_rbf,
             )
         direction = unit_direction(vec, dist)
