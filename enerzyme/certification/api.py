@@ -6,7 +6,8 @@ from contextlib import contextmanager
 from os import PathLike
 from threading import RLock
 
-from .inputs import _load_model, load_model as load_model, model_digest, molecular_graph, tensor_digest
+from .inputs import (_embedding_graph, _fixed_scope, _load_model, embedding_inputs, load_model as load_model,
+                     model_digest, tensor_digest)
 from .report import CertificationReport
 
 METHOD_OPTIONS = {
@@ -517,6 +518,9 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     report without a threshold provides bounds without a pass decision.
     Observables default to E and Fa, except for vjp which only accepts Fa.
 
+    Sampled, risk and trace accept declared per-atom and per-graph embedding
+    scalars. Coordinate derivatives hold these external inputs fixed.
+
     Additional options depend on the method. Static checks accept
     assume_spherical_activation, permutation, gradient_consistency and
     verify_rewrites. For optional local bounds on stored operators, pass
@@ -591,10 +595,13 @@ def _evaluate(model, data, method, control, /, *, loading=None, checked_digest=N
     else:
         if any(m.training for m in model.modules()) or torch.is_inference_mode_enabled():
             raise ValueError("Use model.eval() outside inference_mode for numerical checks.")
+        scalars = embedding_inputs(model)
+        if scalars and method not in ("sampled", "risk", "trace"):
+            raise ValueError("Use sampled, risk or trace for fixed scalar embedding inputs.")
         if method == "risk" and isinstance(data, (list, tuple)):
-            data = tuple(molecular_graph(g) for g in data)
+            data = tuple(_embedding_graph(g, scalars, index=i) for i, g in enumerate(data))
         else:
-            data = molecular_graph(data)
+            data = _embedding_graph(data, scalars)
         meta = _metadata(model, data, checked_digest)
         with torch.enable_grad():
             if method == "sampled":
@@ -614,6 +621,9 @@ def _evaluate(model, data, method, control, /, *, loading=None, checked_digest=N
             else:
                 from .orbit import rigorous
                 report = rigorous(model, data, fields, limits, **options)
+        if scalars:
+            meta["embedding_inputs"] = scalars
+            report.scope = report.scope.rstrip(".") + "." + _fixed_scope(scalars)
         if options.get("reference") is not None:
             ref = options["reference"]
             meta["reference_sha256"] = model_digest(ref)

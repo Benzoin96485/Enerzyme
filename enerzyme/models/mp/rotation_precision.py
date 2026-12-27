@@ -7,6 +7,7 @@ from time import perf_counter_ns
 import torch
 
 from ...certification._dyadic import DISTANCE_RULE
+from ...certification.inputs import _embedding_graph, _fixed_scope, embedding_inputs
 from .calibration import _copy_model
 from .fusion import compile_layers
 from .fusion_cost import program_signature
@@ -242,10 +243,9 @@ def _validation_order(rows, min_latency_gain):
     return eligible
 
 
-def _graphs(data):
-    from ...certification.inputs import molecular_graph
-
-    return tuple(map(molecular_graph, [data] if isinstance(data, dict) else data))
+def _graphs(data, scalars):
+    rows = [data] if isinstance(data, dict) else data
+    return tuple(_embedding_graph(row, scalars, index=i) for i, row in enumerate(rows))
 
 
 def _identity_drift(candidate, reference, graphs, limits, fp64, fp64_mode):
@@ -316,11 +316,12 @@ def check_rotation_budgets(model, data, *, tolerance, change_tolerance=None, pai
     plan = (*check_at, pairs)
     limits, _ = _joint_limits(tolerance, change_tolerance)
     _validate_limits(limits, model, "model")
-    graphs = _graphs(data)
+    scalars = embedding_inputs(model)
+    graphs = _graphs(data, scalars)
     if not graphs:
         raise ValueError("Provide at least one graph.")
     for graph in graphs:
-        _validate_graph(graph)
+        _validate_graph(graph, scalars)
     source = _identity(model)
     hashes = [tensor_digest((k, t) for k, t in g.items() if torch.is_tensor(t)) for g in graphs]
     result = _conflicts(_copy_model(model), graphs, limits, plan=plan, seed=seed, confidence=confidence,
@@ -333,7 +334,8 @@ def check_rotation_budgets(model, data, *, tolerance, change_tolerance=None, pai
                 method="clopper_pearson_source_separation", force_norm="frobenius",
                 assumption="Independent Haar pairs, predeclared thresholds and fixed graphs and predictions. "
                            "Exact distances on stored aligned outputs. Change at the first pose. "
-                           "Uniform sampling averages over frames. Otherwise the event covers all frames.",
+                           "Uniform sampling averages over frames. Otherwise the event covers all frames."
+                           + _fixed_scope(scalars),
                 **result)
 
 
@@ -406,7 +408,8 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     _fp64_mode(fp64_mode, fp64)
     limits.update(fp64)
     _validate_limits(limits, model, fp64_mode)
-    graphs, extra = _graphs(data), _graphs(holdouts)
+    scalars = embedding_inputs(model)
+    graphs, extra = _graphs(data, scalars), _graphs(holdouts, scalars)
     if not graphs:
         raise ValueError("Provide at least one calibration graph.")
     source = _identity(model)
@@ -432,7 +435,8 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     scope = ("Mean risk under uniform sampling of the supplied graphs."
              if frame_sampling == "uniform" else "Joint risk over all supplied graphs.")
     result = dict(format=_FORMAT, status="unresolved", source=source, design=design, candidates=rows,
-                  selected=None, scope=f"Fixed-graph inference. {scope} Statistical evidence only.")
+                  selected=None, scope=f"Fixed-graph inference. {scope} Statistical evidence only."
+                  + _fixed_scope(scalars))
     reference = _copy_model(model)
     candidates = chain(_candidates(model, max_local, allow_downcast, try_fp64_inputs),
                        _refinements(model, quadrature_orders))

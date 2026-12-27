@@ -33,6 +33,7 @@ def data():
 def test_scalar_embedding_measurements(tmp_path):
     from ase import Atoms
     from ase.io import write
+    from enerzyme.certification import certify_frames
     from enerzyme.diagnostics.assessment import _summary
 
     frames = data()
@@ -55,6 +56,8 @@ def test_scalar_embedding_measurements(tmp_path):
     assert "fixed_embedding_inputs" in report["review"] and "held fixed" in _summary(report)
     for source in (path, xyz):
         assert compare_assessments(report, run(source))["same_tensors"] == dict(parameters=True, buffers=True)
+    sampled = list(certify_frames(model, xyz, method="sampled", pairs=1))
+    assert len({r.metadata["graph_sha256"] for r in sampled}) == 2
     metrics = report["metrics"]
     assert metrics["batch_Fa"] < 1e-10 and metrics["batch_cross_Fa"] == 0
     assert 0 < report["sample"]["control_maxima"]["reverse_atoms"]["Fa"]["reference_norm"]
@@ -153,3 +156,52 @@ def test_active_embedding_inputs_and_internal_aliases():
     layer.test_exclude = False
     layer.reset_field_name(hint="Ea")  # Internal readout already wrote this key.
     assert "Ea" not in embedding_inputs(model)
+
+
+def test_fixed_scalar_controls_and_policy_inputs(tmp_path):
+    from enerzyme import compile_rotation_precision
+    from enerzyme.certification import certify, certify_frames
+
+    model = load_model(network(), init_seed=147, dtype=torch.double)
+    graph, other = data()
+    report = certify(model, graph, method="sampled", pairs=1, permutation=True)
+    assert report.metadata["embedding_inputs"] == {"site": "atom", "condition": "graph"}
+    assert "held fixed" in report.summary()
+    assert report.evidence["controls"]["errors"]["reverse_atoms"]["Fa"] < 1e-12
+    limits = dict(tolerance={"Fa": 1e-4}, confidence=.8, max_probability=.5)
+    risk = certify(model, [graph, other], method="risk", **limits)
+    assert risk.status == "statistical_pass" and "held fixed" in risk.scope
+    _, policy = compile_rotation_precision(model, graph, holdouts=[other], allow_downcast=False,
+                                           repeats=1, max_local=0, screen_pairs=1, **limits)
+    assert policy["status"] == "statistical_pass" and "held fixed" in policy["scope"]
+    assert policy["design"]["graph_sha256"] == [g["graph_sha256"] for g in risk.metadata["graphs"]]
+    assert len(set(policy["design"]["graph_sha256"])) == 2
+    checked = assess(model, dataset=other, precision_policy=policy)
+    assert "fixed_embedding_inputs" in checked["review"] and "precision_policy_overlap" in checked["review"]
+
+    out = tmp_path / "trace.jsonl"
+    low = load_model(network(), init_seed=147, dtype=torch.float32)
+    options = dict(method="trace", reuse_trace=True, output=out)
+    saved = list(certify_frames(low, [graph, other], **options))
+    assert [r.metadata["graph_sha256"] for r in saved] == policy["design"]["graph_sha256"]
+    with pytest.raises(ValueError, match="saved prefix"):
+        list(certify_frames(low, [dict(graph, site=other["site"])], resume=True, **options))
+
+
+def test_fixed_scalar_input_guards():
+    from enerzyme.certification import certify
+
+    model = load_model(network(), init_seed=147)
+    graph = data()[0]
+    leaf = dict(graph, site=torch.tensor(graph["site"], requires_grad=True))
+    fixed = certify(model, leaf, method="sampled", pairs=1)
+    assert "held fixed" in fixed.scope and leaf["site"].requires_grad
+    x = torch.tensor(graph["Ra"], requires_grad=True)
+    for bad, message in ((dict(site=x.square().sum(-1)), "fixed site"),
+                         (dict(site=[.1]), "value per atom"),
+                         (dict(condition=np.nan), "finite"),
+                         (dict(Dij=[1., 2., 3.]), "unsupported input")):
+        with pytest.raises(ValueError, match=message):
+            certify(model, dict(graph, **bad), method="sampled", pairs=1)
+    with pytest.raises(ValueError, match="fixed scalar"):
+        certify(model, graph, method="rigorous")

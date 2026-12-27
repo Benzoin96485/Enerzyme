@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .._execution import deterministic_argument
 from .api import METHODS, METHOD_OPTIONS, certify
-from .inputs import _load_model as load_model, _with_precision
+from .inputs import _fixed_scope, _load_model as load_model, _with_precision, embedding_inputs
 from .frames import certify_frames, frames
 
 
@@ -252,12 +252,14 @@ def _options(args):
                 tolerance=tolerance, **result)
 
 
-def _precision_output(args, report):
+def _precision_output(args, report, scalars):
     if args.output:
         with args.output.open("x", encoding="utf8") as out:
             print(json.dumps(report, allow_nan=False), file=out)
     if args.json:
         print(json.dumps(report, allow_nan=False))
+    elif scalars:
+        print(_fixed_scope(scalars).strip())
 
 
 def _check_budgets(args, model, tolerance, change):
@@ -267,7 +269,8 @@ def _check_budgets(args, model, tolerance, change):
                  "repeats", "min_latency_gain", "no_downcast", "try_fp64_inputs"):
         if getattr(args, name) != args.certification_parser.get_default(name):
             raise ValueError(f"--{name.replace('_', '-')} does not apply to --check-budgets.")
-    selected = list(frames(args.dataset, args.frames, args.all_frames))
+    scalars = embedding_inputs(model)
+    selected = list(frames(args.dataset, args.frames, args.all_frames, scalars=scalars))
     report = check_rotation_budgets(
         model, [data for _, data in selected], tolerance=tolerance, change_tolerance=change or None,
         pairs=64 if args.pairs is None else args.pairs, seed=23177 if args.seed is None else args.seed,
@@ -275,7 +278,7 @@ def _check_budgets(args, model, tolerance, change):
         confidence=args.confidence, max_probability=args.max_probability, frame_sampling=args.frame_sampling,
     )
     report["frames"] = [i for i, _ in selected]
-    _precision_output(args, report)
+    _precision_output(args, report, scalars)
     if not args.json:
         scope = "Mean" if args.frame_sampling == "uniform" else "Joint"
         print(f"{report['status']}  {report['separated_pairs']}/{report['pairs']} separated source pairs")
@@ -308,7 +311,8 @@ def _select(args, model):
     # Read once in dataset order. Keep duplicate IDs visible to frames().
     selected = (args.frames or [0]) + args.holdout_frames if holdout else args.frames
     pilot, extra = [], []
-    for row in frames(args.dataset, selected, args.all_frames):
+    scalars = embedding_inputs(model)
+    for row in frames(args.dataset, selected, args.all_frames, scalars=scalars):
         (extra if row[0] in holdout else pilot).append(row)
     _, report = compile_rotation_precision(
         model, [data for _, data in pilot], holdouts=[data for _, data in extra],
@@ -322,7 +326,7 @@ def _select(args, model):
         try_fp64_inputs=args.try_fp64_inputs,
     )
     report.update(frames=[i for i, _ in pilot], holdout_frames=[i for i, _ in extra])
-    _precision_output(args, report)
+    _precision_output(args, report, scalars)
     if args.json:
         return int(report["selected"] is None)
     if report["selected"] is not None:

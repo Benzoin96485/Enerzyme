@@ -7,10 +7,11 @@ import numpy as np
 import torch
 
 from ....certification._dyadic import DISTANCE_RULE, squared_gap_exceeds
+from ....certification.inputs import _fixed_scope
 from ..precision_identity import numerical_target
 from .precision_report import (
     _check_seed, _control, _dtypes, _fixed_execution, _format, _fp64_fields, _haar, _member_rows, _needs_split,
-    _pair, _run, _tail, _validate_graph,
+    _fixed_fields, _pair, _run, _tail, _validate_graph,
 )
 
 
@@ -255,8 +256,9 @@ def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probab
     graphs = (data,) if isinstance(data, dict) else tuple(data)
     if not graphs:
         raise ValueError("Provide at least one graph.")
+    scalars = _fixed_fields(model, reference)
     for graph in graphs:
-        _validate_graph(graph)
+        _validate_graph(graph, scalars)
     alpha = (1-confidence)/comparisons
 
     def impossible(failures):
@@ -276,4 +278,5 @@ def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probab
                 comparisons=comparisons, alpha=alpha, minimum_zero_failure_pairs=minimum,
                 method="clopper_pearson_joint_event",
                 assumption="Independent Haar pairs, fixed graphs and execution, thresholds chosen before sampling. "
-                           f"{event} No bound on unseen configurations or worst-case rotations.")
+                           f"{event} No bound on unseen configurations or worst-case rotations."
+                           + _fixed_scope(scalars))

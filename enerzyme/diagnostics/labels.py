@@ -2,7 +2,7 @@
 
 import math
 
-from ..certification.inputs import _real, molecular_graph
+from ..certification.inputs import _embedding_graph, _real, molecular_graph
 
 
 def label_arguments(parser, *, stress=False, components=()):
@@ -33,18 +33,7 @@ def units(energy_scale, energy_shift, normalization):
 def graph_and_labels(sample, observables, index, build=molecular_graph, *, needs_cell=False, scalars=None):
     raw = dict(sample)
     labels = {k: _real(raw.pop(k), k) for k in observables if k in raw}
-    # Only exact scalar input layers can claim extra columns. Keep the
-    # geometry parser strict, including for typos and cached distances.
-    extra = {name: _real(raw.pop(name), name) for name in scalars or () if name in raw}
-    graph = build(raw)
-    for name, domain in (scalars or {}).items():
-        if name not in extra:
-            raise ValueError(f"Missing embedding input {name} at frame {index}. Supply one value per {domain}.")
-        value = extra[name]
-        if ((domain == "atom" and value.shape != (len(graph["Za"]),))
-                or (domain == "graph" and value.numel() != 1)):
-            raise ValueError(f"Expected one {name} value per {domain} at frame {index}.")
-        graph[name] = value.reshape(-1)
+    graph = _embedding_graph(raw, scalars, build=build, index=index)
     if needs_cell and "cell" not in graph and graph["offsets"].any():
         raise ValueError("This model reads the cell or PBC flags. Image offsets alone cannot describe the input.")
     for key, y in labels.items():

@@ -455,6 +455,34 @@ def molecular_graph(data):
     return graph
 
 
+def _embedding_graph(data, scalars, *, build=molecular_graph, index=None):
+    """Separate exactly the declared external scalars from the strict geometry parser."""
+    if not scalars or not isinstance(data, dict):
+        return build(data)
+    raw = dict(data)
+    extra = {name: raw.pop(name) for name in scalars if name in raw}
+    graph = build(raw)
+    where = "" if index is None else f" at frame {index}"
+    for name, domain in scalars.items():
+        if name not in extra:
+            raise ValueError(f"Missing embedding input {name}{where}. Supply one value per {domain}.")
+        if getattr(extra[name], "grad_fn", None) is not None:
+            raise ValueError(f"Expected fixed {name}{where}. This check cannot preserve an upstream gradient graph.")
+        value = _real(extra[name], name)
+        if ((domain == "atom" and value.shape != (len(graph["Za"]),))
+                or (domain == "graph" and value.numel() != 1)):
+            raise ValueError(f"Expected one {name} value per {domain}{where}.")
+        graph[name] = value.reshape(-1)
+    return graph
+
+
+def _fixed_scope(scalars):
+    if not scalars:
+        return ""
+    return (f" Supplied scalar values for {', '.join(scalars)} are held fixed. "
+            "Force checks exclude any coordinate dependence of these inputs.")
+
+
 def _aux_inputs(data, z):
     """Validate shared fields on graphs and at interpolated contact geometries."""
     import torch

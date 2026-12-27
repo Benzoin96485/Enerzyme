@@ -8,6 +8,7 @@ import numpy as np
 import torch
 
 from ....certification._dyadic import DISTANCE_RULE, distance_upper
+from ....certification.inputs import _AUX_INPUTS, _fixed_scope, embedding_inputs
 from ...layers.gradient import energy_force_outputs
 from ..precision_identity import numerical_target
 from ..precision_tables import _control_double, _widen
@@ -294,10 +295,16 @@ def _arithmetic(model, data, fmt, autocast_dtype, units):
                 **result["propagated"])
 
 
-def _validate_graph(data):
+def _fixed_fields(model, reference):
+    scalars = embedding_inputs(model)
+    if reference is not None and embedding_inputs(reference) != scalars:
+        raise ValueError("Use the same fixed scalar embedding inputs for the reference and candidate.")
+    return scalars
+
+
+def _validate_graph(data, scalars):
     if (not torch.is_grad_enabled() or torch.is_inference_mode_enabled() or torch.compiler.is_compiling()
-            or not set(data) <= {"Ra", "Za", "offsets", "idx_i", "idx_j", "batch_seg", "N", "Q", "S",
-                                 "hoh_o_mask", "Q_init_a", "S_init_a", "cluster_ids"}
+            or not set(data) <= {"Ra", "Za", "offsets", "idx_i", "idx_j", "batch_seg", "N", *_AUX_INPUTS, *scalars}
             or not torch.is_tensor(data.get("Ra")) or data["Ra"].ndim != 2 or data["Ra"].shape[1] != 3
             or not data["Ra"].is_floating_point() or not data["Ra"].numel()
             or any(k in data and (not torch.is_tensor(data[k]) or data[k].shape != (len(data["Ra"]),))
@@ -305,6 +312,9 @@ def _validate_graph(data):
             or ("cluster_ids" in data and (data["cluster_ids"].dtype not in (torch.int32, torch.int64)
                                            or (data["cluster_ids"] < 0).any()))
             or any(k in data and torch.as_tensor(data[k]).numel() != 1 for k in ("Q", "S"))
+            or any(not torch.is_tensor(data.get(k)) or not data[k].is_floating_point() or data[k].requires_grad
+                   or data[k].shape != (len(data["Ra"]) if kind == "atom" else 1,)
+                   or not torch.isfinite(data[k]).all() for k, kind in scalars.items())
             or ("N" in data and list(data["N"]) != [len(data["Ra"])])
             or ("batch_seg" in data and data["batch_seg"].any())):
         raise ValueError("Expected one fixed graph with gradients enabled and no unhandled geometry.")
@@ -388,7 +398,8 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     if (type(pairs) is not int or pairs < 1 or type(confidence) not in (float, int) or not 0 < confidence < 1
             or (elementary_units is not None and (type(elementary_units) is not int or elementary_units < 1))):
         raise ValueError("Check the sample count, seed, confidence and elementary error budget.")
-    _validate_graph(data)
+    scalars = _fixed_fields(model, reference)
+    _validate_graph(data, scalars)
     fmt = _format(model)
     ref = _format(reference) if reference is not None else None
     if autocast_dtype is not None and (fmt[1] != torch.float32 or autocast_dtype not in (
@@ -422,6 +433,7 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
             for key, value in values.items():
                 samples[key].append(value)
     observed, probability = _summary(samples, thresholds, confidence)
+    probability["assumption"] += _fixed_scope(scalars)
     arithmetic = (_arithmetic(model, data, fmt, autocast_dtype, elementary_units)
                   if members == 1 or elementary_units is None else
                   dict(status="unknown", scope="single_member_only", reason="Ensemble arithmetic is unsupported."))

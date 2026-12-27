@@ -6,7 +6,7 @@ from os import PathLike
 from pathlib import Path
 
 from .api import _evaluate, _graph_metadata, _resolve, _validate_options, certify
-from .inputs import _ATOM_INPUTS, _npz_inputs, molecular_graph
+from .inputs import _ATOM_INPUTS, _embedding_graph, _npz_inputs, embedding_inputs
 from .journal import _decode, _digest
 
 
@@ -263,7 +263,8 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
     if resume and (output is None or joint):
         raise ValueError("Resume requires a per-frame output path.")
     model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
-    rows = frames(dataset, indices, indices is None)
+    scalars = embedding_inputs(model)
+    rows = frames(dataset, indices, indices is None, scalars=scalars)
     control = None
     if reuse_trace:
         from ..models.mp.recipe.precision_report import _format
@@ -297,7 +298,7 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
             if reading:
                 line = file.readline()
                 if line:
-                    graph = _graph_metadata(molecular_graph(data))["graph_sha256"]
+                    graph = _graph_metadata(_embedding_graph(data, scalars, index=index))["graph_sha256"]
                     checked_digest(model)
                     yield _restore(line, request, index, graph)
                     continue

@@ -352,6 +352,12 @@ moves each atom's value along with the atom. Avoid names such as
 for a dataset. A trajectory would need an interpolation rule for each
 extra field.
 
+For fixed graphs, ``certify`` with ``sampled``, ``risk`` or ``trace`` and
+the rotation ``precision`` command read the same fields from graph JSON
+or extended XYZ. Supply only model inputs in graph JSON. These checks
+keep all external scalars fixed for each frame, including during FP64
+controls and rotation tests.
+
 **What does the force mean?** For an external input :math:`s`,
 the reported force is the first term in
 
