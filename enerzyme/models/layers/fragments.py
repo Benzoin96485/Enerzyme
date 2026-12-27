@@ -272,6 +272,7 @@ def weighted_fragment_centers(
     Ra: Tensor,
     flat_cluster_ids: Tensor,
     weights: Optional[Tensor] = None,
+    n_fragments: Optional[int] = None,
 ) -> Tensor:
     """Weighted mean of ``Ra`` on flat fragment ids.
 
@@ -281,7 +282,8 @@ def weighted_fragment_centers(
     num_atoms = int(Ra.shape[0])
     if num_atoms == 0 or flat_cluster_ids.numel() == 0:
         return Ra.new_zeros((0, 3))
-    n_fragments = int(flat_cluster_ids.max().item()) + 1
+    if n_fragments is None:
+        n_fragments = int(flat_cluster_ids.max().item()) + 1
     ids = flat_cluster_ids.long()
     uniform = Ra.new_zeros((n_fragments, 3))
     counts = Ra.new_zeros((n_fragments, 1))

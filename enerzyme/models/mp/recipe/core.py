@@ -209,7 +209,7 @@ class _BiKNNEmbed(BiKNNTopology, _RecipeEmbed):
         state = super().forward(inputs, ctx)
         if self.graph_params.use_padding:
             padded = torch.nn.functional.pad(state.scalar, (0, 0, 0, graph.max_num_nodes - graph.num_nodes))
-            state = state._replace(scalar=padded)
+            state = state.with_scalar(padded)
         return state
 
 
@@ -387,6 +387,8 @@ class RecipeBlock(Block):
                 extra_names.extend(radial.returns)
                 if optimize:
                     self.cache_key = ("recipe_radial", shared_name)
+        self.nonself_rows = self.cutoff is None and any(op.kind == "sum_other_receiver" for op in ops)
+        self.fragment_count = "fragment_position" not in extra_names and any(op.kind == "fragment_mean" for op in ops)
         self.fn = lower(program, extra_names, optimize, fuse_edges=fuse_edges)
         self.fn_inputs = radial_names(program, optimize)
         self.affine_sums = affine_sums(program)
@@ -475,6 +477,11 @@ class RecipeBlock(Block):
                 return radial(ctx.rbf, window, source_z, target_z)
 
             extra += ctx.cached(self.cache_key, project) if self.cache_key else project()
+        options = {"radial_cache": cache} if cache is not None and self.fn_inputs else {}
+        if self.nonself_rows and "nonself_rows" in ctx.cache:
+            options["nonself_rows"] = ctx.cache["nonself_rows"]
+        if self.fragment_count and "lsrm_fragment_count" in ctx.cache:
+            options["fragment_count"] = ctx.cache["lsrm_fragment_count"]
         if execution is not None and execution.angle_table is not None:
             extra += (execution.angle_table.prepare(parent, extra, incoming),)
         result = dynamic(
@@ -498,7 +505,7 @@ class RecipeBlock(Block):
             wigner,
             inverse,
             *molecules,
-            **({"radial_cache": cache} if cache is not None and self.fn_inputs else {}),
+            **options,
         )
         if prefix is not None:
             return result
@@ -893,6 +900,15 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
         # Raw harmonics and component L1 norms depend on the laboratory axes.
         feature_irreps = None
     embedding = roles.BankEmbedding(spec, fixed) if "roles" in spec else embed(state, rotation, spec, fixed)
+    if any(getattr(block, "nonself_rows", False) for block in blocks):
+        from ..message.vector import _NonselfRows
+
+        embedding._vjp_rows = (_NonselfRows(),)
+    multipoles = getattr(getattr(embedding, "geometry", None), "multipoles", None)
+    if multipoles is not None and multipoles.get("backend") != "dense":
+        from ..nonlocal_.pima import _MultipoleRows
+
+        embedding._vjp_rows = (*getattr(embedding, "_vjp_rows", ()), _MultipoleRows(multipoles["cutoff"]))
     if "species_mlp" in kinds:
         embedding.numbered_experts = any(op.kind == "species_mlp" and "atomic_numbers" in op.literal for op in operations)
     if "spin_grid" in spec:

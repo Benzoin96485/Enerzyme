@@ -159,7 +159,7 @@ class FragmentEdges(Block):
             cluster_ids,
             self.min_nodes_per_group,
             self.kmeans_random_state,
-            self.cutoff_lr, ctx.cache.get("lsrm_fragment_indices"),
+            self.cutoff_lr, ctx.cache.get("lsrm_fragment_indices"), ctx.cache.get("lsrm_fragment_count"),
         )
         if not torch.compiler.is_compiling() and idx_atom.numel() == 0:
             edge_attr = scalar.new_zeros(0, self.dim_embedding)
@@ -176,8 +176,9 @@ class FragmentEdges(Block):
 def fragment_inputs(state, ctx):
     ids, atoms, fragments, edges, directions = ctx.cache["fragment_graph"]
     vector = state.equi
-    group_scalar = scatter_mean(state.scalar, ids, dim=0)
-    group_vector = scatter_mean(vector.reshape(ctx.num_nodes, -1), ids, dim=0).reshape(-1, 3, vector.shape[-1])
+    count = ctx.cache.get("lsrm_fragment_count")
+    group_scalar = scatter_mean(state.scalar, ids, dim_size=count)
+    group_vector = scatter_mean(vector.reshape(ctx.num_nodes, -1), ids, dim_size=count).reshape(-1, 3, vector.shape[-1])
     return state.scalar, vector, group_scalar, group_vector, atoms, fragments, edges, directions
 
 

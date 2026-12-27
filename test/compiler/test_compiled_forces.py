@@ -18,6 +18,53 @@ def isolate_compiler_cache():
     torch.compiler.reset()
 
 
+@pytest.mark.parametrize("split,ensemble", [(False, False), (True, False), (True, True)])
+def test_coordinate_pullback_stays_connected_after_a_user_graph_break(split, ensemble):
+    from torch._dynamo.backends.registry import lookup_backend
+    from enerzyme.models.layers._base_layer import BaseFFCore
+    from enerzyme.models.layers.gradient import ForceLayer
+
+    class Potential(BaseFFCore):
+        def __init__(self):
+            super().__init__({"Ra"}, {"E"})
+            self.post_sequence.append(ForceLayer())
+            self.weight = torch.nn.Parameter(torch.tensor([1., 2., 3.]))
+
+        def build(self):
+            return self
+
+        def get_output(self, Ra):
+            value = Ra.square()
+            if split:
+                torch._dynamo.graph_break()
+            terms = value * self.weight
+            # A trailing .view() can cause an additional break that hides
+            # the disconnected pullback on PyTorch 2.5.
+            return {"E": (terms if ensemble else terms.sum(1)).sum(0, keepdim=True)}
+
+    graphs = []
+
+    def record(graph, inputs):
+        graphs.append({getattr(n.target, "__name__", str(n.target)) for n in graph.graph.nodes})
+        return lookup_backend("aot_eager")(graph, inputs)
+
+    model = Potential()
+    compiled = torch.compile(model, backend=record)
+
+    def evaluate(runner, x):
+        result = runner({"Ra": x.clone().requires_grad_()})
+        force = result["Fa"]
+        grad, = torch.autograd.grad(force.square().sum() + result["E"].sum(), model.weight)
+        return force, grad
+
+    # The old bug can affect only the first invocation. Start away from
+    # equilibrium and include a genuine zero on reuse.
+    for pos in (torch.tensor([[1., 2., 3.]]), torch.zeros(1, 3)):
+        torch.testing.assert_close(evaluate(compiled, pos), evaluate(model, pos), rtol=0, atol=0)
+    if not split:
+        assert any("square" in ops and "_autograd_grad" in ops for ops in graphs)
+
+
 @pytest.mark.parametrize("training", [False, True])
 @pytest.mark.parametrize("coordinate", ["Ra", "pos"])
 def test_single_thread_wide_receiver_sum_and_lazy_gather_backward(training, coordinate):
@@ -362,18 +409,17 @@ def test_nuclear_embedding_keeps_vjp_tensors_out_of_its_eval_cache():
 
 @pytest.mark.parametrize("architecture", ["dimenet", "m3gnet", "gemnet-oc", "dpa3", "tensornet2"])
 def test_compiled_topology_preserves_force_and_parameter_gradients(architecture):
+    from torch._dynamo.backends.registry import lookup_backend
+    from enerzyme.diagnostics.audit.forces import GraphRecorder
     from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     torch.manual_seed(142)
     model = build(architecture).double()
     weights = tuple(model.parameters())
-    operators = set()
-
-    def capture(graph, _inputs):
-        operators.update(getattr(node.target, "__name__", "") for node in graph.graph.nodes)
-        return graph.forward
-
-    compiled = torch.compile(model, backend=capture)
+    # An unknown backend may use Inductor and deliberately route to native
+    # gradients on older CPUs. Observe the actual eager compiler instead.
+    recorder = GraphRecorder(lookup_backend("eager"))
+    compiled = recorder.compile(model)
     for sizes in ([5, 4], [2]):
         batch = make_batch(random_molecules(107, sizes), torch.float64)
         reference = forward(model, batch, torch.float64, train=True)
@@ -385,7 +431,7 @@ def test_compiled_topology_preserves_force_and_parameter_gradients(architecture)
                                        weights, allow_unused=True)
         for gradient, target in zip(gradients(result), gradients(reference)):
             torch.testing.assert_close(gradient, target)
-    assert "linear" in operators
+    assert any("linear" in g["learned_operators"] for g in recorder.graphs)
 
 
 @pytest.mark.parametrize("architecture", [

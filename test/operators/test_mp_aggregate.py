@@ -102,8 +102,11 @@ def test_dpa4_opts_in_to_ordered_sum_only_for_double_cuda_training(monkeypatch):
             (dpa4, True, "cuda", torch.float32), (dpa4, True, "cpu", torch.float64),
         ):
             logits = torch.empty(3, 1, 1, dtype=dtype, device=device)
-            module.train(training)(logits.unsqueeze(-1), logits, logits[:, 0, 0],
-                                   torch.zeros(3, dtype=torch.long, device=device), 1, logits[0])
+            # Slice indexing on a fake CUDA tensor can initialize the driver
+            # on PyTorch 2.5. No values are needed for this dispatch check.
+            module.train(training)(logits.unsqueeze(-1), logits, logits.flatten(),
+                                   torch.zeros(3, dtype=torch.long, device=device), 1,
+                                   torch.empty(1, 1, dtype=dtype, device=device))
     assert selected == [False, False, True, False, False, False]
 
 

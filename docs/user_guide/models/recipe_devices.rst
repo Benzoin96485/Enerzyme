@@ -732,6 +732,37 @@ encodings passed this particular check. The shared indicator operation
 uses the fixed width for embedding, charge and frame inputs. A regression
 test also requires a complete graph for an isolated pullback.
 
+Three checks catch changes that a single energy comparison misses.
+
+* **Start away from equilibrium.** In an FP64 CPU test with nine atoms,
+  PyTorch 2.5.1 AOT eager initially returned the correct energies but
+  zero forces for MatterSim, HyFF and MACE. Their maximum absolute
+  reference force components were 0.01716, 0.01617 and 0.02569. Prepare
+  discrete membership before differentiating distances. If custom code
+  still breaks a coordinate trace, Enerzyme keeps the 2.5 pullback with
+  its eager energy. Compare the first nonzero call and a later call.
+* **Check which parameters receive gradients.** A batch can contain
+  only self pairs after filtering. An unused neighbor weight should
+  retain a ``None`` gradient. A zero tensor lets AdamW decay it.
+  Use ordinary compilation when a batch may lose its final neighbor.
+  Compare one optimizer step as well as the force loss.
+* **Repeat with the same seed and inspect the next draw.** A last bond
+  update can have no consumer but still advance the random stream before
+  a node update. Enerzyme orders its native dropout masks in compiled
+  force training. Inside checkpointed regions PyTorch manages random
+  state during recomputation. Check dead draws and any custom dropout
+  separately there.
+
+Component budgets and aggregate errors answer different questions. For
+one initialized DimeNet on the same 2.5.1 CPU stack the FP32 force loss
+had matching forward outputs and a relative parameter gradient error of
+:math:`3.67\times10^{-7}`. Still, 1,156 of 2,100,070 components exceeded
+:math:`|\Delta g_i|/(1+|g_i|) \le 5\times10^{-4}`. Using the native
+SiLU pullback in the diagnostic removed those exceedances. The bilinear
+path now keeps the eager derivative schedule on that stack. The FP64
+comparison still matters because the two FP32 schedules can share
+large errors.
+
 Distinguish device and coefficient errors
 -------------------------------------------
 

@@ -243,7 +243,7 @@ class PreparedTopology:
     quadruplets: list
 
     @classmethod
-    def build(cls, graph, requests):
+    def build(cls, graph, requests, *, training_rows=None):
         from .quadruplets import quadruplet_indices
 
         quadruplets = []
@@ -254,7 +254,10 @@ class PreparedTopology:
                 interaction = graph.within(request.interaction_cutoff)
                 quadruplets.append((request, quadruplet_indices(embedding, interaction, request.images)))
             else:
-                result = request.prepare(graph)
+                if training_rows is not None and hasattr(request, "training_mask"):
+                    result = training_rows(request.training_mask(graph))
+                else:
+                    result = request.prepare(graph)
                 if getattr(request, "force_cache_key", None) is not None:
                     fixed[request.force_cache_key] = result
 

@@ -219,6 +219,7 @@ class _FragmentStep(FnBlock):
             v=state.equi,
             n=ctx.num_nodes,
             extra=(links, direction[:, :, None], ids, atoms, fragments),
+            fragment_count=ctx.cache.get("lsrm_fragment_count"),
         )
         return state.with_updates(scalar=scalar, equi=vector)
 

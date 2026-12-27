@@ -410,3 +410,50 @@ def test_compiled_force_training_with_dropout_accepts_new_edge_counts():
         assert c_grads.keys() == grads.keys()
         for name in grads:
             torch.testing.assert_close(c_grads[name], grads[name], rtol=1e-8, atol=1e-10)
+
+
+def test_legacy_species_rows_follow_composition_and_live_hooks(monkeypatch):
+    from torch._dynamo import config
+    from enerzyme.diagnostics.harness import forward, make_batch, random_molecules
+    from enerzyme.models.layers import compiled_grad
+    from enerzyme.models.mp.fusion import direct_range
+
+    monkeypatch.setattr(compiled_grad, "_SEPARATE_NONZERO", True)
+    # Like compiled_coordinate_vjp, guard hooks from the first capture.
+    # Dynamo can reuse a strict graph on the later ordinary compiled call.
+    if hasattr(config, "skip_nnmodule_hook_guards"):
+        monkeypatch.setattr(config, "skip_nnmodule_hook_guards", False)
+    torch.manual_seed(5)
+    model = _stack().double().train()
+    batch = make_batch(random_molecules(107, [5, 4], density=0.12), torch.float64)
+    # Auxiliary VJP tables must not add physical graph requirements to replay.
+    assert direct_range(model) is not None and not model.requires.topology
+
+    def step(fn, data):
+        model.zero_grad(set_to_none=True)
+        out = forward(fn, data, torch.float64, train=True)
+        (out["E"].square().sum() + out["Fa"].square().sum()).backward()
+        return (out["E"].detach(), out["Fa"].detach(), out["isolated_atom_feature"].detach(),
+                {k: p.grad.clone() for k, p in model.named_parameters() if p.grad is not None})
+
+    with config.patch(capture_dynamic_output_shape_ops=True, capture_scalar_outputs=True):
+        compiled = torch.compile(model, backend="eager", fullgraph=True)
+        z = batch["Za"]
+        for species in (z, z.flip(0), torch.ones_like(z)):
+            data = dict(batch, Za=species)
+            torch.testing.assert_close(step(compiled, data), step(model, data), rtol=1e-10, atol=1e-10)
+
+    # A hook can change the labels immediately before the live embedding.
+    def shift(module, args):
+        inputs, ctx = args
+        return dict(inputs, Za=inputs["Za"].roll(1)), ctx
+
+    assert compiled_grad._prepare_radius_graph(model, batch)[1] is not None
+    baseline = step(model, batch)
+    with model.embed.register_forward_pre_hook(shift):
+        assert compiled_grad._prepare_radius_graph(model, batch)[1] is None
+        expected = step(model, batch)
+        assert not torch.equal(expected[0], baseline[0])
+        torch.testing.assert_close(step(torch.compile(model, backend="eager"), batch), expected,
+                                   rtol=1e-10, atol=1e-10)
+    assert compiled_grad._prepare_radius_graph(model, batch)[1] is not None

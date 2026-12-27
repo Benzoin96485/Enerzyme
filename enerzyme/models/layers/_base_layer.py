@@ -81,7 +81,9 @@ class BaseFFModule(ABC, Module):
         relevant_input_fields = self._input_fields
         if torch.compiler.is_compiling():
             if type(self).get_relevant_input_fields is not BaseFFModule.get_relevant_input_fields:
-                relevant_input_fields = self._compiled_input_fields(tuple(net_input.keys()), id(self))
+                # Iterating homogeneous Data avoids list(PyG KeysView) on Dynamo 2.5.
+                keys = (name for name, _ in net_input) if isinstance(net_input, Data) else net_input.keys()
+                relevant_input_fields = self._compiled_input_fields(tuple(keys), id(self))
         elif not self.adapted_relevant_fields:
             self._get_relevant_input_fields(net_input.keys())
             relevant_input_fields = self._input_fields
@@ -251,17 +253,21 @@ class BaseFFCore(BaseFFModule):
                 if coords is None:  # Also cover energy-only models.
                     coords = net_input.get("Ra")
                 if coords is not None and coords.device.type == "cpu":
-                    unsafe, explicit, dynamic = cpu_scatter_options()
+                    dropout = (torch.__version__ < (2, 6) and self.training
+                               and getattr(self, "_match_training_dropout", False))
+                    unsafe, explicit, dynamic = cpu_scatter_options(dropout)
                     if unsafe:
-                        torch._assert(not compiling_fullgraph(),
-                                      "Fullgraph single-thread CPU scatter requires "
-                                      "options={'cpp.dynamic_threads': True} on PyTorch 2.5 and 2.6.")
+                        reason = ("Fullgraph CPU dropout training on PyTorch 2.5 requires "
+                                  "an eager backend. Use ordinary torch.compile for Inductor." if dropout else
+                                  "Fullgraph single-thread CPU scatter requires "
+                                  "options={'cpp.dynamic_threads': True} on PyTorch 2.5 and 2.6.")
+                        torch._assert(not compiling_fullgraph(), reason)
                         if explicit:
                             return native_forces(self, net_input)
                         # Dynamo 2.5 stores assume_constant_result in a
                         # shared global that a nested trace can overwrite.
                         shape_mode = None if dynamic is None else (True if dynamic else False)
-                        return compile_cpu_scatter(self, net_input, shape_mode)
+                        return compile_cpu_scatter(self, net_input, shape_mode, dropout)
             if compiling_fullgraph():
                 return forward_with_coordinate_gradients(self, net_input)
             if self.training:

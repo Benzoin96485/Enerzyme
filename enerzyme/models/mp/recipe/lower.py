@@ -288,6 +288,14 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
         # The projection cache is keyed by the actual pre-Core field.
         projections = {k: radial_sources.get(source, source) for k, source in projections.items()}
     cache = graph.placeholder("radial_cache", default_value=None) if projections else None
+    # A private, optional topology input keeps the recipe's public ports and
+    # indices identical in ordinary, split, replayed and restored FX graphs.
+    nonself = None
+    if program.cutoff is None and any(op.kind == "sum_other_receiver" for op in program.ops):
+        nonself = graph.placeholder("nonself_rows", default_value=None)
+    fragment_count = None
+    if "fragment_position" not in extra_names and any(op.kind == "fragment_mean" for op in program.ops):
+        fragment_count = graph.placeholder("fragment_count", default_value=None)
     values = {"x": x, "v": v, "rbf": rbf, "window": window}
     reads = {key for op in program.ops for key in op.inputs}.union(program.returns)
     if "direction" in reads:
@@ -544,7 +552,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
             out = graph.call_method("index_select", (*inputs, 0, values["_reverse"]))
         elif kind in fragments.INDEX:
             out = fragments.emit(
-                graph, kind, inputs, values[fragments.INDEX[kind]], n, values.get("fragment_position")
+                graph, kind, inputs, values[fragments.INDEX[kind]], n, values.get("fragment_position"), fragment_count,
             )
         elif kind == "exp_normal":
             out = module(lambda: fragments.ExpNormal(**literal), *inputs)
@@ -631,6 +639,8 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
         else:
             from .lower_v2 import emit
 
+            if kind == "sum_other_receiver" and nonself is not None:
+                inputs = (*inputs, nonself)
             out = emit(
                 graph,
                 module,

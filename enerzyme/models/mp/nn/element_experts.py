@@ -13,6 +13,8 @@ class ElementGroups(NamedTuple):
     order: torch.Tensor
     inverse: torch.Tensor
 
+    force_cache_key = "element_groups"
+
     def apply(self, graph):
         """Install the discrete routing plan prepared outside the coordinate VJP."""
         graph.cache["element_groups"] = self

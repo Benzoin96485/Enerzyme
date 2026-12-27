@@ -245,9 +245,11 @@ class Geometry(nn.Module):
             if self.swap:
                 i, j, vij = j, i, -vij
             options = self.multipoles
+            rows = ctx.cache.get(("multipole_rows", options["cutoff"]))
             ctx.cache["recipe_input", "field_operator"] = prepare_multipoles(
                 i, j, vij, ctx.num_nodes, ctx.rbf.dtype, options["cutoff"],
                 options.get("charges", False), options.get("backend", "auto"), options.get("switch_width", 0.0),
+                **({"rows": rows} if rows is not None else {}),
             )
         for name, width in self.fields:
             values = ctx.inputs.get("recipe_" + name)

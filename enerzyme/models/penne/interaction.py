@@ -1,5 +1,7 @@
 """PENNe virtual-site interactions, supplementary equations S1–S7."""
 
+from dataclasses import dataclass
+
 import torch
 from torch import nn
 from torch.utils.checkpoint import checkpoint
@@ -23,6 +25,32 @@ class ChargeFeatureHead(FeatureHead):
         out = super().forward(state, ctx, taps, inputs)
         out["charge_feature"] = state.aux["charge"]
         return out
+
+
+@dataclass(frozen=True)
+class ExpertRows:
+    """Cache the receiver partition, not the live radial or virtual-site features."""
+    cutoff: float | None
+    chunk_size: int
+    defer = True
+    force_input_fields = ("Za",)
+
+    @property
+    def force_cache_key(self):
+        return "expert_rows", self.cutoff
+
+    @staticmethod
+    def partition(mask):
+        return mask.nonzero().flatten(), (~mask).nonzero().flatten()
+
+    def prepare(self, ctx):
+        graph = ctx.within(self.cutoff) if self.cutoff is not None else ctx
+        mask = ctx.inputs["Za"].index_select(0, graph.receiver) == 1
+        if not self.chunk_size or ctx.num_edges <= self.chunk_size:
+            return {(0, None): self.partition(mask)}
+        size = min(graph.num_edges, self.chunk_size)
+        return {(start, size): self.partition(mask[start:start + size])
+                for start in range(0, max(1, graph.num_edges), max(1, size))}
 
 
 class SiteInteraction(Block):
@@ -79,11 +107,14 @@ class SiteInteraction(Block):
         return summed, incoming
 
     def routes(self, ctx, graph, i, start=0, size=None):
+        if self.routed:
+            prepared = ctx.cache.get(("expert_rows", self.cutoff if self.prune else None))
+            if prepared is not None and (start, size) in prepared:
+                return prepared[start, size]
+
         def route():
             mask = ctx.inputs["Za"].index_select(0, i) == 1
-            if self.routed:
-                return mask.nonzero().flatten(), (~mask).nonzero().flatten()
-            return mask
+            return ExpertRows.partition(mask) if self.routed else mask
 
         return graph.cached(("expert", start, size), route)
 
@@ -131,7 +162,9 @@ class SiteInteraction(Block):
             routes = groups if fixed is not None else self.routes(ctx, graph, i, start, None if single else size)
             radial = nuclear[part] if nuclear is not None else None
             args = (i, j, graph.vec[part], r, radial, v, left, right, routes)
-            if not single and size < count and torch.is_grad_enabled():
+            # torch.func.vjp disables the saved tensor hooks used by checkpoint.
+            if (not single and size < count and torch.is_grad_enabled()
+                    and not torch._C._are_functorch_transforms_active()):
                 a, b = checkpoint(self._messages, *args, use_reentrant=False, preserve_rng_state=False)
             else:
                 a, b = self._messages(*args)

@@ -181,7 +181,9 @@ def _fragment_vector_outputs(core, outputs):
 
 
 def _vector_outputs(core, state):
-    outputs = state.copy()
+    # Dynamo 2.5 may reconstruct dict.copy() from its source and drop
+    # the vector fields written here before the deferred readout.
+    outputs = {**state}
     terminal = getattr(core, "_terminal_vector", None)
     if terminal is not None:
         values = tuple(outputs.pop(k) for k in terminal.fields)
@@ -220,10 +222,12 @@ def train_with_vector_outputs(core, inputs, edges, topology, post_pairs):
             or (getattr(core, "_terminal_vector", None) is not None and hasattr(core.embed, "fragments"))):
         from ..mp.nonlocal_.fragment_graph import FragmentTopology
 
-        if not isinstance(topology, FragmentTopology):
+        # A graph can carry more than one prepared discrete selection.
+        fragment = getattr(topology, "root", {}).get(FragmentTopology.force_cache_key, topology)
+        if not isinstance(fragment, FragmentTopology):
             # A preprocessing layer or live hook may replace positions or fragment labels.
             return native_forces(core, inputs)
-        if not topology.edges.numel() or (
+        if not fragment.edges.numel() or (
             not getattr(core.embed, "include_self", False) and edges is not None and not has_messages
         ):
             # Empty fragment updates return disconnected zeros in eager mode.

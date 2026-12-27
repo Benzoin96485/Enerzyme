@@ -8,7 +8,7 @@ from torch import nn
 
 from ..mp.block import FnBlock
 from ..mp.core import ComposableCore
-from ..mp.graph import GraphRequires, QuadrupletRequest, ReverseEdgeRequest, TripletRequest
+from ..mp.graph import EdgeSelectionRequest, GraphRequires, QuadrupletRequest, ReverseEdgeRequest, TripletRequest
 from ..mp.head import FeatureHead
 from ..mp.message.triplet_graph import GemNetBlock, GemNetHead
 
@@ -160,6 +160,8 @@ def dpa3(
     embed = DPA3Embed(
         n_dim, a_dim, e_rcut, a_rcut, update_angle, basis.stat_std, basis.num_rbf, act, angle_embed,
     )
+    if not update_angle:
+        embed._vjp_rows = (EdgeSelectionRequest(e_rcut),)
     blocks = [FnBlock(block, repflow_step) for block in blocks]
     head = FeatureHead()
     core = ComposableCore(

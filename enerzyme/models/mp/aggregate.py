@@ -125,5 +125,5 @@ class EnvelopeGated(nn.Module):
 
     def forward(self, values: Tensor, logits: Tensor, envelope: Tensor, index: Tensor,
                 num_nodes: int, null_bias: Tensor, eps: float = 1e-6) -> Tensor:
-        weights = self.weights(logits, envelope, index, num_nodes, null_bias, eps)[:, None, :, None]
-        return scatter_sum(values * weights, index, num_nodes)
+        weights = self.weights(logits, envelope, index, num_nodes, null_bias, eps)
+        return scatter_sum(values * weights.unsqueeze(1).unsqueeze(-1), index, num_nodes)

@@ -435,6 +435,9 @@ def test_compiled_fragment_dropout_preserves_random_draws_force_and_vector_gradi
 
     def lower(graph, example):
         learned_graphs.append(any(node.target is torch.nn.functional.linear for node in graph.graph.nodes))
+        if torch.__version__ < (2, 6):
+            from enerzyme.models.layers.compiled_grad import _DROPOUT_CPU_OPTIONS
+            return torch._inductor.compile(graph, example, options=_DROPOUT_CPU_OPTIONS)
         return lookup_backend("inductor")(graph, example)
 
     def step(runner, seed, supervise_vectors):

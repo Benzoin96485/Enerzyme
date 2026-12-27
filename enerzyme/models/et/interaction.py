@@ -84,10 +84,11 @@ class ETNeighborEmbedding(Module):
         rbf: Tensor,
         window: Tensor,
         projected: bool = False,
+        rows: Optional[Tensor] = None,
     ) -> Tensor:
         n_atoms = int(scalar.shape[0])
-        keep = idx_i != idx_j
-        if torch.compiler.is_compiling() or not bool(keep.all()):
+        keep = idx_i != idx_j if rows is None else rows
+        if rows is not None or torch.compiler.is_compiling() or not bool(keep.all()):
             idx_i = idx_i[keep]
             idx_j = idx_j[keep]
             rbf = rbf[keep]
