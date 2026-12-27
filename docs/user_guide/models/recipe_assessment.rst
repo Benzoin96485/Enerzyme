@@ -385,6 +385,14 @@ that program. A misplaced schedule used to change the configuration
 fingerprint while leaving the active layers unchanged. Omitting the
 whole program intentionally selects the built-in hybrid. Use the
 same nesting for the ``recipe_v1`` and ``recipe_v2`` aliases.
+
+For a named architecture, ``block_backend: recipe`` chooses the
+registered implementation of its own Core. To test an edited program,
+also change ``architecture`` to ``recipe`` and supply the program as
+above. Passing an inline program to a named Core now stops training and
+assessment with a configuration error. This prevents an unchanged model
+from receiving credit for an edit it never loaded.
+
 Comparisons with an older report lacking ``model.definition_sha256``
 still require the same document within a design.
 

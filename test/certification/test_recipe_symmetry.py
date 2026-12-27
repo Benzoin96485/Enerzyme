@@ -132,6 +132,55 @@ def test_misplaced_recipe_does_not_certify_the_default():
     assert modelhub_entry(custom, allow_named=True) == custom
 
 
+def test_named_backend_cannot_swallow_an_inline_program():
+    from addict import Dict
+    from enerzyme import assess
+    from enerzyme.models.modelhub import ModelHub
+    from enerzyme.models.mp.recipe.ir import modelhub_entry
+    from enerzyme.models.pipeline import build_model
+    from enerzyme.models.presets import default_params
+
+    params, layers = default_params("painn")
+    params["block_backend"] = "recipe"
+    spec = dict(load_recipe(CONFIG / "recipes/vector.yaml"), channels=128, num_rbf=20)
+    entry = dict(architecture="PaiNN", build_params=params)
+    next(x for x in layers if x["name"] == "Core")["params"] = dict(recipe=spec)
+    for bad in (dict(entry, recipe=spec), dict(entry, layers=layers),
+                dict(entry, build_params=dict(params, recipe=spec)),
+                dict(entry, build_params=dict(params, **spec))):
+        doc = dict(Modelhub=dict(external_FFs=dict(FF15=bad)))
+        with pytest.raises(ValueError, match="architecture: recipe.*FF15"):
+            assess(doc, ff_id="FF15")
+        with pytest.raises(ValueError, match="architecture: recipe.*FF15"):
+            ModelHub._init_models(None, external_FFs={"FF15": Dict(bad, active=True, suffix=None)})
+        if "recipe" not in bad:
+            with pytest.raises(ValueError, match="architecture: recipe"):
+                build_model("painn", bad.get("layers"), bad["build_params"])
+
+    assert assess(entry)["model"]["block_backend"] == "recipe"
+    params.pop("block_backend")
+    assert assess(dict(entry, architecture="recipe", layers=layers))["model"]["architecture"] == "recipe"
+    unknown = dict(entry, architecture="user_preset", recipe=spec)
+    assert modelhub_entry(unknown, allow_named=True) == unknown
+    with pytest.raises(NotImplementedError, match="user_preset"):
+        build_model("user_preset", layers, params)
+
+
+def test_named_layer_can_have_its_own_recipe_argument(monkeypatch):
+    from enerzyme.models import layers
+    from enerzyme.models.pipeline import build_model
+    from enerzyme.models.presets import default_params
+
+    def custom_force(recipe):
+        assert recipe == "local"
+        return layers.ForceLayer()
+
+    monkeypatch.setattr(layers, "CustomForceLayer", custom_force, raising=False)
+    params, stack = default_params("painn")
+    stack[-1] = dict(name="CustomForce", params=dict(recipe="local"))
+    build_model("painn", stack, params, verbose=0)
+
+
 def test_chiral_volume_and_component_norm_fail_different_obligations():
     signed = analyze_symmetry(load_recipe(CONFIG / "recipes/chiral_moment.yaml"))
     assert signed["representations"]["matrix"]["inversion"] == "transpose"

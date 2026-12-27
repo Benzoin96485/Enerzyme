@@ -129,7 +129,7 @@ def load_recipe(path):
     return yaml.load(Path(path).read_text(encoding="utf8"), Loader=_Loader)
 
 
-def check_recipe_placement(entry, ff_id="recipe"):
+def check_recipe_placement(entry, ff_id="recipe", *, named=False):
     """Catch an ignored program before the default Core can be selected."""
     scopes = [(entry, "build_params")]
     if isinstance(entry.get("layers"), (list, tuple)):
@@ -138,6 +138,11 @@ def check_recipe_placement(entry, ff_id="recipe"):
     for owner, key in scopes:
         options = owner.get(key)
         fields = owner.keys() | (options.keys() if isinstance(options, dict) else set())
+        if named:
+            _require("recipe" not in fields and not {"blocks", "schedule"} <= fields,
+                     f"Use architecture: recipe for an inline program at {ff_id}. "
+                     "block_backend: recipe runs the named Core's own template.")
+            continue
         _require("recipe" not in owner and not {"schema", "blocks", "schedule"}.intersection(fields),
                  f"Place the inline program under build_params.recipe or Core.params.recipe at {ff_id}.")
 
@@ -172,11 +177,16 @@ def modelhub_entry(config, ff_id="FF01", *, allow_named=False):
     # which scalar resolver and required fields apply to this entry.
     from ...presets import get_architecture
 
-    recipe = entry["architecture"].lower() in ("recipe", *get_architecture("recipe").aliases)
-    if allow_named and not recipe:
+    try:
+        recipe = get_architecture(entry["architecture"]).name == "recipe"
+    except NotImplementedError:
+        if allow_named:  # A third-party entry can be read before its factory is registered.
+            return entry
+        recipe = False
+    _require(recipe or allow_named, f"expected a Modelhub recipe pipeline at {ff_id}")
+    check_recipe_placement(entry, ff_id, named=not recipe)
+    if not recipe:
         return entry
-    _require(recipe, f"expected a Modelhub recipe pipeline at {ff_id}")
-    check_recipe_placement(entry, ff_id)
     params = entry.get("build_params")
     if params is None:
         from ...presets.recipe import DEFAULT_BUILD_PARAMS
