@@ -39,9 +39,12 @@ def test_fused_local_views_keep_the_force_training_graph():
     def derivatives(op):
         out = op(torch._neg_view(leaves[0]), *leaves[1:], idx, offsets)
         first = torch.autograd.grad(out, leaves, probes, retain_graph=True)
+        partial = torch.autograd.grad(out[0], leaves, probes[0], retain_graph=True, allow_unused=True)
+        batched = torch.autograd.grad(out, leaves, [torch.stack((v, -v)) for v in probes],
+                                      retain_graph=True, is_grads_batched=True)
         train = torch.autograd.grad(out, leaves, probes, create_graph=True)
         second = torch.autograd.grad(sum(g.square().sum() for g in train), leaves)
-        return out, first, second
+        return out, first, partial, batched, second
 
     torch.testing.assert_close(derivatives(fused.FusedLocalMessage.apply), derivatives(fused._eager_messages))
 

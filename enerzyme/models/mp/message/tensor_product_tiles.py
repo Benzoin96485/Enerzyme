@@ -5,7 +5,8 @@ from torch.nn.modules import module as nn_module
 
 from ...layers.compiled_grad import has_module_hooks
 from ..graph import receiver_csr, receiver_tile_ranges
-from ..nn.guards import has_forward_override
+from ..nn.guards import has_forward_override, recompute_grad
+from ..ops.triton_support import is_batched
 
 
 def frozen_tensor_product_modules(*roots):
@@ -54,24 +55,28 @@ class _StreamedTensorProduct(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_out):
         nodes, sph, basis, cutoff, sender, receiver, perm = ctx.saved_tensors
-        higher = torch.is_grad_enabled()
+        higher = torch.is_grad_enabled() and not torch.is_inference_mode_enabled()
         needs = ctx.needs_input_grad[:4]
-        gradients = [torch.zeros_like(t) if need else None
-                     for t, need in zip((nodes, sph, basis, cutoff), needs)]
+        batched = is_batched(grad_out)
+
+        def zeros(t):
+            # Keep the hidden batch dimension for the in-place partial sums.
+            return grad_out.new_zeros(t.shape, dtype=t.dtype) if batched else torch.zeros_like(t)
+
+        gradients = [zeros(t) if need else None for t, need in zip((nodes, sph, basis, cutoff), needs)]
+        if not higher:
+            nodes, sph, basis, cutoff = (t.detach() if t is not None else None for t in (nodes, sph, basis, cutoff))
         for start, end in ctx.tiles:
             ids = perm[start:end]
             send = sender[ids]
-            inputs = (nodes[send], sph[ids], basis[ids], None if cutoff is None else cutoff[ids])
-            with torch.enable_grad():
+            with recompute_grad():
                 # Rebuild the graph for each VJP. A scripted e3nn kernel may
                 # specialize its saved tensor layout after its first forward.
-                if not higher:
-                    inputs = tuple(t.detach().requires_grad_(need) if t is not None else None
-                                   for t, need in zip(inputs, needs))
-                active = [t for t, need in zip(inputs, needs) if need]
+                inputs = (nodes[send], sph[ids], basis[ids], None if cutoff is None else cutoff[ids])
+                active = [t.requires_grad_() for t, need in zip(inputs, needs) if need]
                 messages = _weighted_tp(ctx.tp, ctx.radial, *inputs)
-                partials = iter(torch.autograd.grad(messages, active, grad_out[receiver[ids]],
-                                                     create_graph=higher, allow_unused=True))
+            partials = iter(torch.autograd.grad(messages, active, grad_out[receiver[ids]],
+                                                 create_graph=higher, allow_unused=True))
             for index, need in enumerate(needs):
                 if need:
                     partial = next(partials)

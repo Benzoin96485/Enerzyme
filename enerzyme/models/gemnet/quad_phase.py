@@ -1,7 +1,8 @@
 """Unsigned GemNet dihedral Fourier factors and their coordinate derivative."""
 import torch
 
-from ..mp.ops.triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
+from ..mp.nn.guards import recompute_vjp
+from ..mp.ops.triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, toolchain_unavailable
 from ..mp.quadruplets import angle_between
 
 try:
@@ -111,7 +112,7 @@ class _DihedralPhase(torch.autograd.Function):
     def backward(ctx, grad):
         left, right, c, d = ctx.saved_tensors
         higher = torch.is_grad_enabled()
-        if not higher and (left.device, left.dtype) not in _unavailable:
+        if not higher and not is_batched(grad) and (left.device, left.dtype) not in _unavailable:
             try:
                 left, right, c, d, grad = resolve_neg(left, right, c, d, grad, contiguous=True)
                 dl = torch.zeros_like(left)
@@ -122,10 +123,11 @@ class _DihedralPhase(torch.autograd.Function):
                 if not toolchain_unavailable(exc):
                     raise
                 _unavailable.add((left.device, left.dtype))
-        with torch.enable_grad():
-            x, y = (v.view_as(v).requires_grad_(True) for v in (left, right))
-            phase = _torch_phase(x, y, c, d, ctx.order)
-            dl, dr = torch.autograd.grad(phase, (x, y), grad, create_graph=higher)
+
+        def phase(x, y):
+            return (_torch_phase(x, y, c, d, ctx.order),)
+
+        dl, dr = recompute_vjp(phase, (left, right), (grad,))
         return dl, dr, None, None, None
 
 

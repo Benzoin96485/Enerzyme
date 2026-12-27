@@ -4,6 +4,7 @@ import torch
 from torch.utils._pytree import tree_flatten, tree_unflatten
 from torch.utils.checkpoint import checkpoint
 
+from .guards import recompute_grad
 from .md_kernels import checkpoint_kernel_call
 
 
@@ -27,7 +28,7 @@ class _Recompute(torch.autograd.Function):
         params, n = inputs[:nparams], len(inputs) - nparams
 
         def pullback(*rows):
-            with torch.enable_grad():
+            with recompute_grad():
                 outputs = fn(*rows[:n])
             pairs = [(y, g) for y, g in zip(outputs, rows[n:], strict=True)
                      if g is not None and y is not None and y.requires_grad]

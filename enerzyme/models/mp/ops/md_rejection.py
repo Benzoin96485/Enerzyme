@@ -1,7 +1,8 @@
 """CUDA evaluation of the inner product of two vector rejections on each edge."""
 import torch
 
-from .triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
+from ..nn.guards import recompute_vjp
+from .triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, toolchain_unavailable
 from .rejection import vector_rejection
 
 try:
@@ -74,7 +75,7 @@ class _RejectionInner(torch.autograd.Function):
     def backward(ctx, upstream):
         left, right, direction = ctx.saved_tensors
         higher = torch.is_grad_enabled()
-        if not higher and _packed(left, right, direction):
+        if not higher and not is_batched(upstream) and _packed(left, right, direction):
             dx, dy, du = (t.new_empty(t.shape) for t in (left, right, direction))
             try:
                 _launch(left, right, direction, None, upstream.contiguous().resolve_neg(), dx, dy, du, True)
@@ -83,11 +84,11 @@ class _RejectionInner(torch.autograd.Function):
                 if not toolchain_unavailable(error):
                     raise
                 _unavailable.add((left.device, left.dtype, left.shape[1:]))
-        with torch.enable_grad():
-            # Separate views give the partial derivatives when inputs have a common ancestor.
-            x, y, u = (t.view_as(t).requires_grad_(True) for t in (left, right, direction))
-            value = (vector_rejection(x, u) * vector_rejection(y, -u)).sum(1)
-            return torch.autograd.grad(value, (x, y, u), upstream, create_graph=higher)
+
+        def inner(x, y, u):
+            return ((vector_rejection(x, u) * vector_rejection(y, -u)).sum(1),)
+
+        return recompute_vjp(inner, (left, right, direction), (upstream,))
 
 
 def try_md_rejection_inner(left, right, direction):

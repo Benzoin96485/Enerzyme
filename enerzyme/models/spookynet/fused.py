@@ -13,8 +13,9 @@ which is what LocalInteraction computes with [P, 3, F] / [P, 5, F] intermediates
 from typing import Tuple
 import torch
 from torch import Tensor
+from ..mp.nn.guards import recompute_vjp
 from ..mp.nn.md_kernels import compiler_unavailable
-from ..mp.ops.triton_support import resolve_neg
+from ..mp.ops.triton_support import is_batched, resolve_neg
 
 try:
     import triton
@@ -170,12 +171,10 @@ def _eager_messages(R, pij, dij, xs, xp, xd, idx_j, offsets):
 
 
 def _eager_backward(saved, grad_outputs):
-    higher = torch.is_grad_enabled()
-    with torch.enable_grad():
-        # Views separate partial derivatives when inputs share a coordinate ancestor.
-        inputs = [v.view_as(v).requires_grad_(True) for v in saved[:6]]
-        outputs = _eager_messages(*inputs, *saved[6:])
-        grads = torch.autograd.grad(outputs, inputs, grad_outputs, create_graph=higher)
+    def messages(*inputs):
+        return _eager_messages(*inputs, *saved[6:])
+
+    grads = recompute_vjp(messages, saved[:6], grad_outputs)
     return (*grads, None, None)
 
 
@@ -189,6 +188,7 @@ class FusedLocalMessage(torch.autograd.Function):
         # Higher derivatives need the original views, including their history.
         inputs = R, pij, dij, xs, xp, xd, idx_j, offsets
         ctx.save_for_backward(*inputs)
+        ctx.set_materialize_grads(False)
         N, F = xs.shape
         R, pij, dij, xs, xp, xd, idx_j, offsets = resolve_neg(*inputs, contiguous=True)
         s = xs.new_empty(N, F)
@@ -201,21 +201,19 @@ class FusedLocalMessage(torch.autograd.Function):
                     R, pij, dij, xs, xp, xd, idx_j, offsets, s, p, d,
                     F=F, BLOCK_E=FWD_BLOCK_E, BLOCK_F=FWD_BLOCK_F,
                 )
+        radial, pi, di, sx, px, dx, _, _ = ctx.needs_input_grad
+        if not radial:
+            active = ((s, sx), (p, pi or px), (d, di or dx))
+            ctx.mark_non_differentiable(*(out for out, need in active if not need))
         return s, p, d
 
     @staticmethod
     def backward(ctx, gs: Tensor, gp: Tensor, gd: Tensor):
-        if torch.is_grad_enabled():
+        if torch.is_grad_enabled() or gs is None or gp is None or gd is None or is_batched(gs, gp, gd):
             return _eager_backward(ctx.saved_tensors, (gs, gp, gd))
         R, pij, dij, xs, xp, xd, idx_j, offsets = resolve_neg(*ctx.saved_tensors, contiguous=True)
         N, F = xs.shape
         gs, gp, gd = resolve_neg(gs, gp, gd, contiguous=True)
-        if gs is None:
-            gs = torch.zeros_like(xs)
-        if gp is None:
-            gp = xs.new_zeros(N, 3, F)
-        if gd is None:
-            gd = xs.new_zeros(N, 5, F)
         gR = torch.empty_like(R)
         gpij = torch.empty_like(pij)
         gdij = torch.empty_like(dij)

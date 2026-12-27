@@ -46,8 +46,25 @@ def _run_batched(y, inputs):
     compare(first, (*inputs, v), probes)
 
 
+def test_streamed_product_replays_inference_and_batched_partials():
+    from e3nn import o3
+    from enerzyme.models.mp.message.tensor_product_tiles import streamed_tensor_product
+
+    tp = o3.TensorProduct("0e", "0e", "0e", [(0, 0, 0, "uvu", True)],
+                          shared_weights=False, internal_weights=False).double().eval()
+    sender, receiver = torch.tensor([1, 0, 0]), torch.tensor([0, 1, 1])
+    x, h, w, c = fields = tuple(torch.randn(n, 1, dtype=torch.double, requires_grad=True) for n in (2, 3, 3, 3))
+    expected = torch.zeros_like(x).index_add(0, receiver, tp(x[sender], h, w * c))
+    y = streamed_tensor_product(tp, x, h, w, sender, receiver, 1, cutoff=c)
+    probes = torch.randn(2, *x.shape, dtype=x.dtype)
+    reference = torch.autograd.grad(expected, fields, probes, is_grads_batched=True)
+    with torch.inference_mode():
+        actual = torch.autograd.grad(y, fields, probes, is_grads_batched=True)
+    torch.testing.assert_close(actual, reference)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA kernels")
-@pytest.mark.parametrize("operation", ["degree", "grid", "score", "merge", "inverse"])
+@pytest.mark.parametrize("operation", ["degree", "grid", "score", "merge", "inverse", "rejection", "phase"])
 def test_batched_upstreams_use_tensor_derivatives(operation):
     pytest.importorskip("triton")
     from enerzyme.models.mp.equivariant.s2._gate_merge_cuda import _GateMerge
@@ -64,6 +81,16 @@ def test_batched_upstreams_use_tensor_derivatives(operation):
     if operation == "degree":
         fields = values(9, 17, 128), values(1, 1, 64)
         y = _DegreeDot.apply(*fields)
+    elif operation == "rejection":
+        from enerzyme.models.mp.ops.md_rejection import _RejectionInner
+        fields = values(7, 3, 8), values(7, 3, 8), values(7, 3)
+        y = _RejectionInner.apply(*fields)
+    elif operation == "phase":
+        from enerzyme.models.gemnet.quad_phase import _DihedralPhase
+        left, right = values(3, 2, 3), values(3, 2, 3)
+        fields = left + left.new_tensor([1, 0, 0]), right + right.new_tensor([0, 1, 0])
+        idx = torch.arange(6, device="cuda").view(3, 2)
+        y = _DihedralPhase.apply(*fields, idx, idx + 6, 2)
     elif operation == "grid":
         fields = values(29, 19, 32), values(29, 19, 32)
         a = values(112, 19).detach()

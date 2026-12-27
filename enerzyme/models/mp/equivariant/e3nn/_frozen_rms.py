@@ -4,7 +4,7 @@ import torch
 import triton
 import triton.language as tl
 
-from ...nn.guards import can_inline
+from ...nn.guards import can_inline, recompute_grad
 from ...nn.md_kernels import channel_kernel_enabled, md_cuda_enabled, staged_tables
 from ...nn.norm import flat_rms_scale
 from ...ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
@@ -124,7 +124,7 @@ class _FrozenRMS(torch.autograd.Function):
                 if _scope(x)[1]:
                     ctx.counts["captured_vjp"] = ctx.counts.get("captured_vjp", 0) + 1
                 return dx, None, None, None, None, None, None, None
-        with torch.enable_grad():
+        with recompute_grad():
             # Saved statistics are detached. Rebuild their derivatives for a Hessian.
             eps, d, k, divisor, order, _ = ctx.args
             # Widen only the differentiable reconstruction, including the scalar shift.
@@ -138,9 +138,9 @@ class _FrozenRMS(torch.autograd.Function):
                 v = z
             s = flat_rms_scale(v, b, eps, divisor)
             y = v * (s * a) if order == 0 else (v * a) * s if order == 1 else (v * s) * a
-            (dx,) = torch.autograd.grad(y, z, grad.to(z.dtype), create_graph=higher)
-            dx = dx.to(x.dtype)
-            ctx.counts["higher"] += int(higher)
+        (dx,) = torch.autograd.grad(y, z, grad.to(z.dtype), create_graph=higher)
+        dx = dx.to(x.dtype)
+        ctx.counts["higher"] += int(higher)
         return dx, None, None, None, None, None, None, None
 
 

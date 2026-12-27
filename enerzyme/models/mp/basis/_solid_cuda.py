@@ -4,6 +4,7 @@ import torch
 import triton
 import triton.language as tl
 
+from ..nn.guards import recompute_vjp
 from ..nn.md_kernels import channel_kernel_enabled
 from ..ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
 
@@ -140,14 +141,11 @@ class _Solid(torch.autograd.Function):
         # polynomial with independent coordinate edges for mixed derivatives.
         from e3nn.o3._spherical_harmonics import _spherical_harmonics
 
-        with torch.enable_grad():
-            pts = tuple(
-                v.view_as(v) if higher else v.detach().requires_grad_()
-                for v in (x, y, z)
-            )
-            out = _spherical_harmonics(ctx.lmax, *pts)
-            dx = torch.autograd.grad(out, pts, grad, create_graph=higher)
-            ctx.counts["higher"] += int(higher)
+        def harmonics(*pts):
+            return (_spherical_harmonics(ctx.lmax, *pts),)
+
+        dx = recompute_vjp(harmonics, (x, y, z), (grad,))
+        ctx.counts["higher"] += int(higher)
         return None, *dx, None
 
 

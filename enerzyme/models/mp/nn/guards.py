@@ -58,6 +58,26 @@ def rebind_frozen_state(model, replica, plans, memo, shared):
             setattr(target, key, FrozenState((r[0], *versions[r[1:]]) for r in state))
 
 
+def recompute_grad():
+    """Rebuild a local graph even if its caller entered inference mode after forward."""
+    return torch.inference_mode(False) if torch.is_inference_mode_enabled() else torch.enable_grad()
+
+
+def recompute_vjp(fn, inputs, probes):
+    """Differentiate a local tuple of outputs, preserving absent partials and aliases."""
+    with recompute_grad():
+        # Keep independent edges even if two arguments coincide or depend on
+        # each other. Detaching here would sever higher derivatives.
+        views = tuple(t.view_as(t) for t in inputs)
+        pairs = [(y, g) for y, g in zip(fn(*views), probes, strict=True) if g is not None and y.requires_grad]
+    if not pairs:
+        return (None,) * len(views)
+    outputs, seeds = zip(*pairs)
+    active = tuple(t for t in views if t.requires_grad)
+    grads = iter(torch.autograd.grad(outputs, active, seeds, allow_unused=True, create_graph=torch.is_grad_enabled()))
+    return tuple(next(grads) if t.requires_grad else None for t in views)
+
+
 def needs_device_check(x):
     """Avoid synchronizing a value to Python in a compiled or captured graph."""
     return torch.compiler.is_compiling() or (x.is_cuda and torch.cuda.is_current_stream_capturing())

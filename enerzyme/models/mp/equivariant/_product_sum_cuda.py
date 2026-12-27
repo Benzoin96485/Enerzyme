@@ -4,6 +4,7 @@ import torch
 import triton
 import triton.language as tl
 
+from ..nn.guards import recompute_vjp
 from ..nn.md_kernels import _product_event
 from ..ops.triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, row_input, toolchain_unavailable
 
@@ -265,6 +266,8 @@ class _VJP(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, p, q, r):
+        if p is q is r is None:
+            return (None,) * 8
         x, y, w, i, bank, source, grad = ctx.saved_tensors
         layout = ctx.layout
         if (not torch.is_grad_enabled() and not is_batched(p, q, r)
@@ -286,19 +289,12 @@ class _VJP(torch.autograd.Function):
             except LAUNCH_ERRORS as exc:
                 if not toolchain_unavailable(exc):
                     raise
-        # Higher derivatives or unavailable mixed kernel. Separate views
-        # keep aliased operands independent in this local differentiation.
-        higher = torch.is_grad_enabled()
-        with torch.enable_grad():
-            args = tuple(t.view_as(t) for t in (x, y, w, grad))
-            a, b, c, g = args
+
+        def pullback(a, b, c, g):
             left, right, weights = _pullback(a, _project(b, bank, layout), c, i, source, layout, g)
-            outputs = left, _unproject(right, b, bank, layout), weights
-            pairs = [(out, probe) for out, probe in zip(outputs, (p, q, r), strict=True) if probe is not None]
-            values, probes = zip(*pairs)
-            inputs = [t for t in args if t.requires_grad]
-            grads = iter(torch.autograd.grad(values, inputs, probes, create_graph=higher, allow_unused=True))
-            dx, dy, dw, dg = (next(grads) if t.requires_grad else None for t in args)
+            return left, _unproject(right, b, bank, layout), weights
+
+        dx, dy, dw, dg = recompute_vjp(pullback, (x, y, w, grad), (p, q, r))
         return dx, dy, dw, None, None, None, None, dg
 
 

@@ -920,6 +920,27 @@ def test_frozen_segmented_checkpoint_counts_completed_replays():
     torch.testing.assert_close(run(None), run(1), atol=1e-12, rtol=1e-12)
 
 
+def test_mixed_product_rebuild_in_inference_mode():
+    pytest.importorskip("triton")
+    from enerzyme.models.mp.equivariant import _product_sum_cuda as kernels
+
+    layout = SimpleNamespace(order=None, inverse=None, paths=((0, 0, 0, 1, 1, 1, 0, 1),))
+    x, y, w, g = (torch.full((1, 1), v, dtype=torch.double, requires_grad=True) for v in (1., 2., 3., 4.))
+    args = x, y, w, g
+
+    def vjp(x, y, w, g):
+        return kernels._VJP.apply(x, y, w, None, layout, x.new_ones(1, 1), None, g)
+
+    with patch.object(kernels, "_launch", side_effect=FileNotFoundError("ptxas")):
+        assert torch.autograd.gradcheck(vjp, args, fast_mode=True)
+        dx, dy, dw = vjp(*args)
+        loss = (dx + dy + dw).sum()
+        reference = torch.autograd.grad(((y * w + x * w + x * y) * g).sum(), args)
+        with torch.inference_mode():
+            actual = torch.autograd.grad(loss, args)
+    torch.testing.assert_close(actual, reference)
+
+
 @CUDA
 def test_segmented_double_sparse_adjoints_and_aliases():
     pytest.importorskip("triton")

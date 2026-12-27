@@ -127,6 +127,21 @@ def test_local_pair_precision_and_energy_terms(wide_inputs, repulsion):
     torch.testing.assert_close(_step(model, empty, 1), full, rtol=0, atol=0)
 
 
+def test_local_loss_backward_inside_inference_mode():
+    torch.manual_seed(81)
+    model = compile_layers(network("first").double().train())
+    fields = batch("cpu", torch.double)
+    x = fields["Ra"].detach().requires_grad_()
+    out = local_energy_forces(model, dict(fields, Ra=x), tile_edges=3)
+    loss = out["E"].square().sum() + out["Fa"].square().sum()
+    targets = (x, *model.parameters())
+    expected = torch.autograd.grad(loss, targets, retain_graph=True, allow_unused=True)
+    assert expected[0].abs().max() > 0
+    with torch.inference_mode():
+        actual = torch.autograd.grad(loss, targets, allow_unused=True)
+    torch.testing.assert_close(actual, expected)
+
+
 def test_empty_edge_reduction_has_only_the_coordinate_zero_path():
     from enerzyme.models.mp.recipe.sparse_symmetry import layer_contract
 
