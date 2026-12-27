@@ -589,6 +589,28 @@ multiplicity. Select output types from that input with the same channel
 count. ``attributes`` comes from ``element_types``. A learned scalar array
 can take its place. The one-hot optimization below then stays off.
 
+For a continuous attribute, try the
+:download:`cluster correlation example <../../../enerzyme/config/recipes/cluster_correlation.yaml>`.
+Set ``channels: 32`` and replace only the instruction producing ``square``.
+Keep the existing density calculation and the subsequent third factor.
+
+.. code-block:: yaml
+
+   - [square, irreps_symmetric, features, density, {out: Cx0e + Cx1o + Cx2e, correlation: 3}]
+
+Here ``square`` is the name consumed by the next instruction. Its value
+now contains a learned polynomial through degree three. Multiplication
+by ``features`` raises the highest degree in those features to four.
+This edit changes the model and requires a new fit.
+
+Independently of that design choice, the eager CPU implementation can
+:ref:`share the lower-order coefficients <eq-ir-symmetric>` when the
+attribute has one column and there are at least two lower orders.
+Random masks on weights, hooks on component maps, autocast and edited FX
+expressions retain their usual calls. The implementation never caches
+fitted coefficients across updates. Check a force loss as well as the
+forward result since ``density`` itself varies with the coordinates.
+
 Allegro builds local environments from spherical harmonics. Here the
 scalar and vector terms of ``sh`` each have multiplicity one.
 
