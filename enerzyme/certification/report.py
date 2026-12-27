@@ -16,7 +16,7 @@ def _gap(value):
 
 
 def _saved_bound(saved, field):
-    """Tightest bound given the saved operands, without posterior caps."""
+    """Tightest bound given only the saved operands."""
     parts = (saved.get(name, {}) for name in ("propagated", "transfer"))
     return min((_gap(part[field]["frobenius"]) for part in parts
                 if part.get("status") == "conditional_on_saved_forward" and part.get(field) is not None), default=None)
@@ -67,7 +67,7 @@ def _compare_error(row, key, threshold):
         result[scope] = _bound(bound["frobenius"] if bound is not None else None, threshold)
     if row.method == "roundoff" and saved and key in ("Fa", "reverse_Fa"):
         # A total conditional on a particular forward run also includes
-        # its measured forward contribution. Keep any extra caps separate.
+        # its measured forward contribution.
         field = "Fa" if key == "Fa" else "reverse"
         result["conditional_on_saved_forward"] = _bound(_saved_bound(saved, field), threshold)
     return result
@@ -306,6 +306,7 @@ class CertificationReport:
                                          + ("" if part["resolved"] else "  unresolved reference"))
                         else:
                             lines.append(f"{label}  gap <= {part['frobenius']}")
+                # Preserve the assumptions when displaying older reports.
                 for name in ("propagated", "transfer", "capped_transfer"):
                     if name in saved:
                         part = saved[name]

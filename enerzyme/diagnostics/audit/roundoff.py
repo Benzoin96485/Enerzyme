@@ -28,7 +28,7 @@ def coverage(report):
         "reference": {k: "resolved" if v["resolved"] else "wide" for k, v in evidence["observed"].items()},
         "joint": evidence.get("propagated", {}).get("status"),
         "saved": ("unknown" if saved.get("reason") else "observed") if saved else None,
-        "backward": {k: saved[k]["status"] for k in ("propagated", "transfer", "capped_transfer") if k in saved},
+        "backward": {k: saved[k]["status"] for k in ("propagated", "transfer") if k in saved},
     }
 
 
@@ -48,7 +48,7 @@ def inspect(name, args, data, backend):
             raise ValueError("This model has no fragment input.")
         graph = dict(graph, cluster_ids=args.cluster_ids)
     options = dict(bits=args.bits, max_reference_bits=args.max_reference_bits, elementary_units=args.elementary_units,
-                   adjoint_transfer=args.adjoint_transfer, adjoint_caps=args.adjoint_caps,
+                   adjoint_transfer=args.adjoint_transfer,
                    adjoint_block_size=args.adjoint_block_size)
     if not args.reverse_only:
         options.update(split_vjp=args.split_vjp, joint_block_size=args.joint_block_size,
@@ -88,7 +88,6 @@ def main(argv=None):
     parser.add_argument("--adjoint-transfer", action="store_true", help="Pull local errors back with signs")
     parser.add_argument("--adjoint-block-size", type=int, help="Enable signed transfer with channel blocks")
     parser.add_argument("--joint-block-size", type=int, help="Track directions across both passes")
-    parser.add_argument("--adjoint-caps", action="store_true", help="Also assume observed internal adjoint caps")
     parser.add_argument("--shard", type=int, nargs=2, default=(0, 1), metavar=("INDEX", "TOTAL"))
     args = parser.parse_args(argv)
     index, count = args.shard
@@ -111,7 +110,7 @@ def main(argv=None):
         width = getattr(args, label.replace("-", "_"))
         if width is not None and not 1 <= width <= 256:
             parser.error(f"Use an integer from 1 to 256 for --{label}.")
-    signed = args.adjoint_transfer or args.adjoint_caps or args.adjoint_block_size or args.joint_block_size
+    signed = args.adjoint_transfer or args.adjoint_block_size or args.joint_block_size
     if (signed and args.elementary_units is None
             or args.elementary_units is not None and args.elementary_units < 1):
         parser.error("Use positive --elementary-units for rounding bounds.")

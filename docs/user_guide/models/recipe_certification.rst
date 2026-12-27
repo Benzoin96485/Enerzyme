@@ -402,10 +402,10 @@ Reading arithmetic comparisons
 The roundoff example assumes a budget of four elementary-function units.
 It separates the observed gap, a conditional bound on the complete
 calculation and a backward bound given the saved forward values. The
-last one tracks directions within groups of up to 32 channels. Use
-``--adjoint-caps`` only to investigate the effect of additional assumptions
-on internal magnitudes measured in this run. Inspect the assumptions
-before using a number. These methods leave compiled CUDA arithmetic and
+last one tracks directions within groups of up to 32 channels. It
+assumes the exact values saved in this run. The optional bound cannot
+decide whether those values are sufficiently accurate in a different
+run. These methods leave compiled CUDA arithmetic and
 continuity through neighbor switches open.
 
 To measure the effect of changing devices, keep the reference on CPU.

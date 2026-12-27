@@ -1246,13 +1246,14 @@ def test_certify_shows_only_options_for_the_chosen_method(capsys):
 
     parser = argparse.ArgumentParser()
     add_arguments(parser.add_subparsers())
-    for method in ("static", "risk", "roundoff", "sampled", "static"):
+    for method in ("static", "risk", "roundoff", "vjp", "sampled", "static"):
         with pytest.raises(SystemExit) as e:
             parser.parse_args(["certify", "--method", method, "--help"])
         assert e.value.code == 0
         text = capsys.readouterr().out
         assert "enerzyme assess" in text and "--method" in text
-        assert ("--adjoint-caps" in text) == (method == "roundoff")
+        assert ("--adjoint-transfer" in text) == (method in ("roundoff", "vjp"))
+        assert "--adjoint-caps" not in text
         assert ("--permutation" in text) == (method in ("static", "sampled"))
         assert ("--symmetry" in text) == (method in ("static", "sampled"))
         assert ("--max-probability" in text) == (method == "risk")

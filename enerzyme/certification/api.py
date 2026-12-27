@@ -21,15 +21,15 @@ METHOD_OPTIONS = {
     "rigorous": ("bits", "witness", "search_rotations", "max_response", "witness_only"),
     "trace": ("split_vjp", "fp64_mode"),
     "vjp": ("bits", "max_reference_bits", "elementary_units", "adjoint_transfer",
-            "adjoint_caps", "adjoint_block_size"),
+            "adjoint_block_size"),
     "roundoff": ("bits", "max_reference_bits", "elementary_units", "split_vjp", "adjoint_transfer",
-                 "adjoint_caps", "adjoint_block_size", "joint_block_size", "compare_device",
+                 "adjoint_block_size", "joint_block_size", "compare_device",
                  "compare_repeats", "compare_fp64", "fp64_mode"),
 }
 METHODS = tuple(METHOD_OPTIONS)
 _BOOLEAN_OPTIONS = {"permutation", "assume_spherical_activation", "gradient_consistency", "verify_rewrites",
                     "bound_spherical_products", "max_response", "witness_only", "split_vjp", "adjoint_transfer",
-                    "adjoint_caps", "compare_fp64"}
+                    "compare_fp64"}
 _LOCK = RLock()
 
 
@@ -296,11 +296,11 @@ def _arithmetic(model, data, bits, **options):
 
 
 def _vjp(model, data, *, bits=320, max_reference_bits=None, elementary_units=None,
-         adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None):
-    """Keep posterior caps separate from bounds requiring only the recorded forward values."""
+         adjoint_transfer=False, adjoint_block_size=None):
+    """Bound the executed reverse pass conditional on the saved forward values."""
     report = _arithmetic(model, data, bits, reverse_only=True, max_reference_bits=max_reference_bits,
                          elementary_units=elementary_units, adjoint_transfer=adjoint_transfer,
-                         adjoint_caps=adjoint_caps, adjoint_block_size=adjoint_block_size)
+                         adjoint_block_size=adjoint_block_size)
     observed = report["observed"]["reverse_Fa"]
     check = {"observed": observed}
     saved = report["saved_forward"]
@@ -319,11 +319,11 @@ def _vjp(model, data, *, bits=320, max_reference_bits=None, elementary_units=Non
 
 
 def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp=False,
-              adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None,
+              adjoint_transfer=False, adjoint_block_size=None,
               joint_block_size=None, max_reference_bits=None, compare_device=None, compare_repeats=None,
               compare_fp64=False, fp64_mode="model"):
     report = _arithmetic(model, data, bits, elementary_units=elementary_units, split_vjp=split_vjp,
-                         adjoint_transfer=adjoint_transfer, adjoint_caps=adjoint_caps,
+                         adjoint_transfer=adjoint_transfer,
                          adjoint_block_size=adjoint_block_size, joint_block_size=joint_block_size,
                          max_reference_bits=max_reference_bits, compare_device=compare_device,
                          compare_repeats=compare_repeats, compare_fp64=compare_fp64, fp64_mode=fp64_mode)
@@ -544,9 +544,9 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     Shallow ensembles use the maximum member norm. Vjp isolates CPU
     reverse arithmetic at the measured saved operands and reports
     reverse_Fa. It accepts bits, max_reference_bits, elementary_units,
-    adjoint_transfer, adjoint_block_size and adjoint_caps. Roundoff accepts
+    adjoint_transfer and adjoint_block_size. Roundoff accepts
     bits, max_reference_bits, elementary_units, split_vjp, adjoint_transfer, adjoint_block_size,
-    joint_block_size, adjoint_caps, compare_fp64, compare_device and compare_repeats. See the certification guide for
+    joint_block_size, compare_fp64, compare_device and compare_repeats. See the certification guide for
     assumptions and supported source programs.
     """
     _validate_options(method, options)

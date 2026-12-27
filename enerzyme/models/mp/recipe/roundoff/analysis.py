@@ -86,7 +86,7 @@ def _capture(model, data):
     return graph, actual
 
 
-def _saved_forward(graph, inputs, actual, *, caps=None):
+def _saved_forward(graph, inputs, actual):
     """Freeze only the live operands of the coordinate VJP at its unit seed."""
     import numpy as np
     from flint import arb
@@ -125,8 +125,6 @@ def _saved_forward(graph, inputs, actual, *, caps=None):
                     else:
                         saved[key] = map_aggregate(value, store)
             result = super().run_node(node)
-            if caps is not None and node not in saved:
-                caps.observe(node, result)
             return result
 
     y = Capture(graph).run(inputs.detach().clone().requires_grad_())
@@ -157,7 +155,7 @@ def _measure(reference, values, *, reverse_only=False):
     return result
 
 
-def _reference(graph, inputs, actual, bits, limit, comparison, *, saved=None, caps=None):
+def _reference(graph, inputs, actual, bits, limit, comparison, *, saved=None):
     """Do not mistake a wide real reference for a large observed error."""
     from flint import ctx
     from .fx import Interpreter
@@ -166,7 +164,7 @@ def _reference(graph, inputs, actual, bits, limit, comparison, *, saved=None, ca
     dtype = actual[1].dtype
     while True:
         with ctx.workprec(bits):
-            exact = caps.reference(graph, dtype) if caps is not None else Interpreter(graph, dtype, None)
+            exact = Interpreter(graph, dtype, None)
             try:
                 reference = (exact.run(inputs.copy()) if saved is None
                              else exact.run(initial_env=saved.copy()))
@@ -231,10 +229,10 @@ def _signed(actual, reference, radii, charges, message):
     return bounds, dict(items[:10])
 
 
-def _transfer(graph, saved, actual, units, forward, frozen, *, caps=None, block_size=None):
+def _transfer(graph, saved, actual, units, forward, frozen, *, block_size=None):
     from .transfer import Transfer
 
-    analysis = Transfer(graph, actual.dtype, units, caps=caps, block_size=block_size)
+    analysis = Transfer(graph, actual.dtype, units, block_size=block_size)
     _, active = analysis.run(initial_env=saved.copy())
     intervals, radii, contributions = analysis.reverse(active)
     envelope, largest = _signed(_check_observation(intervals, actual), frozen, radii, contributions,
@@ -244,11 +242,6 @@ def _transfer(graph, saved, actual, units, forward, frozen, *, caps=None, block_
                   norm_refinements=analysis.refinements, largest_l1_contributions=largest)
     if analysis.joint is not None:
         report["ellipsoids"] = analysis.joint.stats()
-    if caps is not None:
-        report.update(status="conditional_on_saved_forward_and_adjoint_caps",
-                      assumption="Internal VJP outputs stay within the listed absolute component caps. "
-                                 "The caps use this run and its real saved-operand replay.",
-                      internal_caps=caps.applied)
     return report
 
 
@@ -273,7 +266,7 @@ def _propagated(rounded, reference, actual, simulated, joint):
     return dict(result, joint_transfer=detail)
 
 
-def _reverse_bounds(graph, x, actual, saved, frozen, caps, elementary_units, split, *,
+def _reverse_bounds(graph, x, actual, saved, frozen, elementary_units, split, *,
                     adjoint_transfer, adjoint_block_size):
     """Only a complete real replay permits adding the saved-operand error."""
     from .fx import Interpreter
@@ -287,38 +280,33 @@ def _reverse_bounds(graph, x, actual, saved, frozen, caps, elementary_units, spl
             split["propagated"] = _reverse_bound(envelope, forward)
         except ValueError as error:
             split["propagated"] = dict(status="unknown", reason=str(error).splitlines()[0])
-    for name, enabled, conditions in (("transfer", adjoint_transfer, None),
-                                       ("capped_transfer", caps is not None, caps)):
-        if not enabled:
-            continue
+    if adjoint_transfer:
         try:
-            split[name] = _transfer(graph, saved, actual[1], elementary_units, forward, frozen,
-                                    caps=conditions, block_size=adjoint_block_size)
+            split["transfer"] = _transfer(graph, saved, actual[1], elementary_units, forward, frozen,
+                                          block_size=adjoint_block_size)
         except ValueError as error:
-            split[name] = dict(status="unknown", reason=str(error).splitlines()[0])
+            split["transfer"] = dict(status="unknown", reason=str(error).splitlines()[0])
 
 
 def _split(graph, x, actual, report, reference, elementary_units, *,
-           max_reference_bits, adjoint_transfer, adjoint_caps, adjoint_block_size):
+           max_reference_bits, adjoint_transfer, adjoint_block_size):
     """Measure the reverse pass at saved operands, optionally with a real forward reference."""
     from flint import ctx
     from .fx import Interpreter, balls
-    from .transfer import AdjointCaps
 
-    caps = AdjointCaps(graph) if adjoint_caps else None
-    saved = _saved_forward(graph, x, actual, caps=caps)
+    saved = _saved_forward(graph, x, actual)
     if reference is None:
         (_, frozen), observed, info, _ = _reference(
-            graph, None, actual, report["bits"], max_reference_bits, (), saved=saved, caps=caps)
+            graph, None, actual, report["bits"], max_reference_bits, (), saved=saved)
         report.update(observed=observed, real_reference=info)
         split = dict(reverse=observed["reverse_Fa"])
     else:
         with ctx.workprec(report["real_reference"]["bits"]):
-            exact = caps.reference(graph, x.dtype) if caps is not None else Interpreter(graph, x.dtype, None)
+            exact = Interpreter(graph, x.dtype, None)
             _, frozen = exact.run(initial_env=saved.copy())
             split = dict(forward=_observation(reference[1], frozen, actual[1]),
                          reverse=_observation(frozen, balls(actual[1]), actual[1]))
-    _reverse_bounds(graph, x, actual, saved, frozen, caps, elementary_units, split,
+    _reverse_bounds(graph, x, actual, saved, frozen, elementary_units, split,
                     adjoint_transfer=adjoint_transfer, adjoint_block_size=adjoint_block_size)
     return split
 
@@ -351,7 +339,7 @@ def _operand_formats(model, data):
 
 
 def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=False,
-                     adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None,
+                     adjoint_transfer=False, adjoint_block_size=None,
                      joint_block_size=None, max_reference_bits=None, compare_device=None,
                      compare_repeats=None, compare_fp64=False, fp64_mode="model", reverse_only=False):
     """Enclose discrepancies from the real ATen program at a single input.
@@ -364,13 +352,12 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     explicit narrowing and check the format of each ATen operation.
     Implicit narrowing is unsupported. Set max_reference_bits=bits for
     a fixed analysis budget. Adjoint transfer implies split_vjp and adds
-    a signed pullback of the individual rounding radii. Adjoint caps
-    request a separate posterior bound assuming the recorded internal
-    adjoint magnitudes. Both transfer modes require elementary_units.
+    a signed pullback of the individual rounding radii. It requires
+    elementary_units.
     A positive adjoint_block_size up to 256 turns on signed transfer
     with directional enclosures across that many adjacent channels.
     joint_block_size applies directional and signed bounds across both
-    passes without a saved-forward cut or posterior caps.
+    passes without a saved-forward cut.
     With reverse_only, freeze the observed live forward operands and
     enclose only the arithmetic of the executed coordinate VJP. This
     needs a forward evaluation but no real forward interpretation.
@@ -395,8 +382,8 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
         max_reference_bits = 2*bits
     if type(max_reference_bits) is not int or max_reference_bits < bits:
         raise ValueError("max_reference_bits must be an integer at least as large as bits.")
-    if not all(type(flag) is bool for flag in (split_vjp, adjoint_transfer, adjoint_caps, compare_fp64, reverse_only)):
-        raise ValueError("split_vjp, adjoint_transfer, adjoint_caps, compare_fp64 and reverse_only must be booleans.")
+    if not all(type(flag) is bool for flag in (split_vjp, adjoint_transfer, compare_fp64, reverse_only)):
+        raise ValueError("split_vjp, adjoint_transfer, compare_fp64 and reverse_only must be booleans.")
     if reverse_only and (split_vjp or joint_block_size is not None or compare_fp64
                          or compare_device is not None or compare_repeats is not None):
         raise ValueError("reverse_only cannot include split_vjp, joint bounds or comparisons.")
@@ -406,7 +393,7 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
         if size is not None and (type(size) is not int or not 1 <= size <= 256):
             raise ValueError(f"{label} must be an integer from 1 to 256.")
     adjoint_transfer = adjoint_transfer or adjoint_block_size is not None
-    if (adjoint_transfer or adjoint_caps or joint_block_size) and elementary_units is None:
+    if (adjoint_transfer or joint_block_size) and elementary_units is None:
         raise ValueError("Signed transfer requires elementary_units.")
     if elementary_units is not None and (type(elementary_units) is not int or elementary_units <= 0):
         raise ValueError("Expected a positive integer elementary error budget.")
@@ -488,7 +475,7 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                                   "The CPU arithmetic model applies only after the cut.")
             report["saved_forward"] = _split(
                 graph, x, actual, report, None, elementary_units, max_reference_bits=max_reference_bits,
-                adjoint_transfer=adjoint_transfer, adjoint_caps=adjoint_caps, adjoint_block_size=adjoint_block_size)
+                adjoint_transfer=adjoint_transfer, adjoint_block_size=adjoint_block_size)
         else:
             inputs = balls(x)
             reference, report["observed"], report["real_reference"], additional = _reference(
@@ -536,11 +523,11 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
             report["propagated"]["row_scale_refinements"] = rounded.scales.tightened
             report["propagated"]["correlated_products"] = rounded.scales.products
             report["propagated"]["recomputed_norms"] = rounded.recomputed_norms
-        if split_vjp or adjoint_transfer or adjoint_caps:
+        if split_vjp or adjoint_transfer:
             try:
                 report["saved_forward"] = _split(
                     graph, x, actual, report, reference, elementary_units, max_reference_bits=max_reference_bits,
-                    adjoint_transfer=adjoint_transfer, adjoint_caps=adjoint_caps, adjoint_block_size=adjoint_block_size)
+                    adjoint_transfer=adjoint_transfer, adjoint_block_size=adjoint_block_size)
             except ValueError as error:
                 # A failed extra cut does not invalidate the complete trace.
                 report["saved_forward"] = dict(status="unknown", reason=str(error).splitlines()[0])
