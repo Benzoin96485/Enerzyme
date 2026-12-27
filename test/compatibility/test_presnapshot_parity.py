@@ -52,6 +52,11 @@ def test_presnapshot_parity(path, monkeypatch):
     if arch == "equflashv2":
         pytest.skip("The frozen port predates the GGNN alignment and has different coupling paths")
     layers = get_ff_core(arch)[2]
+    if arch == "equiformer_v3":
+        # This snapshot used vij_sr directly before the MPTrj source-image
+        # convention. The checkpoint itself contains no direction metadata.
+        layers = [dict(row, params=dict(row["params"], edge_sign=-1))
+                  if row["name"] == "Core" else row for row in layers]
     model = build(arch, layer_params=layers).float()
     state = remap_snapshot(arch, payload["state_dict"], payload["param_names"], model)
     # GRACE can regenerate canonical 3j coefficients when widened. Load the
