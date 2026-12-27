@@ -14,6 +14,44 @@ def _reverse_edges(data, dtype):
         return reverse
 
 
+def _reimage(data, dtype):
+    """Change one periodic representative, keeping each Rj - Ri + offset fixed."""
+    import torch
+
+    x, i, j, offsets = (data[k] for k in ("Ra", "idx_i", "idx_j", "offsets"))
+    if len(x) < 2:  # Moving the only atom is just a global translation.
+        return
+    cell = data["cell"].reshape(3, 3)
+    # Prefer turning an existing image into a direct neighbor. Even with
+    # no real-space edges, reciprocal interactions can depend on the sites.
+    pairs = i != j
+    crossing = pairs & offsets.ne(0).any(1)
+    atom, shift = 0, cell[0]
+    if pairs.any():
+        # Neighbor list backends may return the same edges in different orders.
+        # Select the lexicographic minimum without sorting the model inputs.
+        rows, = torch.where(crossing if crossing.any() else pairs)
+        for key in (i, j, *offsets.T):
+            if rows.numel() == 1:
+                break
+            values = key.index_select(0, rows)
+            rows = rows[values == values.min()]
+        edge = int(rows[0])
+        atom = int(j[edge])
+        if crossing[edge]:
+            lattice = torch.linalg.solve(cell.T, offsets[edge]).round()
+            if lattice.any():
+                shift = lattice @ cell
+    moved = x.clone()
+    moved[atom] += shift
+    sign = (i == atom).to(x) - (j == atom).to(x)
+    images = offsets + sign[:, None] * shift
+    if moved[atom].to(dtype).equal(x[atom].to(dtype)) and images.to(dtype).equal(offsets.to(dtype)):
+        return
+    return (dict(data, Ra=moved, offsets=images),
+            dict(atom=atom, shift=shift.tolist(), incident_rows=int(sign.count_nonzero())))
+
+
 def _reindex(data, order):
     """Reindex atom attributes and edge endpoints, leaving edge rows in place."""
     inverse = order.argsort()
@@ -160,6 +198,8 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
             return _pose(model, args, q, autocast_dtype)
         except NonfinitePrediction as exc:
             exc.witness.update(action=label, seed=seed)
+            if label == "reimage":
+                exc.witness.update(controls["reimage"])
             raise
 
     def observe(label, graph, q=eye, inverse=None):
@@ -169,7 +209,7 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
         delta = _gaps(base, (e, f, *extra))
         if not all(map(math.isfinite, delta)):
             raise ValueError(f"Non-finite difference in {label} control.")
-        if witness is not None and label != "repeat":
+        if witness is not None and label in _ACTIONS:
             # Match the report's ties in action order, then frame order.
             # Save just this pair and its *observed* residual, including
             # any device noise. Never rerun the candidate to explain it.
@@ -214,6 +254,11 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
             controls.setdefault("skipped_permutations", []).append("reverse_edges")
         else:
             observe("reverse_edges", reversed_edges)
+    if "reimage" in actions and "cell" in data:
+        changed = _reimage(data, fmt[1])
+        if changed is not None:
+            graph, controls["reimage"] = changed
+            observe("reimage", graph)
     if rotate:
         controls["poses"] = [eye.tolist(), rotation.tolist()]
     if "translation" in actions:

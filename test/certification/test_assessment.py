@@ -1511,7 +1511,9 @@ def test_periodic_assessment_measures_tensor_labels_and_rotates_the_cell(tmp_pat
     np.savez(file, cell=cell, z=WATER["Za"], R=[x, x], stress=labels)
     opts = dict(dataset=file, checkpoint=weights, dtype=torch.double, graph_radius=5.1, stress=True,
                 energy_scale=scale, energy_shift=7., all_frames=True, control_indices=[0])
-    r = assess(EXAMPLE, **opts, reference_device="cpu", repeats=1, limits={"stress_mae": .04})
+    r = assess(EXAMPLE, **opts, reference_device="cpu", repeats=1,
+               limits={"stress_mae": .04, "reimage_stress": 1e-10})
+    assert r["sample"]["reimage_frames"] == 1 and r["metrics"]["reimage_stress"] < 1e-10
     assert r["status"] == "fail" and r["exceeded"] == ["stress_mae"]
     assert r["sample"]["label_witnesses"]["stress"] == dict(frame=1, component="xy", error=pytest.approx(-.9))
     assert "worst residual -0.9 on frame 1  component xy" in _summary(r)
@@ -1526,10 +1528,11 @@ def test_periodic_assessment_measures_tensor_labels_and_rotates_the_cell(tmp_pat
         certify(model, graph, method="sampled", observables=["stress"])
     monkeypatch.setattr(sys, "argv", ["enerzyme", "assess", str(EXAMPLE), "--json", "--dataset", str(file),
                                       "--stress", "--dtype", "float32", "--limit", "fp64_stress=1",
-                                      "--graph-radius", "5.1"])
+                                      "--limit", "reimage_stress=1", "--graph-radius", "5.1"])
     assert main() == 0
     data = json.loads(capsys.readouterr().out)
     assert "symmetry_stress" in data["metrics"] and "stress_mae" not in data["metrics"]
+    assert data["metrics"]["reimage_stress"] < 1 and data["sample"]["fp64_control"]["action"] != "reimage"
     assert "fp64_control" in data["sample"]
     contact = data["sample"]["fp64_predictions"]["fp64_stress"]
     assert contact["value"] == data["metrics"]["fp64_stress"] > 0
@@ -1550,6 +1553,80 @@ def test_stress_requires_periodic_images_for_an_atom_readout():
         report = assess(EXAMPLE, dataset=[full, bad], all_frames=True, control_indices=[0], **opts)
         assert report["status"] == "review" and "input_pair_coverage" in report["missing"]
         assert report["sample"]["short_pair_issue"]["frame"] == 1
+
+
+@pytest.mark.parametrize("fault, wrapped", [("normal", True), ("omit", True), ("omit", False), ("detach", True)])
+def test_opt_in_reimage_controls_distinguish_offsets_and_their_derivative(fault, wrapped, monkeypatch):
+    from enerzyme.models.layers.geometry import DistanceLayer
+
+    # A complete triclinic list. Atom 2 is across the second lattice plane.
+    graph = molecular_graph(dict(Za=WATER["Za"], Ra=[[1., .25, 1.], [1.75, .875, 1.125], [.25, -.25, .875]]))
+    cell = graph["Ra"].new_tensor([[12., 0., 0.], [1.25, 13., 0.], [.5, -.75, 14.]])
+    shift = torch.zeros_like(graph["Ra"])
+    if wrapped:
+        shift[2] = cell[1]
+    graph.update(cell=cell[None], Ra=graph["Ra"] + shift,
+                 offsets=shift[graph["idx_i"]] - shift[graph["idx_j"]])
+    original = DistanceLayer.get_output
+
+    def geometry(self, Ra, idx_i, idx_j, offsets=None):
+        # Emulate a faulty runtime kernel behind the same declared contract.
+        if offsets is not None:
+            offsets = None if fault == "omit" else offsets.detach()
+        return original(self, Ra, idx_i, idx_j, offsets)
+
+    if fault != "normal":
+        monkeypatch.setattr(DistanceLayer, "get_output", geometry)
+    args = dict(dataset=graph, stress=True, init_seed=105, dtype=torch.double)
+    rigid = {f"symmetry_{k}": 1e-10 for k in ("E", "Fa", "stress")}
+    old = assess(EXAMPLE, **args, limits=rigid)
+    assert old["status"] == "pass" and "reimage" not in old["sample"]["control_maxima"]
+    limits = {f"reimage_{k}": 1e-10 for k in ("E", "Fa", "stress")}
+    report = assess(EXAMPLE, **args, limits={**rigid, **limits})
+    assert all(report["metrics"][key] == value for key, value in old["metrics"].items())
+    witness = report["sample"]["control_maxima"]["reimage"]["stress"]
+    assert witness["incident_rows"] == 4
+    if fault == "normal":
+        assert witness["directed_flips"] == 0
+    if wrapped:
+        assert witness["atom"] == 2 and witness["shift"] == (-cell[1]).tolist()
+    failed = {"normal": [], "omit": list(limits), "detach": ["reimage_stress"]}[fault]
+    assert report["exceeded"] == failed and report["status"] == ("fail" if failed else "pass")
+
+
+def test_reimage_chooses_the_same_witness_under_neighbor_reordering():
+    from enerzyme.certification.controls import _reimage
+
+    cell = torch.eye(3, dtype=torch.double) * 6
+    graph = dict(molecular_graph(WATER), cell=cell)
+    keys = ("idx_i", "idx_j", "offsets")
+    graph["idx_i"] = torch.tensor([1, 0, 0, 0, 0])
+    graph["idx_j"] = torch.tensor([0, 2, 1, 1, 0])
+    graph["offsets"] = cell[[1, 0, 0, 1, 2]]
+    order = torch.tensor([2, 1, 3, 4, 0])
+    shuffled = dict(graph, **{k: graph[k][order] for k in keys})
+    left, a = _reimage(graph, torch.float32)
+    right, b = _reimage(shuffled, torch.float32)
+    assert a == b and a["atom"] == 1 and a["shift"] == cell[1].tolist()
+    for k in keys:
+        assert torch.equal(left[k][order], right[k])
+
+
+def test_reimage_requires_relative_motion_and_preserves_self_images():
+    from enerzyme.certification.controls import _reimage
+
+    cell = torch.eye(3, dtype=torch.double) * 12
+    single = dict(molecular_graph(dict(Za=[8], Ra=[[0., 0., 0.]])), cell=cell)
+    report = assess(EXAMPLE, dataset=single, stress=True, limits={"reimage_E": 1.})
+    assert "reimage_E" in report["missing"] and report["sample"]["reimage_frames"] == 0
+    pair = dict(molecular_graph(dict(Za=[8, 1], Ra=[[0., 0., 0.], [6., 6., 6.]], idx_i=[], idx_j=[])), cell=cell)
+    moved, witness = _reimage(pair, torch.double)
+    assert witness["incident_rows"] == 0 and not moved["Ra"].equal(pair["Ra"])
+    assert moved["offsets"].shape == (0, 3)
+    for k in ("idx_i", "idx_j"):
+        pair[k] = torch.tensor([0, 0])
+    pair["offsets"] = torch.stack([cell[0], -cell[0]])
+    assert _reimage(pair, torch.double)[0]["offsets"].equal(pair["offsets"])
 
 
 def test_periodic_assessment_preserves_full_cells_and_checks_explicit_images():

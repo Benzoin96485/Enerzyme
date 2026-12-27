@@ -753,3 +753,85 @@ assumes that its forces equal :math:`-\partial_R E`. Check this condition
 before interpreting stress. The separate ``certify`` command accepts stress
 only in its static contract. Neither the local derivative nor the contract
 establishes continuity across a change of neighbors.
+
+Move one atom to another periodic image
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Rigid motion of the whole cell can leave a faulty image derivative
+undetected. To check a periodic potential, change the representative of
+one atom :math:`a` by a nonzero lattice vector :math:`d=mC`, with
+:math:`m\in\mathbb{Z}^3`. Keep the edge order fixed and set
+
+.. math::
+
+   R'_k = R_k + \mathbf{1}_{k=a}d,\qquad
+   D'_{ij} = D_{ij} + (\mathbf{1}_{i=a}-\mathbf{1}_{j=a})d.
+
+Then :math:`R'_j-R'_i+D'_{ij}=R_j-R_i+D_{ij}`, including for self
+images. This identity holds under the same deformation applied to
+both representations. The total energy, Cartesian forces and stress
+of a periodic potential should agree. An error in stress alone is a
+reason to inspect the image term in the strain derivative above.
+For example, detaching the offset tensor in a small regression test
+preserved energy and forces but changed stress by
+:math:`1.11\times10^{-3}` in model units.
+
+Run the following from the source tree with the
+:download:`first network <../../../example/compiler/first_network.yaml>`.
+The third atom is across the second face of a triclinic cell.
+
+.. code-block:: python
+
+   import torch
+   from enerzyme import assess
+
+   sample = dict(
+       Za=[8, 1, 1],
+       Ra=[[1., .25, 1.], [1.75, .875, 1.125], [1.5, 12.75, .875]],
+       cell=[[12., 0., 0.], [1.25, 13., 0.], [.5, -.75, 14.]],
+       pbc=True,
+   )
+   report = assess(
+       "example/compiler/first_network.yaml", dataset=sample,
+       graph_radius=5., stress=True, dtype=torch.float64, init_seed=105,
+       limits={"reimage_E": 1e-10, "reimage_Fa": 1e-10, "reimage_stress": 1e-10},
+   )
+   print(report["sample"]["control_maxima"]["reimage"]["stress"])
+
+Any of these limits requests one extra evaluation per eligible control
+frame. On the command line, combine ``--stress`` with, for example,
+``--limit reimage_stress=1e-6``. Use error budgets in the units of
+your calculation. ``reimage_E`` uses absolute total energy change,
+``reimage_Fa`` the norm over all force components and
+``reimage_stress`` the Frobenius norm over all nine stress components.
+The limits are independent of ``symmetry_*`` and ``cutoff_flips``.
+
+Read ``sample.reimage_frames`` for coverage. A single atom has no
+relative image to change. The probe prefers an edge between distinct
+atoms with a nonzero offset and tries to make it a direct edge. Ties
+are resolved by the two indices and the Cartesian offset, independently
+of the order supplied to the model. Even with zero incident rows, a
+reciprocal-space interaction can respond.
+The witness records the atom, Cartesian shift, number of incident rows
+and, for a recognized direct cutoff, the number of changed directed
+memberships at the measured precision. If that count is nonzero, repeat
+in FP64 and inspect the near-cutoff pairs before diagnosing the stress
+calculation. This checks one representative change. It does not verify
+that the original image list was complete or that forces are continuous
+when an interaction appears or disappears.
+
+For a scale check, we used Si, MgO and LiF at frames 0, 50 and 100
+of the same periodic trajectories. We tested the published M3GNet MP
+and MatterSim 1M and 5M weights with both the named and recipe blocks
+on a single CPU thread under PyTorch 2.5.1 and 2.13.0. Across 108 calls
+in each precision, the largest changes in total energy, force norm and
+stress norm were respectively
+
+* FP32, :math:`7.63\times10^{-6}` eV, :math:`6.35\times10^{-6}` eV/Å
+  and :math:`7.90\times10^{-8}` eV/Å³.
+* FP64, :math:`7.11\times10^{-15}` eV, :math:`1.38\times10^{-14}` eV/Å
+  and :math:`1.45\times10^{-16}` eV/Å³.
+
+The direct cutoff masks stayed unchanged. These changes compare two
+representatives within each implementation. Use the unshifted frames
+with independent reference labels to check the weight transfer.

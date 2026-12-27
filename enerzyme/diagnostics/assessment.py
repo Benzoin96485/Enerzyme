@@ -21,7 +21,7 @@ from .labels import graph_and_labels, label_arguments, model_targets, training_b
 
 # Keep the ordinary report short. An action-specific limit exposes just
 # the requested entry from control_maxima as a metric.
-_ACTION_METRICS = {f"{a}_{k}": (a, k) for a in _ACTIONS for k in ("E", "Fa", "stress")}
+_ACTION_METRICS = {f"{a}_{k}": (a, k) for a in (*_ACTIONS, "reimage") for k in ("E", "Fa", "stress")}
 _REPEATED = {
     "fp64_dL": ("fp64_repeat_dL", "unstable_fp64_gradient"),
     "device_dL": ("device_repeat_dL", "unstable_reference_gradient"),
@@ -87,12 +87,13 @@ class _CutoffMonitor:
 
     def start(self, index, graph):
         self.index, self.graph = index, graph
+        self.reimage_flips = None
         return self
 
     def __call__(self, label, data):
         import torch
 
-        if label not in ("identity", "rotation", "translation", "inversion", "reference_device"):
+        if label not in ("identity", "rotation", "translation", "inversion", "reference_device", "reimage"):
             return
 
         def lengths(args):
@@ -113,6 +114,10 @@ class _CutoffMonitor:
         # The comparison itself must use the execution dtype on each side.
         changed = (previous < self.cutoff).to(dist.device) != (dist < self.cutoff)
         count = int(changed.sum())
+        if label == "reimage":
+            # Report this independent control with its own E/F/stress witness.
+            self.reimage_flips = count
+            return
         self.totals[label] += count
         if count > self.maximum:
             self.maximum = count
@@ -370,6 +375,8 @@ def _record_controls(maxima, controls, index, scale, force):
         for field, value in fields.items():
             if field not in worst or value * scale > worst[field]["value"]:
                 worst[field] = dict(frame=index, value=value * scale)
+                if action == "reimage":
+                    worst[field].update(controls["reimage"])
                 if action == "rotation":
                     worst[field]["poses"] = controls["poses"]
                 if action == "shuffle_atoms" and "shuffle_shift" in controls:
@@ -433,6 +440,10 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     device, dtype = _format(model)
     maxima, metrics, timings = {}, {}, []
     skipped_permutations = Counter()
+    actions = GROUPS[symmetry] + ("permutation",)
+    if any(k.startswith("reimage_") for k in limits):
+        actions += ("reimage",)
+    reimaged = 0
     errors = dict.fromkeys(observables, 0.)
     n, atoms, count = 0, 0, 0
     inputs, targets = sha256(), sha256()
@@ -546,7 +557,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         try:
             if check:
                 controls, predictions, repeated = _probe(
-                    model, graph, GROUPS[symmetry] + ("permutation",), seed=(419 + index) % 2**32,
+                    model, graph, actions, seed=(419 + index) % 2**32,
                     rotate=True, fields=observables, monitor=monitor.start(index, graph) if monitor else None,
                     witness=witness,
                 )
@@ -566,9 +577,12 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 if witness["base"] is graph:
                     witness.update(frame=index, rounded_force=reference_force)
             force = predictions[1]
+            if "reimage" in controls and monitor and monitor.reimage_flips is not None:
+                controls["reimage"]["directed_flips"] = monitor.reimage_flips
             _record_controls(maxima, controls, index, scale, force)
             cyclic_shuffles += "shuffle_shift" in controls
             skipped_permutations.update(controls.get("skipped_permutations", ()))
+            reimaged += "reimage" in controls
             nonzero += int(force.any())
             checked += 1
             checked_pairs += len(graph["idx_i"])
@@ -690,6 +704,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                   target=numerical_target(device), **_dtypes(model, (device, dtype)))
     if failure is not None:
         result.update(prediction_failure=failure, label_errors="incomplete")
+    if "reimage" in actions:
+        result["reimage_frames"] = reimaged
     # With the same ordered inputs and seeds, older reports differ only
     # when at least one draw repeated the identity or reverse order.
     if cyclic_shuffles:
@@ -1269,7 +1285,7 @@ def compare_assessments(baseline, candidate):
             raise ValueError("Incompatible assessment samples (control_indices).")
         for key in ("graphs_sha256", "labels_sha256", "target", "reference_target", "dtype", "input_dtype", "frozen",
                     "graph_after_geometry", "frames", "checked_frames", "cyclic_shuffles", "skipped_permutations", "mode",
-                    "train_batch_size"):
+                    "train_batch_size", "reimage_frames"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
         if a.get("target_pose_calls", 1) != b.get("target_pose_calls", 1):
@@ -1396,7 +1412,8 @@ def add_arguments(subparsers):
                     dataset_help="MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines")
     controls = parser.add_argument_group("Observables and controls")
     controls.add_argument("--symmetry", choices=("E(3)", "SE(3)"), default="E(3)", help="E(3) includes inversion")
-    controls.add_argument("--stress", action="store_true", help="include full stress on one periodic cell per step")
+    controls.add_argument("--stress", action="store_true", help="include full stress on one periodic cell per step. "
+                          "Set a reimage_E, reimage_Fa or reimage_stress limit to shift one atom by a lattice vector")
     controls.add_argument("--graph-radius", type=float, help="build uncapped sparse inputs or declare an external radius")
     controls.add_argument("--control-frames", nargs="+", type=int, metavar="I",
                           help="limit transformations, device comparisons and timing to these selected indices")
@@ -1563,6 +1580,11 @@ def _summary(report):
                 row = data["control_maxima"].get(source, {}).get(field)
                 if row and row is not worst:
                     lines.append(f"  {key} on frame {row['frame']}" + (f"  {source}" if source != prefix else ""))
+                    if source == "reimage":
+                        lines.append(f"    Shift atom {row['atom']} by {row['shift']}  "
+                                     f"{row['incident_rows']} incident directed edges")
+        if "reimage_frames" in data:
+            lines.append(f"  Lattice shift of one atom on {data['reimage_frames']}/{data['checked_frames']} controls")
         for action, count in data.get("skipped_permutations", {}).items():
             lines.append(f"  {action} skipped on {count}/{data['checked_frames']} controls without a distinct order")
         probes = [r["fusion_warmup"] for r in data.get("timing", {}).get("graphs", ()) if "fusion_warmup" in r]
