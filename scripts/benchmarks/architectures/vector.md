@@ -41,8 +41,8 @@ The initialization controls use seed 123 and FP32 publisher weights cast to
 the requested precision. Both use the publisher's two gated blocks. In a
 named Enerzyme stack, replace `SimpleReadout` with `EquivariantScalar`,
 set `keep_terminal_gate: true` and, for ViSNet, `include_l2: true`.
-This preserves the final vector branch with its zero cotangent. Gradients of each packed projection are split back into publisher
-order. ET uses six layers of width 128, 32 fixed RBFs, 95 species rows and
+This preserves the final vector branch with its zero cotangent. Gradients
+of each packed projection are split back into publisher order. ET uses six layers of width 128, 32 fixed RBFs, 95 species rows and
 the vector cutoff. ViSNet uses nine layers of width 256, degree two,
 `vertex_type="none"` and 100 species rows. These tests measure implementation
 parity and cost. They do not measure predictive accuracy.
@@ -114,15 +114,28 @@ removes the same $m$ from the predictor and from the rounded label before
 the loss. This preserves the mathematical residual. In FP32 the spacing
 near $m$ is 0.03125 kcal/mol.
 
-On CPU, two PyTorch versions ran the same 14 batches (eight single frames,
-four batches of eight and two of 32). Each FP64 cross-implementation test
-passed at $10^{-8}$ with either energy convention. With absolute energies,
-the FP32 implementations agreed on all energy values yet their parameter
-gradients each exceeded $10^{-4}$ against their own FP64 control in all
-28 comparisons. After centering, the counts fell to 16 for the publisher
-and 18 for the recipe. Force differences persisted. Always check both
-implementations against a wider reference before assigning a failure to
-a compiler rule.
+We ran the same 14 batches (eight single frames, four batches of eight
+and two of 32) on PyTorch 2.5.1 and 2.13. Each FP64 cross-implementation
+test passed at $10^{-8}$ with either energy convention. In FP32 the two
+implementations agreed on energy and force at $10^{-4}$. The table counts
+batches exceeding $10^{-4}$ on a parameter gradient component, using
+$|g-g_{\rm ref}|/(1+|g_{\rm ref}|)$. Each cell covers 28 comparisons
+on the same device. The two stacks reuse the same data.
+
+| Device and energy | FP32 recipe vs publisher | Publisher vs own FP64 | Recipe vs own FP64 |
+| --- | ---: | ---: | ---: |
+| CPU absolute | 13 | 28 | 28 |
+| CPU centered | 12 | 16 | 18 |
+| V100 absolute | 0 | 28 | 28 |
+| V100 centered | 0 | 20 | 20 |
+
+This is one reason to check both implementations against a wider
+reference. On the V100, at the worst component of every absolute-energy
+gradient comparison, the largest contribution came from the rounded
+energy residual. After centering, the force residual dominated at the
+new worst component. Moving the energy origin alone cannot remove it.
+These are checks of a single step with the published weights. They
+cannot determine the outcome of retraining.
 
 ### A cutoff risk shared by both implementations
 
