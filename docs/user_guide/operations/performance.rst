@@ -1250,6 +1250,13 @@ in both capture orders. Their balanced wall-time ratios ranged from
 These small gains measure energy, forces and stress during replay.
 They exclude capture and do not measure a training step.
 
+On the published EquFlashV2 OAM weights, both orders also cleared
+the same control under each PyTorch version. Batching alone gave
+1.050–1.059 on Si and 1.010–1.011 on LiF. Peak allocation during
+capture changed by less than 1 MiB. In the separate twelve-graph
+comparison with all three options together, compiled GGNN replay
+still took less time and less peak memory on every graph.
+
 These trials keep higher derivatives on differentiable PyTorch paths
 and leave ordinary training and saved weights unchanged. A successful
 replay only checks the requested first derivatives. It cannot validate
