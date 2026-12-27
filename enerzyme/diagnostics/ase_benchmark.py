@@ -11,7 +11,7 @@ from time import perf_counter
 from .._execution import deterministic_argument
 
 
-def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None):
+def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None, active_capacity=None):
     """Measure energy and forces from a loaded calculator on consecutive ASE frames.
 
     Pass an Enerzyme ASECalculator and an ASE-readable path, Atoms instance
@@ -34,6 +34,8 @@ def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None):
     from ase.io import read
     from ase.io.formats import UnknownFileTypeError
 
+    if active_capacity is not None and replay_edges is None:
+        raise ValueError("An active capacity requires replay_edges.")
     if type(rounds) is not int or rounds < 1:
         raise ValueError("Use a positive integer for rounds.")
     if isinstance(trajectory, (str, PathLike)):
@@ -69,7 +71,7 @@ def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None):
     if replay_edges is not None:
         reference = calculator
         start = perf_counter()
-        calculator = calculator.with_force_replay(frames[0], edge_capacity=replay_edges)
+        calculator = calculator.with_force_replay(frames[0], edge_capacity=replay_edges, active_capacity=active_capacity)
         sync()
         capture_ms = 1000 * (perf_counter() - start)
         max_dE = max_dF = max_dS = 0.
@@ -121,6 +123,8 @@ def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None):
                                   max_abs_energy_eV=max_dE, max_abs_force_eV_per_angstrom=max_dF))
         if stress:
             report["replay"]["max_abs_stress_eV_per_angstrom3"] = max_dS
+        if active_capacity is not None:
+            report["replay"]["active_capacity"] = active_capacity
     if stress:
         report["properties"] = properties
     if cuda:
@@ -143,6 +147,7 @@ def add_arguments(subparsers):
     parser.add_argument("--skin", type=float, default=0., help="neighbor list skin in model length units")
     parser.add_argument("--md-edge-limit", type=int, default=0)
     parser.add_argument("--replay-edges", type=int, help="capture a CUDA force step with this candidate capacity")
+    parser.add_argument("--active-capacity", type=int, help="pack up to this many short-range edges during replay")
     parser.add_argument("--stress", action="store_true", help="also compute periodic stress with a cutoff neighbor list")
     parser.add_argument("--no-fused-kernels", action="store_true")
     parser.add_argument("--rounds", type=int, default=5)
@@ -170,7 +175,8 @@ def run(args):
                                   md_edge_limit=args.md_edge_limit)
             if args.stress:
                 calc = calc.with_stress()
-            result = benchmark_ase(calc, args.trajectory, rounds=args.rounds, replay_edges=args.replay_edges)
+            result = benchmark_ase(calc, args.trajectory, rounds=args.rounds, replay_edges=args.replay_edges,
+                                   active_capacity=args.active_capacity)
         if args.output or args.json:
             text = json.dumps(result, allow_nan=False, indent=2)
             if args.output:

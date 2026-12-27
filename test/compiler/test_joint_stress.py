@@ -310,6 +310,35 @@ def test_periodic_capacity_survives_image_changes_and_retries(name):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA")
+@pytest.mark.parametrize("name", ["painn", "equflashv2", "equiformer_v3"])
+def test_packed_short_range_rows_change_order_and_overflow_inside_capacity(name):
+    from enerzyme.models.mp.replay import PeriodicStressReplay
+
+    net = _periodic_recipe(name, "cuda", torch.double)
+    first = batch("cuda")
+    keys = ("Ra", "idx_i", "idx_j", "offsets", "cell")
+    if name == "painn":
+        for bound in (False, 0, 1, 9, 6.5):
+            with pytest.raises(ValueError, match="active_capacity"):
+                PeriodicStressReplay(net, first, edge_capacity=8, active_capacity=bound)
+        with pytest.raises(ValueError, match="active_capacity"):
+            PeriodicStressReplay(net, first, active_capacity=6)
+    replay = PeriodicStressReplay(net, first, edge_capacity=8, active_capacity=6)
+    # Rearrange the active subset, change images, exceed the inner bound
+    # with valid pairs and recover without recapturing.
+    for count, masked, hit in ((8, [0, 4], True), (8, [1, 3, 5], True), (7, [], False), (4, [], True)):
+        ids = torch.arange(count, device="cuda").flip(0) % 6
+        data = dict(first, **{k: first[k][ids] for k in ("idx_i", "idx_j", "offsets")})
+        if masked:
+            data["offsets"][masked] += 3 * first["cell"][0]
+        expected = energy_forces_stress(net, data)
+        old = replay.hits, replay.misses
+        got = replay(*(data[key] for key in keys))
+        assert (replay.hits, replay.misses) == (old[0] + hit, old[1] + (not hit))
+        torch.testing.assert_close(got, tuple(expected[k] for k in ("E", "Fa", "stress")), rtol=1e-8, atol=1e-9)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA")
 def test_periodic_readonly_sharing_guards_both_hits_and_retries():
     from enerzyme.models.mp.replay import PeriodicStressReplay
 

@@ -187,12 +187,13 @@ class ASECalculator(Calculator):
         other.implemented_properties = ["energy", "forces", "stress"]
         return other
 
-    def with_force_replay(self, atoms, *, edge_capacity):
+    def with_force_replay(self, atoms, *, edge_capacity, active_capacity=None):
         """Return an independent, frozen CUDA calculator for one species sequence.
 
         Choose a positive candidate-edge capacity including the neighbor skin.
-        Current pairs and periodic offsets are still rebuilt as usual. Larger
-        lists use eager evaluation on the same snapshot. Use the original
+        Optionally specify active_capacity for just the rows inside the cutoff.
+        Current pairs and periodic offsets are still rebuilt as usual. Crossing
+        either limit uses eager evaluation on the same snapshot. Use the original
         calculator for other properties or after changing the weights. Serialize
         calls and capture each concurrent trajectory independently.
         """
@@ -213,10 +214,11 @@ class ASECalculator(Calculator):
         if self._joint_stress:
             inputs.update(cell=batch["cell"], pbc=batch["pbc"])
             with md_inference_kernels(enabled=other.use_fused_kernels):
-                replay = PeriodicStressReplay(self.model, inputs, edge_capacity=edge_capacity)
+                replay = PeriodicStressReplay(self.model, inputs, edge_capacity=edge_capacity,
+                                              active_capacity=active_capacity)
         else:
             other.use_fused_kernels = False
-            replay = RadiusGraphReplay(self.model, inputs, edge_capacity=edge_capacity)
+            replay = RadiusGraphReplay(self.model, inputs, edge_capacity=edge_capacity, active_capacity=active_capacity)
         if replay.energy.numel() != 1 or replay.forces.shape != batch["Ra"].shape:
             raise ValueError("Force replay requires one energy and one Cartesian force per atom.")
         if (self.neighbor_list_type == "cutoff"

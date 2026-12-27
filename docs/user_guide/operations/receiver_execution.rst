@@ -381,6 +381,48 @@ Rebuild from the modified source and recapture any CUDA graph. The
 structural check cannot detect arbitrary changes to Python behavior
 within one module type.
 
+Packing a graph with a neighbor skin
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A neighbor list may extend well beyond the physical radius. When that
+happens, try two capacities. Set ``edge_capacity`` to the number of
+candidate slots :math:`C` and ``active_capacity`` to the number of
+short-range slots :math:`R`, with :math:`0<R\le C`. Both count directed
+images across the whole input. Fit them on a pilot sequence using the
+same cutoff predicate, precision and skin as deployment. Inspect the
+largest counts for each limit, which may occur on different frames.
+
+.. code-block:: python
+
+   # Illustrative pilot limits for Si8 with a 6 Å cutoff and 0.75 Å skin.
+   replay = RadiusGraphReplay(net.eval(), first,
+                              edge_capacity=576, active_capacity=376)
+
+Geometry uses all :math:`C` candidate slots. Let :math:`n` be the
+supplied count and :math:`d_j` the current distance in slot :math:`j`.
+The ordered short-range list uses a prefix sum and an upper bound
+
+.. math::
+
+   a_j = [j<n]\,[d_j<r_c],\quad p_j = \sum_{i=0}^{j} a_i,\quad
+   s_k = \min\{j:p_j>k\},\quad
+   0 \le k < \min(R,p_{C-1}).
+
+Slot :math:`k` reads candidate :math:`s_k`. This preserves the input
+order and multiplicities. Surplus slots borrow the first valid geometry
+and send their reductions to the private receiver. Only :math:`R` rows
+reach the short-range model. Gradients flow through the selected
+coordinates and image offsets for this fixed membership. The selector
+does not smooth a discontinuity of the underlying model.
+
+The capture example must fit both limits and contain a short-range pair.
+On a subsequent empty graph or overflow of **either** limit, the call
+retries the complete current graph on the same model. No contact is
+discarded. The next frame can still hit. A scan and a lookup per slot
+cost time, so compare with the single-capacity run on held-out frames,
+including capture, misses and peak allocation. Omit ``active_capacity``
+to keep the original execution without packing.
+
 For ASE, compare the original calculator with an independently captured
 one on the same trajectory. This example assumes a trained short-range
 recipe that accepts all 420 directed non-self pairs of a 21-atom molecule.
@@ -406,6 +448,11 @@ covering the model cutoff. Count image neighbors and any skin allowance
 when setting capacity. The benchmark compares every warmup frame in eV
 and eV/Å, reports capture time separately and counts hits and misses over
 timed rounds. Check these errors against application budgets.
+
+To test packing, supply ``--active-capacity`` together with
+``--replay-edges`` or pass ``active_capacity`` alongside
+``edge_capacity`` to ``with_force_replay``. Count all directed pairs
+from the calculator, including any skin and periodic images.
 
 Include the periodic stress
 ---------------------------
@@ -472,6 +519,11 @@ Use untiled inference for the :ref:`optional frozen kernels <frozen-geometry-rep
 
 Test both hits and misses, including strained cells. Record capture cost,
 peak memory, hit fraction and total step time on held-out frames.
+``PeriodicStressReplay`` accepts the same optional ``active_capacity``.
+For periodic checks, compare all nine stress entries on a changed cell
+and on a return to the original cell after overflow. A correct net force
+on a self-image pair alone cannot validate its offset derivative.
+
 Increasing capacity makes every hit more expensive when extra rows
 are processed. For setup time :math:`C` and representative mean step
 times :math:`t_0,t_1` including misses, the estimated number of calls
@@ -514,6 +566,37 @@ maximum still missed 33 calls. Replacing an existing fixed capture
 over 85 LiF calls on 2.13.0 saved 0.19 s in one order and cost 0.05 s
 in the other. These paired timings start with prepared device inputs.
 Benchmark consecutive calls and the whole simulation separately.
+
+Should you recapture an existing graph?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Suppose the first 16 frames give candidate counts from :math:`m` to
+:math:`M`. Consider the simple alternative :math:`2M-m` to a capacity
+of :math:`M`. If the latter is already installed, charge the full new
+capture time. When choosing between two fresh deployments, charge the
+difference in setup times. If you measure both plans to make the
+choice, also account for the trial.
+
+We applied this rule to 12 new EquFlashV2 OAM trajectories at 1 fs
+with two initial velocities per system and size. The test included Si,
+LiF and MgO, 8 and 64 atoms, PyTorch 2.5.1 and 2.13.0 on V100. These
+runs used a single candidate capacity, shared read-only weights and
+full energy, force and stress on prepared device graphs. We measured
+185 consecutive calls per run and included all retries. The larger
+capacity fit every held-out list. It recovered its setup cost against
+ordinary execution in all 24 runs. After charging **both** captures,
+18 of the 24 still saved time. Four runs had identical capacities.
+
+For an existing graph only two switches recovered the cost within
+185 calls. Both were the same eight-atom LiF trajectory. Increasing
+capacity from 808 to 852 took the hit count from 83 to 185 and saved
+2.92 and 7.61 seconds after setup. With the other initial velocities,
+178 hits became 185 and the switch **cost** 6.47 and 6.86 seconds.
+The 64-atom LiF trajectories gained 35 and 56 hits but neither switch
+paid back. Interleaving the plans and synchronizing after every call
+gave four successful switches. Test the calling pattern you expect.
+These runs measure replay on recorded inputs. The FP64 trajectories
+were generated separately.
 
 Share storage across frozen captures
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -649,7 +732,12 @@ from ``parameters()`` stays unchanged. The graph would still read the
 old address. For validation use ``step.model.eval()`` normally and
 restore training mode before the next step.
 
-If all steps have the same candidate count, omit ``edge_capacity``
+``ForceLossReplay`` also accepts ``active_capacity`` together with
+``edge_capacity``. Size both for the **entire batch**. Compare the
+gradient of every optimized parameter after a missed step and a
+subsequent hit, including parameters with no gradient.
+
+If all steps have the same candidate count, omit both capacities
 to record the original graph with a fixed cutoff mask. This can
 handle an edge energy readout or another model without a padded
 receiver plan. Continue passing the current endpoints and offsets.

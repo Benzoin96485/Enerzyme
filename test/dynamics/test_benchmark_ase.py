@@ -118,6 +118,8 @@ def test_replay_on_cpu_and_invalid_capacity_are_rejected(training_output):
         calc.with_force_replay(atoms, edge_capacity=16)
     with pytest.raises(ValueError, match="capacity"):
         benchmark_ase(calc, atoms, rounds=1, replay_edges=0)
+    with pytest.raises(ValueError, match="requires replay_edges"):
+        benchmark_ase(calc, atoms, active_capacity=2)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
@@ -136,6 +138,12 @@ def test_replay_on_ase_neighbors_and_frozen_weights(periodic):
         return Atoms("HOH", positions=[[.1, 0., .3], [.9, .1, .2], [dx, .01, .4]], pbc=periodic, cell=[2.2*cutoff]*3)
 
     xs = [frame(x * cutoff) for x in (1.9, .7, 1.15, 1.9)]
+    # Move one endpoint to the half-cell. Only the middle frame now
+    # has six active rows, while the candidate list fits throughout.
+    sparse = frame(1.1 * cutoff)
+    compact = benchmark_ase(calc, [sparse, xs[1], sparse], rounds=2, replay_edges=10, active_capacity=4)["replay"]
+    assert compact["hits"] == 4 and compact["misses"] == 2 and compact["active_capacity"] == 4
+    assert compact["max_abs_energy_eV"] < 1.e-8 and compact["max_abs_force_eV_per_angstrom"] < 1.e-8
     rep = benchmark_ase(calc, xs, rounds=2, replay_edges=10)
     assert rep["replay"]["hits"] == 8 and rep["replay"]["misses"] == 0
     assert rep["replay"]["max_abs_energy_eV"] < 1.e-8 and rep["replay"]["max_abs_force_eV_per_angstrom"] < 1.e-8

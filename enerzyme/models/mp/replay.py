@@ -167,12 +167,26 @@ def _shared_snapshot(model):
     return snapshot, check
 
 
+def _compact_rows(active, slots):
+    """Pack the true entries in input order without allocating a dynamic-size tensor.
+
+    The first prefix count strictly greater than rank k identifies entry k.
+    Mask missing ranks and borrow an in-range row even on a rejected replay.
+    """
+    prefix = active.cumsum(0)
+    rows = torch.searchsorted(prefix, slots, right=True)
+    present = rows < len(active)
+    valid = present[0] & (prefix[-1] <= len(slots))
+    first = rows[0].clamp_max(len(active) - 1)
+    return torch.where(present, rows, first), present, valid
+
+
 class _RadiusReplay(EnergyForceReplay):
     """Guard the geometry and keep capture and eager retries on the same model."""
 
     _training = False
 
-    def __init__(self, model, batch, *, edge_capacity=None, share_frozen_weights=False):
+    def __init__(self, model, batch, *, edge_capacity=None, active_capacity=None, share_frozen_weights=False):
         from ..layers.geometry import RangeSeparationLayer
         from ..layers.gradient import ForceLayer
         from .calibration import _copy_model
@@ -180,6 +194,9 @@ class _RadiusReplay(EnergyForceReplay):
         from .fusion import direct_range
         from .nn.guards import can_inline
 
+        if active_capacity is not None and (type(edge_capacity) is not int or type(active_capacity) is not int
+                                            or not 0 < active_capacity <= edge_capacity):
+            raise ValueError("Use a positive active_capacity no larger than edge_capacity.")
         x = batch["Ra"]
         if (torch.is_inference_mode_enabled() or torch.is_autocast_enabled("cuda")
                 or x.ndim != 2 or x.shape[1] != 3 or not len(x) or x.dtype not in (torch.float32, torch.float64)):
@@ -254,11 +271,19 @@ class _RadiusReplay(EnergyForceReplay):
             self._rows = torch.arange(edge_capacity, device=pos.device) if self._variable else mask.nonzero().flatten()
         if not mask.any():
             raise ValueError("Capture a graph with at least one edge inside the cutoff.")
+        if active_capacity is not None and int(mask.sum()) > active_capacity:
+            raise ValueError("active_capacity must cover the initial short-range graph.")
 
         def select(distances):
             current = distances < r.cutoff_sr
             if self._variable:
-                active = schedule.active = current & (self._rows < self._length)
+                active = current & (self._rows < self._length)
+                if active_capacity is not None:
+                    # Keep the full candidate geometry for differentiation.
+                    # Only short-range fields enter the smaller receiver graph.
+                    rows, schedule.active, self._valid = _compact_rows(active, self._rows[:active_capacity])
+                    return rows
+                schedule.active = active
                 self._valid = active.any()
                 # Unused rows borrow legal geometry, even for singular radial
                 # maps. Their reductions are isolated from all physical rows.
@@ -348,7 +373,9 @@ class RadiusGraphReplay(_RadiusReplay):
     or a changed strict-cutoff mask normally triggers ordinary evaluation on
     the same snapshot. Supply `edge_capacity` for a checked receiver program
     to redirect inactive rows into a separate receiver. This keeps every
-    physical attention denominator and mean unchanged.
+    physical attention denominator and mean unchanged. Optionally set
+    active_capacity to pack just the short-range rows in input order.
+    Exceeding either capacity retries the complete input eagerly.
 
     By default the snapshot owns all its weights. Set share_frozen_weights
     only for a read-only source with requires_grad disabled. Its parameter
@@ -385,11 +412,12 @@ class PeriodicStressReplay(_RadiusReplay):
     edge_capacity, changing the edge count or cutoff mask retries eagerly.
     With a capacity, the verified receiver schedule isolates padding from
     all physical sums, including derivatives through image displacements.
+    An optional active_capacity limits the short-range rows after masking.
     The read-only share_frozen_weights option and single-stream contract
     are the same as for RadiusGraphReplay.
     """
 
-    def __init__(self, model, batch, *, edge_capacity=None, share_frozen_weights=False):
+    def __init__(self, model, batch, *, edge_capacity=None, active_capacity=None, share_frozen_weights=False):
         from .stress import _validate_stress_batch
 
         _validate_stress_batch(batch)
@@ -397,7 +425,8 @@ class PeriodicStressReplay(_RadiusReplay):
         self._cell = fields.pop("cell").detach().clone().requires_grad_()
         pbc = fields.pop("pbc", None)
         self._periodic = {} if pbc is None else {"pbc": torch.as_tensor(pbc, device=self._cell.device).clone()}
-        super().__init__(model, fields, edge_capacity=edge_capacity, share_frozen_weights=share_frozen_weights)
+        super().__init__(model, fields, edge_capacity=edge_capacity, active_capacity=active_capacity,
+                         share_frozen_weights=share_frozen_weights)
 
     def _capture(self, batch):
         from .stress import _stress_output
@@ -450,7 +479,8 @@ class ForceLossReplay(_RadiusReplay):
     Omit ``edge_capacity`` to capture a fixed candidate count and cutoff
     mask, including for programs without masked reductions. Changed counts
     or masks use eager execution on the supplied pairs. A positive capacity
-    requests the checked variable-size receiver plan.
+    requests the checked variable-size receiver plan. The optional
+    active_capacity limits the packed short-range rows of the whole batch.
 
     The model must be in training mode with no random draws or mutable
     statistics. Keep atom order, species and batch segmentation fixed and
@@ -460,13 +490,13 @@ class ForceLossReplay(_RadiusReplay):
 
     _training = True
 
-    def __init__(self, model, batch, *, edge_capacity=None, energy_weight=1.):
+    def __init__(self, model, batch, *, edge_capacity=None, active_capacity=None, energy_weight=1.):
         if edge_capacity is not None and (type(edge_capacity) is not int or edge_capacity < 1):
             raise ValueError("Use a positive edge capacity or omit it for fixed-size capture.")
         if type(energy_weight) not in (float, int) or not 0 < energy_weight < float("inf"):
             raise ValueError("Use a finite positive energy weight.")
         self._energy_weight = float(energy_weight)
-        super().__init__(model, batch, edge_capacity=edge_capacity)
+        super().__init__(model, batch, edge_capacity=edge_capacity, active_capacity=active_capacity)
 
     @property
     def model(self):

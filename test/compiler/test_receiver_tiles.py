@@ -54,6 +54,24 @@ def build(name):
     return load_model(name, init_seed=43, dtype=torch.float64, block_backend="recipe")
 
 
+def test_fixed_slots_keep_order_and_detect_short_range_overflow():
+    from enerzyme.models.mp.replay import _compact_rows
+
+    # Cover empty lists, gaps, long inactive tails and overflows.
+    for width in range(1, 7):
+        for mask in range(1 << width):
+            active = torch.tensor([bool(mask & (1 << j)) for j in range(width)])
+            ids = active.nonzero().flatten()
+            for cap in range(1, width + 1):
+                rows, present, valid = _compact_rows(active, torch.arange(cap))
+                assert bool(valid) == (0 < len(ids) <= cap)
+                assert len(rows) == cap and bool(((0 <= rows) & (rows < width)).all())
+                assert torch.equal(present, torch.arange(cap) < len(ids))
+                assert torch.equal(rows[present], ids[:cap])
+                if len(ids):
+                    assert active[rows].all()  # inactive slots also borrow legal geometry
+
+
 def test_radial_capture_selects_only_the_validated_snapshot():
     from enerzyme.models.layers.geometry import _CAPTURE_ROWS
     from enerzyme.models.mp.precision_core import _radial_prefix
@@ -507,10 +525,13 @@ def test_force_loss_replay_updates_match_and_preserve_gradient_ownership(name):
     data = {k: torch.cat((x, x + (5 if k in ("idx_i", "idx_j") else 0))).cuda()
             for k, x in one.items() if torch.is_tensor(x)}
     data.update(N=[5, 5], batch_seg=torch.arange(2, device="cuda").repeat_interleave(5))
-    step = ForceLossReplay(net, data, edge_capacity=26, energy_weight=.2)
+    # Exercise both kinds of misses and optimizer updates across them.
+    compact = name in ("painn", "sparse_attention.yaml", "equflashv2")
+    step = ForceLossReplay(net, data, edge_capacity=26, active_capacity=24 if compact else None, energy_weight=.2)
     opt = [torch.optim.SGD(m.parameters(), lr=1.e-4, momentum=.9) for m in (net, step.model)]
     generator = torch.Generator().manual_seed(233)
-    for j, count in enumerate((24, 18, 32, 24)):
+    sizes = (24, 18, 32, 26, 24) if compact else (24, 18, 32, 24)
+    for j, count in enumerate(sizes):
         edge = torch.arange(count, device="cuda") % 24
         inputs = dict(data, **{k: data[k][edge] for k in ("idx_i", "idx_j", "offsets")})
         xyz = inputs["Ra"] = (data["Ra"] * (1 + .02 * j)).requires_grad_()
@@ -533,7 +554,7 @@ def test_force_loss_replay_updates_match_and_preserve_gradient_ownership(name):
             copy = saved.clone()
         torch.testing.assert_close(saved, copy, rtol=0., atol=0.)
     torch.testing.assert_close(dict(net.named_parameters()), dict(step.model.named_parameters()))
-    assert step.hits == 3 and step.misses == 1
+    assert step.hits == 3 and step.misses == 1 + compact
     with pytest.raises(ValueError, match="label"):
         step(xyz, inputs["idx_i"], inputs["idx_j"], y[:1], dy, inputs["offsets"])
     def reject_change():
