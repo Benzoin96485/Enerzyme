@@ -1,3 +1,4 @@
+from itertools import groupby
 from typing import List, Optional, Tuple, Union
 from collections import namedtuple
 import torch
@@ -229,6 +230,7 @@ def _wigner_nj(
     normalization: str = "component",
     filter_ir_mid=None,
     dtype=None,
+    outputs=None,
 ):
     irrepss = [Irreps(irreps) for irreps in irrepss]
     if filter_ir_mid is not None:
@@ -257,6 +259,10 @@ def _wigner_nj(
         i = 0
         for mul, ir in irreps_right:
             for ir_out in ir_left * ir:
+                # Only the last tensor product knows the requested output.
+                # Other left-coupled irreps can still contribute to it.
+                if outputs is not None and ir_out not in outputs:
+                    continue
                 if filter_ir_mid is not None and ir_out not in filter_ir_mid:
                     continue
 
@@ -321,23 +327,20 @@ def U_matrix_real(
             (10, 1),
             (11, -1),
         ]
-    wigners = _wigner_nj(irrepss, normalization, filter_ir_mid, dtype)
-    current_ir = wigners[0][0]
+    # The original first group concatenated with a default-dtype empty
+    # tensor. If that promotes the result we must know the first irrep
+    # before filtering, even when that irrep was not requested.
+    promote = dtype is not None and torch.promote_types(dtype, torch.get_default_dtype()) != dtype
+    wigners = _wigner_nj(irrepss, normalization, filter_ir_mid, dtype, outputs=None if promote else irreps_out)
     out = []
-    stack = torch.tensor([])
-
-    # Remove only a scalar output axis. Even a scalar-only input needs
-    # one unit-length contraction axis per factor in the product.
-    for ir, _, base_o3 in wigners:
-        if ir in irreps_out and ir == current_ir:
-            stack = torch.cat((stack, base_o3.squeeze(0).unsqueeze(-1)), dim=-1)
-            last_ir = current_ir
-        elif ir in irreps_out and ir != current_ir:
-            if len(stack) != 0:
-                out += [last_ir, stack]
-            stack = base_o3.squeeze(0).unsqueeze(-1)
-            current_ir, last_ir = ir, ir
-        else:
-            current_ir = ir
-    out += [last_ir, stack]
+    for i, (ir, paths) in enumerate(groupby(wigners, key=lambda term: term[0])):
+        if ir not in irreps_out:
+            continue
+        # Only remove the scalar output axis, never a product axis.
+        terms = [basis.squeeze(0).unsqueeze(-1) for _, _, basis in paths]
+        if i == 0 and promote:
+            terms.insert(0, torch.tensor([]))
+        out.extend((ir, torch.cat(terms, dim=-1)))
+    if not out:
+        raise ValueError(f"No coupling paths to {irreps_out}")
     return out

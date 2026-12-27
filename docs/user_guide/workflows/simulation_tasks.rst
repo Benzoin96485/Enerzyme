@@ -492,6 +492,22 @@ doublet and the two MD molecules below. This check compares implementations
 at **each** pose. Forces rotated back to the starting pose may still differ
 within the released model.
 
+Keep the checkpoint's coupling tables together with the fitted
+weights. For an output :math:`d`, a cubic term takes the form
+
+.. math::
+
+   f_d(x)=\sum_{pijk} w_p U_{dijkp} x_i x_j x_k .
+
+Changing the sign convention of path :math:`p` must also change the
+sign of :math:`w_p`. In a check of the first product of the L release,
+regenerating the FP32 tables with e3nn 0.5.6 changed the signs of 6 of
+51 vector paths and 7 of 65 degree-two paths relative to the stored
+tables. A state can therefore have the right shapes and still give
+different forces. During construction Enerzyme skips unrequested final
+outputs while preserving the intermediate angular momenta, the order
+of the paths and the stored tables on load.
+
 The same :ref:`symmetric contraction <eq-ir-symmetric>` used in a custom
 recipe can form each lower-order coefficient once and apply the scalar
 attribute at the point of use. To isolate its contribution we also ran
