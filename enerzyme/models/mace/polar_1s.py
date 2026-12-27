@@ -16,10 +16,13 @@ from .polar import PolarFieldLayer
 from .blocks import GatedIrrepsMLP
 from .interaction import EquivariantProductBasisBlock
 from ..mp.equivariant.e3nn import reshape_irreps, tp_out_irreps_with_instructions
-from ..mp.nn.md_kernels import md_inference_kernels
+from ..mp.equivariant.product_sum import product_sum
+from ..mp.nn.md_kernels import checkpoint_kernel_call, md_inference_kernels
 
 
 def recompute(function, *args):
+    if not torch.compiler.is_compiling():
+        function = checkpoint_kernel_call(function)
     with set_checkpoint_early_stop(False):
         return checkpoint(
             function, *args, use_reentrant=False, preserve_rng_state=False
@@ -73,12 +76,12 @@ class DensityInteraction(nn.Module):
     def forward(self, nodes, source, target, send, recv, sh, radial, cutoff, residual):
         edge = torch.cat([radial, source[send], target[recv]], dim=-1)
         density = torch.tanh(self.density_fn(edge).square()) * cutoff
-        messages = self.conv_tp(nodes[send], sh, self.conv_tp_weights(edge) * cutoff)
         n = len(residual)
-        rho = density.new_zeros(n, 1).index_add_(0, recv, density)
-        reduced = messages.new_zeros(n, messages.shape[-1]).index_add_(
-            0, recv, messages
+        reduced = product_sum(
+            self.conv_tp, nodes, sh, self.conv_tp_weights(edge) * cutoff,
+            recv, n, source=send, index_add=True,
         )
+        rho = density.new_zeros(n, 1).index_add_(0, recv, density)
         h = self.linear_1(reduced) / (self.alpha + self.beta * rho) + residual
         return self.reshape(self.linear_2(self.gate(h)))
 

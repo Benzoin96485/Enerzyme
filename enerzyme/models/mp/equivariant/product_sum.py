@@ -93,7 +93,8 @@ def _layout(left, right, output, instructions, specialized, device, stream_id=No
         return
     paired = mode == "uuu"
     u = max(term.mul for term in left)
-    if not 1 <= u <= 256 or (paired and any(term.mul != u for term in right)):
+    segmented64 = dtype == torch.float64 and schedule == "segmented" and not paired
+    if not 1 <= u <= (512 if segmented64 else 256) or (paired and any(term.mul != u for term in right)):
         return
     dims = [term.ir.dim * (1 if paired else term.mul) for term in right]
     paths, groups, tables = [], [], []
@@ -111,6 +112,10 @@ def _layout(left, right, output, instructions, specialized, device, stream_id=No
         # storage, including nonuniform widths across angular degrees.
         stride = 1 if paired else v
         if max(a, b, c) > 16 or len(paths) + stride > 256:
+            return
+        # FP64 uses at most 128 channels per warp. Keep 16-column
+        # tiles on narrow paths only, as in the single-warp kernel.
+        if segmented64 and m > 64 and c > 8:
             return
         for channel in range(stride):
             paths.append(Path(xs[i].start, width, zs[k].start, a, c, m, weight + channel, stride))
@@ -334,7 +339,8 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule, post_scale):
     if (type(tp) is not o3.TensorProduct or tp.internal_weights or tp.shared_weights
             or not isinstance(tp._compiled_main_left_right, (torch.fx.GraphModule, torch.jit.ScriptModule, _GeneratedKernel))
             or not all(can_inline(m) for m in tp.modules())
-            or (x.dtype != torch.float32 and schedule != "bmm")
+            or (x.dtype != torch.float32 and schedule != "bmm" and not (
+                x.dtype == torch.float64 and schedule == "segmented" and index is not None and source is not None))
             or (x.dtype == torch.float32 and not full_precision_matmul())
             or torch.are_deterministic_algorithms_enabled() or n <= 0 or not x.numel()
             or w.ndim != 2 or any(t.dtype not in (torch.int32, torch.int64) or t.shape != (len(w),)
@@ -368,7 +374,7 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule, post_scale):
         # An external CUDA graph cannot pin our cached device addresses.
         if torch.cuda.is_current_stream_capturing():
             return
-        layout = _layout(*key)
+        layout = _layout(*key, dtype=x.dtype)
         if layout is not None:
             # A later eviction on another stream must not recycle memory
             # while an earlier eager kernel still holds these pointers.
@@ -377,13 +383,18 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule, post_scale):
                 if torch.is_tensor(tensor):
                     tensor.record_stream(stream)
     else:
-        if key not in tables:
+        entry = (*key, x.dtype)
+        if entry not in tables:
             if torch.cuda.is_current_stream_capturing():
                 return
-            tables[key] = _layout(*key)
-        layout = tables[key]
+            tables[entry] = _layout(*key, dtype=x.dtype)
+        layout = tables[entry]
     if layout is None or (index is None) != (layout.order is not None):
         return
+    if x.dtype == torch.float64 and budget is None:
+        # Bound unplanned workspace by the larger of the standard
+        # trial budget and the edge matrices avoided here.
+        budget = max(32 << 20, len(w) * (x.shape[1] + layout.output) * x.element_size())
     # Recompute H in backward. The mixed step uses H, its tangent
     # and one adjoint. Check live shapes before allocating workspaces.
     rows = len(w) * (layout.channels if layout.order is not None else 1)
@@ -405,6 +416,9 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule, post_scale):
         from ..fusion_cost import backend_workspace
 
         size = temporary * x.element_size()
+        # Raw pointers cannot encode a lazy sign. Materializing an edge
+        # weight matrix alone can exceed the entire angular workspace.
+        size += sum(t.nbytes for t in (x, w, index, source) if t is not None and t.is_neg())
         backend_workspace("recipe_contractions", size)
         if size > budget:
             return
@@ -415,10 +429,7 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule, post_scale):
     if bank is not None:
         if post_scale is not None:
             y = y * post_scale
-        result = backend(x, y, w, index, n, layout, bank, source)
-        if result is not None:
-            _product_event(len(layout.launches), reordered=layout.x_order is not None, segmented=layout.segmented)
-        return result
+        return backend(x, y, w, index, n, layout, bank, source)
 
 
 def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, schedule, post_scale=None):
@@ -481,7 +492,7 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, s
 
 
 def product_sum(tp, x, y, weights, index, size, source=None, *, python_index=True, budget=None, schedule="joint",
-                post_scale=None, atomic=False):
+                post_scale=None, atomic=False, index_add=False):
     """Keep the literal layer and sum for unsupported layouts and ordinary calls."""
     result = _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, schedule, post_scale)
     if result is not None:
@@ -491,7 +502,13 @@ def product_sum(tp, x, y, weights, index, size, source=None, *, python_index=Tru
     if source is not None:
         x = x[source.resolve_neg()] if python_index else gather_sender(x, source)
     message = tp(x, y, weights)
-    return scatter_sum(message if post_scale is None else message * post_scale, index, size)
+    if post_scale is not None:
+        message = message * post_scale
+    if index_add:
+        # Some literal layers use index_add even with no edges. Preserve
+        # their connected zero gradient instead of scatter_sum's grad=None.
+        return message.new_zeros(size, message.shape[-1]).index_add_(0, index, message)
+    return scatter_sum(message, index, size)
 
 
 class AnalyticPath(NamedTuple):

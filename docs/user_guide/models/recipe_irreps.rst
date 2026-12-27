@@ -433,19 +433,32 @@ during the reverse pass. The extra comparisons and register pressure
 can outweigh the reduction in writes. Check ``counts["segmented"]``
 for actual uses of this schedule.
 
-The ordinary route is always a candidate.
-Use ``calibrate_layers(..., algebra=True)`` for a recipe on a
-representative CUDA FP32 batch. Repeat for changes of size, device
-or training mode. The schedule must execute at the proposed sites and
-pass the value and gradient checks to receive timing credit.
-See :doc:`../operations/receiver_execution` for MD and replay.
+The ordinary route is always a candidate. Use
+``calibrate_layers(..., algebra=True)`` on a representative CUDA batch.
+In FP64 the segmented candidate applies only to externally weighted
+``uvu`` products with both a node gather and a receiver reduction.
+It does not change the dtype of inputs, Wigner coefficients or
+accumulators. A row product elsewhere in the same graph can keep its
+original implementation. The calibration checks that the selected
+sites actually ran and tests values and derivatives before crediting
+any speedup.
 
-This optimization requires full FP32 matmul precision, standard products
-and supported shapes. Deterministic algorithms, autocast, hooks on the
-product, functional transforms or an unavailable backend keep the
-original contraction. Atomics can change reduction order. Check
-:doc:`training gradients <recipe_devices>` on held-out data before
-using a measured schedule.
+To measure that candidate directly, replace ``"grouped"`` in the
+example above with ``"segmented"``. A checkpointed layer can recompute
+the product during backpropagation. The counter then includes the
+repeated calls. For an eligible FP64 path with :math:`U` channels and
+:math:`K=2\ell_{\rm out}+1` output components, the current bounds
+are :math:`U\le512` and :math:`K\le16`. When :math:`K>8`, the
+channel limit is 64. The compiler also checks input dimensions,
+path counts and temporary storage.
+
+FP32 requires full matmul precision. Deterministic algorithms,
+autocast, hooks on the product, functional transforms or an
+unavailable backend keep the original contraction. Atomics can
+change reduction order even with FP64 inputs. Recheck
+:doc:`training gradients <recipe_devices>` on held-out data and
+repeat calibration after changes of size, device or training mode.
+See :doc:`../operations/receiver_execution` for MD and replay.
 
 .. _short-channel-products:
 

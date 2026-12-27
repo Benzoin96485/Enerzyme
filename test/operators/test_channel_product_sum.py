@@ -288,6 +288,9 @@ def test_literal_sum_preserves_empty_gradients_and_index_conventions():
     x, y, w = _inputs(tp, 4, "cpu", gather=True)
     empty = torch.empty(0, dtype=torch.long)
     assert not ops.product_sum(tp, x, y[:0], w[:0], empty, 3, empty).requires_grad
+    connected = ops.product_sum(tp, x, y[:0], w[:0], empty, 3, empty, index_add=True)
+    for grad in torch.autograd.grad(connected.sum(), (x, y, w)):
+        assert not grad.any()
     i = torch.tensor([1, 1, 1, 0])
     j = torch.tensor([-1, 2, -3, 4])
     with md_inference_kernels():
@@ -804,25 +807,197 @@ def test_segmented_replay_flushes_every_run_even_after_edge_changes(index_type):
         assert dispatch["executed"] == 1 and dispatch["segmented"] == 0
 
 
+@pytest.mark.parametrize("channels,degree,accepted", [(64, 4, True), (65, 4, False), (512, 3, True), (513, 3, False)])
+def test_segmented_double_workgroup_bounds(channels, degree, accepted):
+    h = o3.Irrep(degree, (-1)**degree)
+    x = o3.Irreps([(channels, o3.Irrep("0e"))])
+    y = o3.Irreps([(1, h)])
+    z = o3.Irreps([(channels, h)])
+    tp = o3.TensorProduct(x, y, z, [(0, 0, 0, "uvu", True)], internal_weights=False, shared_weights=False)
+    args = x, y, z, tuple(tp.instructions), tp._specialized_code, torch.device("cpu")
+    plan = ops._layout(*args, schedule="segmented", dtype=torch.float64)
+    assert (plan is not None) == accepted
+    if channels > 256:
+        assert ops._layout(*args, schedule="segmented", dtype=torch.float32) is None
+
+
 @CUDA
-def test_segmented_wide_output_across_warps():
+@pytest.mark.parametrize("channels,right,out,dtype", [
+    (129, "3o", "4e", torch.float32),
+    (257, "2e", "3o", torch.float64),
+    (512, "2e", "3o", torch.float64),
+])
+def test_segmented_wide_output_across_warps(channels, right, out, dtype):
     pytest.importorskip("triton")
     torch.manual_seed(5)
-    # A 16 by 256 padded tile. Both the angular and channel axes have tails.
-    tp = o3.TensorProduct("129x1o", "1x3o", "129x4e", [(0, 0, 0, "uvu", True)],
-                          internal_weights=False, shared_weights=False).train().cuda()
-    x, y, w = _inputs(tp, 17, "cuda", gather=True)
+    tp = o3.TensorProduct(f"{channels}x1o", f"1x{right}", f"{channels}x{out}", [(0, 0, 0, "uvu", True)],
+                          internal_weights=False, shared_weights=False).train().to(device="cuda", dtype=dtype)
+    x, y, w = [t.to(dtype) for t in _inputs(tp, 17, "cuda", gather=True)]
     i = torch.arange(17, device="cuda") // 6
     j = torch.randint(5, (17,), device="cuda")
     expected = scatter_sum(tp(x[j], y, w), i, 3)
     with channel_product_kernels("segmented") as counts:
         out = ops.product_sum(tp, x, y, w, i, 3, j)
     assert counts["segmented"] == 1
-    torch.testing.assert_close(out, expected, atol=3.e-5, rtol=1.e-4)
+    tol = dict(atol=3.e-5, rtol=1.e-4) if dtype == torch.float32 else dict(atol=1.e-11, rtol=1.e-11)
+    torch.testing.assert_close(out, expected, **tol)
     grad = torch.randn_like(out)
     for a, b in zip(torch.autograd.grad(out, (x, y, w), grad),
                     torch.autograd.grad(expected, (x, y, w), grad), strict=True):
-        torch.testing.assert_close(a, b, atol=3.e-5, rtol=1.e-4)
+        torch.testing.assert_close(a, b, **tol)
+
+
+@CUDA
+@pytest.mark.parametrize("scalar", [False, True])
+def test_segmented_double_checkpoint_and_batched_force_derivatives(scalar):
+    pytest.importorskip("triton")
+    from enerzyme.models.mace.polar_1s import recompute
+
+    torch.manual_seed(97)
+    if scalar:
+        # One output slot with two independent right-channel weights.
+        tp = o3.TensorProduct("17x0e", "2x0e", "17x0e", [(0, 0, 0, "uvu", True)],
+                              shared_weights=False, internal_weights=False)
+    else:
+        tp = _product("uvu", 17)
+    tp.cuda().train()
+    tensors = _inputs(tp, 11, "cuda", gather=True)
+    i = torch.tensor([2] * 5 + [0, 1, 0, 1, 1, 0], device="cuda")
+    j = torch.randint(-5, 5, i.shape, device="cuda")
+
+    def op(x, y, w):
+        return ops.product_sum(tp, x, y, w, i, 4, j, index_add=True)
+
+    with stage_md_tables(), channel_product_kernels("segmented") as actual:
+        op(*tensors)
+        tp.double()
+        args = tuple(t.double().detach().requires_grad_() for t in tensors)
+        y = recompute(op, *args)
+        assert actual["segmented"] == 2  # distinct FP32 and FP64 tables
+    # Replay outside the original context must retain its kernel choice.
+    probes = torch.randn(2, *y.shape, dtype=y.dtype, device=y.device)
+
+    def derivatives(out):
+        first = torch.autograd.grad(out, args, probes, is_grads_batched=True, retain_graph=True)
+        force, = torch.autograd.grad(out.sin().mean(), args[0], create_graph=True)
+        v = probes.new_ones(2, *force.shape)
+        v[1, 1::2].neg_()
+        batched = torch.autograd.grad(force, args, v, is_grads_batched=True, retain_graph=True)
+        mixed = torch.autograd.grad(force.square().sum(), args)
+        return out, *first, force, *batched, *mixed
+
+    got = derivatives(y)
+    assert actual["segmented"] > 2
+    with channel_product_kernels("joint") as refused:
+        expected = derivatives(op(*args))
+    assert not refused["executed"]
+    for a, b in zip(got, expected, strict=True):
+        torch.testing.assert_close(a, b, atol=5e-11, rtol=5e-11)
+
+
+@CUDA
+def test_frozen_segmented_checkpoint_counts_completed_replays():
+    pytest.importorskip("triton")
+    from enerzyme.models.mp.nn.recompute import tile_checkpoint
+
+    tp = o3.TensorProduct("4x0e", "0e", "4x0e", [(0, 0, 0, "uvu", True)],
+                          shared_weights=False, internal_weights=False).double().cuda().eval()
+    args = tuple(t.detach().double().requires_grad_() for t in _inputs(tp, 4, "cuda", gather=True))
+    i = torch.tensor([0, 0, 1, 1], device="cuda")
+    j = torch.tensor([1, 2, 0, 3], device="cuda")
+
+    def run(budget):
+        def body(values):
+            return ops.product_sum(tp, *values, i, 2, j, python_index=False, budget=budget, schedule="segmented")
+
+        with channel_product_kernels("segmented") as events:
+            result = tile_checkpoint(body, tp)(args)
+        grads = torch.autograd.grad(result.sum(), args)
+        assert events["attempts"] == 2
+        assert events["segmented"] == events["executed"] == events["launches"] == (2 if budget is None else 0)
+        return result, grads
+
+    torch.testing.assert_close(run(None), run(1), atol=1e-12, rtol=1e-12)
+
+
+@CUDA
+def test_segmented_double_sparse_adjoints_and_aliases():
+    pytest.importorskip("triton")
+    from enerzyme.models.mp.equivariant import _product_sum_cuda as kernels
+
+    tp = o3.TensorProduct("0e", "0e", "0e", [(0, 0, 0, "uvu", True)],
+                          shared_weights=False, internal_weights=False).double().cuda()
+    i = torch.tensor([0, 0, 2], device="cuda")
+    j = torch.tensor([1, 2, 2], device="cuda")
+    x, y, w = [torch.randn(3, 1, dtype=torch.double, device="cuda", requires_grad=True) for _ in range(3)]
+    probes = torch.randn(2, 3, 1, device="cuda", dtype=torch.double)
+
+    def fused(a, b, c):
+        with channel_product_kernels("segmented") as hits:
+            out = ops.product_sum(tp, a, b, c, i, 3, j)
+        assert hits["segmented"] == 1
+        return out
+
+    for live in range(3):
+        args = [v if k == live else v.detach() for k, v in enumerate((x, y, w))]
+        grad, = torch.autograd.grad(fused(*args).sum(), args[live], create_graph=True)
+        assert not grad.requires_grad
+
+    def derivatives(out, args):
+        first = torch.autograd.grad(out.sum(), args, create_graph=True, retain_graph=True)
+        results = []
+        for g in first:
+            # A missing gradient must remain None even for a batched force loss.
+            results.append(torch.autograd.grad(g.sum(), args, allow_unused=True, retain_graph=True))
+            results.append(torch.autograd.grad(g, args, probes, is_grads_batched=True, allow_unused=True,
+                                               retain_graph=True))
+        return first, results
+
+    for args in ((x, y, w), (x, y, x), (x, x, x)):
+        a, b, c = args
+        fields = tuple(dict.fromkeys(args))
+        ref = scatter_sum(tp(a[j], b, c), i, 3)
+        expected = derivatives(ref, fields)
+        torch.testing.assert_close(derivatives(fused(*args), fields), expected, rtol=1e-11, atol=1e-11)
+
+    # The user may switch the execution policy between derivative orders.
+    out = fused(x, y, w)
+    dx, = torch.autograd.grad(out.sum(), x, create_graph=True, retain_graph=True)
+    previous = torch.get_deterministic_debug_mode()
+    try:
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        with patch.object(kernels, "_launch", side_effect=AssertionError):
+            dx2, = torch.autograd.grad(out.sum(), x)
+            pair = torch.autograd.grad(dx.sum(), (y, w))
+        torch.testing.assert_close(dx, dx2)
+        torch.testing.assert_close(pair, (w, y))
+    finally:
+        torch.set_deterministic_debug_mode(previous)
+
+
+@CUDA
+def test_segmented_double_charges_materialized_negative_inputs():
+    pytest.importorskip("triton")
+    tp = o3.TensorProduct("512x0e", "0e", "512x0e", [(0, 0, 0, "uvu", True)],
+                          shared_weights=False, internal_weights=False).eval().double().cuda()
+    i = torch.arange(64, device="cuda") % 2
+    j = 1 - i
+    x, y, w = [torch.randn(*shape, device="cuda", dtype=torch.double) for shape in [(2, 512), (64, 1), (64, 512)]]
+
+    def run(a, b, dst, src, budget, expected):
+        with patch("enerzyme.models.mp.fusion_cost.backend_workspace") as record, channel_product_kernels() as counts:
+            result = ops.product_sum(tp, a, y, b, dst, 2, src, python_index=False, budget=budget, schedule="segmented")
+        assert counts["segmented"] == expected
+        return result, record.call_args.args[-1]
+
+    ref, base = run(x, w, i, j, 1 << 17, 1)
+    args = tuple(torch._neg_view(-v) for v in (x, w, i, j))
+    size = base + sum(v.nbytes for v in args)
+    assert base < 1 << 17 < size
+    for extra in (0, 1):
+        out, charged = run(*args, size - extra, 1 - extra)
+        assert charged == size
+        torch.testing.assert_close(out, ref, rtol=1e-11, atol=1e-11)
 
 
 @CUDA
@@ -870,6 +1045,12 @@ def test_calibration_requires_actual_dispatch_and_honors_workload_and_workspace(
     assert record["workload"]["training"] and record["verified"]
     assert record["backend_workspace_bytes"] > 1
     assert record["errors"]["gradients"] > 0
+
+    net.double()
+    data["Ra"] = x.double()
+    report = calibrate_layers(net, data, repeats=3, algebra=True, max_variants=1, tolerance=1.e-9)
+    record, = [r for r in report["records"] if r["workload"].get("operations") == ["segmented_channel_products"]]
+    assert record["verified"] and record["backend_workspace_bytes"] > 1
 
 
 @CUDA

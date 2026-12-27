@@ -383,6 +383,20 @@ def test_seeded_receiver_binding_preserves_full_force_loss():
     assert analyze_rewrites(model, layers=plan)["status"] == "unknown"
 
 
+def test_receiver_balance_keeps_neighborhoods_and_rejects_bad_cuts():
+    # Same 3 unsplit tiles and the same stable edge order, with no tiny tail.
+    i = torch.arange(20).repeat(3)
+    assert Layout(i, 20, 24).sizes == (24, 24, 12)
+    balanced = Layout(i, 20, 24, balance=True)
+    assert balanced.sizes == (21, 21, 18)
+    rows = torch.cat([row + a for row, (a, _) in zip(balanced.i, balanced.ranges, strict=True)])
+    assert torch.equal(rows, i.sort().values)
+    assert torch.equal(torch.cat(balanced.split(torch.arange(len(i)))), torch.argsort(i, stable=True))
+    # Quantiles that cross an oversized neighborhood cannot split or grow it.
+    i = torch.tensor([1, 1, 1, 1, 2, 2])
+    assert Layout(i, 4, 2, balance=True).sizes == (0, 4, 2)
+
+
 def test_unsplittable_neighborhood_and_invalid_schedules():
     order = torch.tensor([1, 1, 1, 1, 2, 2])
     layout = Layout(order, 4, 2)

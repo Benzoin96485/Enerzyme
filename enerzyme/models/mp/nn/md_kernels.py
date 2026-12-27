@@ -127,12 +127,12 @@ def checkpoint_kernel_call(fn):
     # the original context. Avoid capturing unrelated caller context.
     enabled, products, linears = _enabled.get(), _products.get(), _linears.get()
 
-    def run(data):
+    def run(*args):
         mode = _enabled.set(enabled)
         active = _products.set(products)
         projections = _linears.set(linears)
         try:
-            return fn(data)
+            return fn(*args)
         finally:
             _linears.reset(projections)
             _products.reset(active)

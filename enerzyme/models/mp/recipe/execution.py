@@ -647,9 +647,16 @@ def _channel_choice(reference, budget, schedule, *, cuda, indexed_padding=False)
     grouped_cpu = schedule == "grouped" and not cuda
     atomic = composed or packed or polynomial or grouped_cpu or schedule == "bmm"
 
+    # Here cuda means the full FP32 kernel set. The separate FP64
+    # receiver trial can only run sites with a gathered source tensor.
+    gathered_only = composed or (schedule == "segmented" and not cuda)
+
+    def gathered(n):
+        return n.target is product_sum and len(n.args) == 7 and n.args[6] is not None
+
     def channel_node(n):
-        if composed:
-            return n.target is product_sum and n.args[-1] is not None
+        if gathered_only:
+            return gathered(n)
         if polynomial:
             return cuda and "polynomial_uuu" in n.meta and n.target is channel_product
         if indexed:
@@ -682,7 +689,7 @@ def _channel_choice(reference, budget, schedule, *, cuda, indexed_padding=False)
         if not any(n.meta.get("grouped_uuu", False) for n in nodes):
             return
     elif not packed and schedule not in ("joint", "direct") and not any(
-        channel_node(n) and n.target is product_sum and (schedule not in GATHER_SCHEDULES or n.args[-1] is not None)
+        channel_node(n) and n.target is product_sum and (schedule not in GATHER_SCHEDULES or gathered(n))
         for n in nodes
     ):
         return
@@ -842,6 +849,10 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         from ..nn.md_kernels import CUDA_CHANNEL_SCHEDULES
 
         layouts = CUDA_CHANNEL_SCHEDULES if cuda else ("joint",)
+        if not cuda and any(p.is_cuda and p.dtype == torch.float64 for p in model.parameters()):
+            # Only the gathered receiver kernel has an FP64 CUDA reduction.
+            # Do not advertise unrelated FP32 kernels or select row products.
+            layouts = ("segmented", "joint")
         if not cuda and all(p.device.type == "cpu" for p in model.parameters()):
             # A complete bank can also cover a simple scalar readout.
             # Try it before the trial that only accelerates the latter.

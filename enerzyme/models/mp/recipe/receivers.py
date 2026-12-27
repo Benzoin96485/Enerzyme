@@ -5,6 +5,7 @@ Only independent edge maps and complete receiver reductions run per tile.
 Node projections and updates run once for the entire graph.
 """
 
+from bisect import bisect_left
 from dataclasses import dataclass, replace
 from functools import partial
 
@@ -144,7 +145,7 @@ def partition(program):
 class Layout:
     """One invocation shares row order and basis views across all blocks."""
 
-    def __init__(self, i, n, limit):
+    def __init__(self, i, n, limit, *, balance=False):
         # Read CSR offsets and the order test in one host transfer. The
         # common sorted case needs neither a permutation nor basis copies.
         offsets = i.new_zeros(n + 1, dtype=torch.long)
@@ -154,6 +155,16 @@ class Layout:
         self.perm = torch.argsort(i, stable=True) if sort else None
         self.ranges = tuple(receiver_tile_ranges(offsets, limit))
         self.sizes = tuple(offsets[b] - offsets[a] for a, b in self.ranges)
+        if balance and len(self.ranges) > 1:
+            # A short tail can no longer amortize reordering the full
+            # sender table. Cut at cumulative edge quantiles if that
+            # improves the smallest tile without increasing the largest.
+            count = len(self.ranges)
+            cuts = [bisect_left(offsets, (k * len(i) + count - 1) // count) for k in range(1, count)]
+            ranges = tuple(zip((0, *cuts), (*cuts, n)))
+            sizes = tuple(offsets[b] - offsets[a] for a, b in ranges)
+            if min(sizes) > min(self.sizes) and max(sizes) <= min(limit, max(self.sizes)):
+                self.ranges, self.sizes = ranges, sizes
         self.receiver = i
         self.fields = {}
         self.i = tuple(row - a for (a, _), row in zip(self.ranges, self.split(i), strict=True))
@@ -463,7 +474,7 @@ class ReceiverPlan:
         return dict(edges=self.limit, retain=list(self.retain), regions=[k for k, _ in self.regions], radial=self.radial)
 
     def prepare(self, model, ctx):
-        from ..nn.md_kernels import md_cuda_enabled
+        from ..nn.md_kernels import channel_schedule, md_cuda_enabled
 
         if (ctx.num_edges <= self.limit or not ctx.num_nodes or ctx.rbf is None
                 or torch.is_autocast_enabled(ctx.rbf.device.type) or md_cuda_enabled(ctx.rbf)
@@ -474,7 +485,8 @@ class ReceiverPlan:
                 or any(not can_inline(m) for m in model.modules())):
             return
         _check_source(model)
-        layout = Layout(ctx.receiver, ctx.num_nodes, self.limit)
+        balance = ctx.rbf.is_cuda and ctx.rbf.dtype == torch.float64 and channel_schedule(receiver=True) == "segmented"
+        layout = Layout(ctx.receiver, ctx.num_nodes, self.limit, balance=balance)
         ctx.cache["tile_edges"] = (ctx.receiver, ctx.sender)
         if self.radial is not None:
             ctx.cache["tile_radial"] = model.get_submodule(self.radial)

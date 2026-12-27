@@ -825,6 +825,28 @@ force components and symmetric stress. These checks use one GPU family.
 On a different target remeasure the whole step with the actual
 neighbor-list builder and the same reporting convention.
 
+When the edge weights are FP64
+-------------------------------
+
+The ``segmented`` option also covers FP64 channel products with
+external per-edge weights, a sender gather and a receiver reduction.
+See :doc:`../models/recipe_irreps` for the formula and layout limits.
+Check the dispatch count and compare against ordinary execution on
+each target. On a V100 the same schedule took 7.77 ms on 21-atom
+aspirin, compared with 6.02 ms for OpenEquivariance. For the same
+NequIP-S model on a periodic water box with 23,558 atoms the times
+were 99.67 and 112.91 ms, respectively.
+
+When ordinary execution exceeds memory, try receiver tiles. The
+segmented FP64 plan balances their sizes within the same tile count
+and capacity. A very short final tile can otherwise incur more
+workspace per edge. In one 20-case V100 trial this schedule completed
+eight cases that exhausted memory without tiling. All twelve that fit
+without tiling were faster that way. Training the force loss of
+NequIP-M on the periodic box needed about 14.9 GiB of additional
+device memory with 65,536-edge tiles. These timings exclude neighbor
+construction.
+
 Changing edge counts during an ordinary step
 ---------------------------------------------
 
