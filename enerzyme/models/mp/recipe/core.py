@@ -13,7 +13,7 @@ from ...allscaip.geometry import BiKNNTopology
 from ..basis.envelope import Envelope
 from ..block import Block, BlockState
 from ..core import ComposableCore, FieldEmbed
-from ..graph import GraphRequires, HarmonicsRequest, ReverseEdgeRequest, RotationRequest
+from ..graph import EdgeSelectionRequest, GraphRequires, HarmonicsRequest, ReverseEdgeRequest, RotationRequest
 from ..head import FeatureHead, Head
 from ..nn.element_experts import element_groups, numbered_groups
 from ..nn.guards import can_inline
@@ -917,6 +917,13 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
         from ..nonlocal_.pima import _MultipoleRows
 
         embedding._vjp_rows = (*getattr(embedding, "_vjp_rows", ()), _MultipoleRows(multipoles["cutoff"]))
+    # Older coordinate VJPs cannot capture nonzero() on the live
+    # distances. Only normal blocks index the root graph. A spin cap
+    # or a routed bank can change the edge order and the local row ids.
+    radii = dict.fromkeys(b.cutoff for b in blocks if type(b) is RecipeBlock and b.cutoff is not None)
+    if radii:
+        embedding._vjp_rows = (*getattr(embedding, "_vjp_rows", ()),
+                               *(EdgeSelectionRequest(r) for r in radii))
     if "species_mlp" in kinds:
         embedding.numbered_experts = any(op.kind == "species_mlp" and "atomic_numbers" in op.literal for op in operations)
     if "spin_grid" in spec:

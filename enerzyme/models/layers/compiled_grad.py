@@ -178,6 +178,10 @@ def _replaces_force_coordinates(core):
 
 @torch.compiler.disable
 def _requires_native_vjp(core):
+    # A pre-hook may replace the graph seen by a block. Its distances
+    # need not select the same rows as the original distance layer.
+    if _vjp_requests(core) and any(b._forward_pre_hooks for b in getattr(core, "blocks", ())):
+        return True
     # A hook can change a per-edge affine before its reduction. Moving the
     # affine past the sum would bypass that hook, while tracing the expanded
     # CPU operation can produce wrong values under Inductor horizontal fusion.

@@ -559,6 +559,15 @@ once. Blocks that select their own cutoff keep separate edge domains.
 Inspect the built model with ``explain_layers(model)`` as shown in
 :doc:`/user_guide/operations/performance`.
 
+On PyTorch 2.5 a force derivative may need the discrete neighbor rows
+before evaluating the differentiable part of the model. For example,
+an exported HyFF block can use a shorter cutoff and a different order
+for its per-element networks. The compiler prepares each distinct
+strict cutoff on the root graph once per call, alongside the element
+groups. Distances and their derivatives remain live. Routed subgraphs
+use their own indices. A block pre-hook that could change the graph
+uses the ordinary force path.
+
 Use ``optimize: false`` alongside ``recipe`` in ``build_params``, or
 ``--reference`` in the inspection command, to run the expanded PyTorch
 operations. The same checkpoint loads in both modes. The optimized plan
