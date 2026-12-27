@@ -341,6 +341,25 @@ We isolated the V3 repeat error with the same HcgC graph, 545 atoms, 19,772 dire
 
 We then changed only the two coordinate reads in eager CPU `DistanceLayer` to row selection. Both native and recipe execution went from eight distinct force and parameter-gradient arrays in eight repeats to one each. Median step time changed from 11.86 to 11.79 s and 11.84 to 11.90 s, respectively. Comparing with the old, variable order still found five and four individual gradient differences above the component budget across the eight paired calls. The isolated read plus distance and force calculation cost about 13% more on a 306-edge test and 10% less on the HcgC-sized test with two threads. CPU graph capture and CUDA retain their original reads.
 
+**Isolating the Wigner construction.** One packed rotation can reuse the
+central views of $Z_L$ at all lower degrees. The [derivative guide](../../../docs/user_guide/models/recipe_derivative_paths.rst)
+gives the indexing identity. We held the input edge frames, degree range
+and cotangents fixed and changed only the repeated angle construction.
+The operator matrix included 256 and 4,096 edges, FP32 and FP64, forward,
+coordinate pullback and mixed derivatives. Degrees 0–2, 0–3, 0–4 and
+2–4 provide reuse. With 0–1 only one nonconstant degree remains.
+
+Across 48 multi-degree cases per target both halves of each run were
+faster. On a four-thread Xeon 8260 the median ratios were 1.089× and
+1.106× for PyTorch 2.13 and 2.5.1. On V100, after releasing the temporary
+before concatenation, they were 1.129× and 1.076×. Single-degree medians
+were within 0.2% of one. The largest observed component errors scaled
+by $1+|\mathrm{reference}|$ were $2.29\times10^{-6}$ and
+$7.82\times10^{-15}$ in FP32 and FP64. The V100 mixed derivative peak
+changed by −9.53 to +0.69 MiB. The corresponding changes on six complete
+MPTrj force calls per target were inside the single-degree timing range.
+Report this as a local optimization.
+
 ## Test changing neighbor lists
 
 ```bash
@@ -698,6 +717,79 @@ Repeat on CPU and with `--train`. For MP supply the bundle directory in place of
 
 The largest absolute V100 differences were $6.11\times10^{-5}$ eV, $1.38\times10^{-6}$ eV/Å and $5.22\times10^{-8}$ eV/Å³. The CPU outputs agreed exactly. The maximum relative L2 gradient difference on V100 was $8.71\times10^{-7}$. The largest **componentwise** scaled error was 0.00182. Repeating the ordinary route alone reached 0.000414, already outside a $10^{-4}$ tolerance. Check the scale and repeat noise on the intended target.
 
+### EquiformerV3 MPTrj
+
+The [seven-layer checkpoint adapter](../../audits/contacts/uno_crystal_models.py)
+and [pinned upstream modules](../../../test/fixtures/equiformer_v3_upstream)
+share prebuilt 6 Å image lists, a deterministic transverse axis, learned
+parameters and FP64 species reference energies. The measured step
+recomputes edge vectors, rotations, messages, energy and derivatives.
+The fixture uses the released modules with a local readout wrapper.
+These timings exclude neighbor construction and the publisher's runner.
+
+Use the [MPTrj gradient release and periodic trajectories](../../uno_real_contacts.md).
+Repeat both orders on a single device and run the FP64 control on the same
+frames. Each JSON line describes one energy and force task, with or without
+symmetric stress. The optional cell repeat is a size control. It adds no
+independent structures.
+
+```bash
+for order in ab ba; do
+    args=()
+    if [ "$order" = ba ]; then args+=(--reverse); fi
+    python -m scripts.benchmarks.architectures.bench_mptrj mptrj_gradient.pt \
+        mptrj-{Si,LiF,MgO}-1fs.npz --frames 19 81 --cells 1 2 --device cuda \
+        "${args[@]}" > "mptrj-$order.jsonl"
+done
+python -m scripts.benchmarks.architectures.bench_mptrj mptrj_gradient.pt \
+    mptrj-{Si,LiF,MgO}-1fs.npz --frames 19 81 --cells 1 2 --device cuda \
+    --dtype 64 --repeats 2 > mptrj-reference.jsonl
+```
+
+The default proper rotation avoids the fixture's polar mask. Add
+`--pose original` or `--pose polar` to probe the original crystal axes
+or align a within-cell edge exactly with the positive local axis.
+`nonfinite` lists the affected components and suppresses both clocks
+for that task. Check every `direct` comparison, both implementation
+repeats and the separately recorded `first` outputs in both precisions
+before using a time ratio. `incremental_peak_mib` measures the extra
+live allocation over the warmed state. Add `retained_pose_mib` for the
+pose tensors still held by the fixture between calls. Both models are
+resident. Neither quantity includes the static parameters.
+
+With the rotated pose on Si, LiF and MgO, the following FP32 pairs
+passed the direct, repeat and FP64 checks. Each cell in the first two
+timing columns is the median upstream/port ratio over six graphs. For
+each graph take the median time of all twelve steps per arm, across two
+fresh processes that alternate the first arm in opposite orders.
+The final column shows the largest additional allocation including
+the retained rotation over the six stress cases for each implementation.
+
+| PyTorch on 32 GiB V100 | Atoms | Energy + forces | Also stress | Peak MiB, upstream / port |
+| --- | ---: | ---: | ---: | ---: |
+| 2.13.0 | 8 | 1.245 | 1.246 | 891 / 809 |
+| 2.13.0 | 64 | 1.159 | 1.158 | 6449 / 5798 |
+| 2.5.1 | 8 | 1.145 | 1.139 | 891 / 809 |
+| 2.5.1 | 64 | 1.186 | 1.185 | 6449 / 5798 |
+
+All 48 pairs favored the port with either starting order and either
+actual first arm. Maximum scaled component differences were below
+$1.31\times10^{-6}$ directly in FP32 and $8.59\times10^{-6}$ against
+FP64, including the repeat drift allowance. This measures the complete
+fixed-graph path through the released modules. It cannot assign that
+difference to an individual fusion.
+
+The single-cell FP64 probes on frame 19 give a different result. Both
+stacks produced finite upstream forces on the original axes with the
+coordinate cancellation for self images. Upstream strain derivatives
+were nonfinite in all six such cases. For the deliberately aligned bond
+both upstream tasks were nonfinite in all twelve cases. The port gave
+finite values on these probes. Keep the failing cases in the numerical
+report and exclude both arms from the timing comparison. An independent
+energy difference and approaches from both sides of a frame switch are
+necessary to interpret a finite derivative. See the
+[contact audit](../../uno_real_contacts.md).
+
 ### EquFlashV2 OAM and GGNN
 
 Use the GGNN checkout and CUDA prerequisites in the [release comparison](../../../docs/user_guide/models/recipe_public_variants.rst). The following run used PyTorch 2.5.1, cuEquivariance 0.6.0 and a V100. GGNN reports symmetric strain derivatives so both sides use $(\sigma+\sigma^\mathsf{T})/2$.
@@ -793,6 +885,54 @@ Across 58 paired runs covering two stacks, six programs, frozen evaluation
 and force-loss training, all direct checks passed. The median effect was
 small away from the older stack. The result depends on how the compiler
 maps the operand ranks to memory. It is not a universal speed multiplier.
+
+#### Cumulative ablation for fixed periodic graphs
+
+Append ``--frozen-rms --frozen-sh --frozen-layouts`` to the grouped
+command. The optional operators are described in
+[the replay guide](../../../docs/user_guide/operations/performance.rst#try-three-optional-kernels-during-frozen-cuda-replay).
+Retain the intermediate routes. The report checks both the forward and
+input VJP counters **during capture**, in addition to the warmups.
+In the OAM test, they were 20/19, 1/1 and 45/45 respectively. The 45
+layout changes include the 18 previously grouped maps. They do not
+represent 45 additional matrix products.
+
+On the same two sizes and six frames per size a new process measured
+the following medians. Capture peaks are increases over the live
+allocations immediately before each setup. Each column has its own
+median. Use the per-graph pairs for speed ratios.
+
+| Replay path in this run | 8 atoms, ms | 64 atoms, ms | Capture peak, MiB (8 / 64) |
+| --- | ---: | ---: | ---: |
+| Grouped projections | 24.16 | 55.80 | 413 / 1552 |
+| Add weighted RMS | 20.24 | 51.14 | 401 / 1531 |
+| Add real spherical harmonics | 19.84 | 50.74 | 402 / 1531 |
+| Add projection layouts | 16.34 | 46.53 | 402 / 1532 |
+| GGNN compiled replay | 13.48 | 39.58 | 179 / 1290 |
+
+Each stage won all 12 pairs in both orders. Median ratios against the
+previous row were 1.159, 1.014 and 1.170. The directly measured
+grouped-to-final ratio was **1.379** (1.478 at 8 atoms and 1.199 at 64).
+The ratio of total times was 1.291. The median GGNN-to-final ratio
+was **0.828**, with GGNN ahead on all 12 graphs. Its advantage remains
+in both step time and peak allocation. The Enerzyme route also takes a
+private snapshot of the model. Median setup times were 9.68 s and
+2.48 s for final and GGNN replay after the common warmup and compilation.
+Capture order was fixed. Timings exclude construction and those setup costs.
+
+All 204 direct comparisons across the 12 routes passed. For the final
+route against compiled GGNN replay, the largest scaled differences in
+energy, force and stress were below $2.65\times10^{-7}$,
+$3.06\times10^{-6}$ and $5.74\times10^{-8}$ respectively. These are
+differences between two FP32 implementations. Check each separately
+against a wider reference when comparing numerical accuracy.
+
+The small harmonic increment merits a separate repeat before deploying.
+In a separate layout control, **both** arms kept two multi-output
+groups in compact EquFlashV2. Changing the five projection layouts gave
+ratios from 1.089 to 1.106 across the two sizes and PyTorch 2.5.1 and
+2.13.0 on V100. Each direction exceeded the deviation in its matching
+identical-code control. Both stacks used the same GPU generation.
 
 ### EquFlashV2 on CPU
 

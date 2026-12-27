@@ -85,6 +85,59 @@ def test_joint_benchmark_includes_stress_loss_and_keeps_image_vectors(tmp_path):
             assert item["max_scaled"] < 1e-5
 
 
+def test_mptrj_self_image_work_and_paired_failures():
+    from ase import Atoms
+    from scripts.benchmarks.architectures import bench_mptrj
+
+    # Six nearest images, no coordinate forces. With E = sum |v|^2, the
+    # right-strain derivative is 4 a^2 I, including the two axial images.
+    atom = Atoms("Si", positions=[[0., 0., 0.]], cell=5. * np.eye(3), pbc=True)
+    graph, info = bench_mptrj._graph(atom, "original", "cpu", torch.double)
+    assert (info["pairs"], info["self_poles"], info["other_poles"]) == (6, 2, 0)
+    order = []
+
+    def net(name):
+        def call(z, edges, vectors):
+            order.append(name)
+            return vectors.square().sum()
+        return call
+
+    nets = dict(upstream=net("A"), uno=net("B"))
+    row = bench_mptrj._pair(nets, graph, True, 1, 2, True)
+    assert order == list("ABBAAB")
+    assert row["first"]["uno"] == row["first"]["upstream"]
+    value = row["first"]["uno"]
+    np.testing.assert_allclose(value["stress"], 4. / 5. * np.eye(3))
+    assert value["Fa"] == [[0., 0., 0.]] and value["E"] == 150.
+    assert row["checks"][-1]["direct"]["stress"]["max_abs"] == 0
+    nets["upstream"] = lambda z, edges, v: v.sum() * float("nan")
+    bad = bench_mptrj._pair(nets, graph, True, 1, 2, False)
+    # Self-image coordinate forces stay zero when the energy slope is singular.
+    assert bad["nonfinite"] == {"upstream.E": [0], "upstream.stress": list(range(9))}
+    assert "times_ms" not in bad
+    json.dumps(bad, allow_nan=False)
+
+
+def test_mptrj_polar_probe_rotates_periodic_images():
+    from ase import Atoms
+    from scripts.benchmarks.architectures import bench_mptrj
+
+    pair = Atoms("CO", positions=[[2., 1., 1.], [.7, .9, .4]], cell=np.eye(3) * 5.5, pbc=True)
+    reference = None
+    for pose in ("original", "polar", "rotated"):
+        graph, info = bench_mptrj._graph(pair, pose, "cpu", torch.double)
+        i, j = graph["edge"]
+        xyz = graph["Ra"]
+        d = (xyz[i] - xyz[j] + graph["offsets"]).norm(dim=-1)
+        if reference is None:
+            reference = d
+        torch.testing.assert_close(d, reference, rtol=1.e-13, atol=1.e-13)
+        if pose == "polar":
+            assert info["other_poles"] >= 2
+        if pose == "rotated":
+            assert info["masked"] == 0
+
+
 def test_periodic_benchmark_pairs_same_sweeps_with_publisher_references(monkeypatch, tmp_path):
     path = tmp_path / "crystal.npz"
     np.savez(path, **crystal())
@@ -102,18 +155,20 @@ def test_periodic_benchmark_pairs_same_sweeps_with_publisher_references(monkeypa
         return 0., 0., step()
 
     def capture(steps, *args):
-        steps["md_replay"] = prediction(4.)
-        steps["compiled_replay"] = prediction(8.)
-        for k in ("md_replay", "compiled_replay"):
+        assert args[-1] == ("rms", "sh", "layouts")
+        targets = {"md_replay": 4., "md_rms_replay": 5., "md_rms_sh_replay": 7.,
+                   "md_rms_sh_layouts_replay": 9., "compiled_replay": 8.}
+        for k, offset in targets.items():
+            steps[k] = prediction(offset)
             steps[k]()  # _capture calls each graph once before timing.
-        return {"md_replay": {}, "compiled_replay": {}}
+        return {k: {} for k in targets}
 
     monkeypatch.setattr(bench_periodic, "_step", lambda net, fields, joint, *a, **k: prediction(float(joint)))
     monkeypatch.setattr(bench_periodic, "measure_steps", measure)
     monkeypatch.setattr(bench_periodic, "_capture", capture)
     upstream = dict(publisher=prediction(2.), compiled=prediction(6.))
     args = SimpleNamespace(repeats=1, warmup=1, md_kernels=False, replay=True, ggnn_compiled=True,
-                           ggnn_replay=True, schedule="joint")
+                           ggnn_replay=True, schedule="joint", frozen_rms=True, frozen_sh=True, frozen_layouts=True)
     runs = bench_periodic._pair(args, SimpleNamespace(training=False), graph, upstream, release._FLASH)
     assert set(runs["joint"]["against"]) == set(upstream)
     assert set(runs["md_replay"]["against"]) == {"compiled_replay"}
@@ -122,9 +177,26 @@ def test_periodic_benchmark_pairs_same_sweeps_with_publisher_references(monkeypa
         ("separate", "publisher", [2 / 13, 2 / 23]),
         ("joint", "compiled", [5 / 17, 5 / 27]),
         ("md_replay", "compiled_replay", [4 / 19, 4 / 29]),
+        ("md_rms_replay", "compiled_replay", [3 / 19, 3 / 29]),
     ]:
         rows = runs[name]["against"][control]
         assert [row["E"]["max_scaled"] for row in rows] == pytest.approx(errors)
+    direct = runs["md_rms_replay"]["against_unfused_rms"]
+    assert [row["E"]["max_scaled"] for row in direct] == pytest.approx([1 / 15, 1 / 25])
+    direct = runs["md_rms_sh_replay"]["against_unfused_sh"]
+    assert [row["E"]["max_scaled"] for row in direct] == pytest.approx([2 / 16, 2 / 26])
+    last = runs["md_rms_sh_layouts_replay"]
+    for field, expected in (("against_unfused_layouts", [2 / 18, 2 / 28]), ("against_unfused", [5 / 15, 5 / 25])):
+        assert [row["E"]["max_scaled"] for row in last[field]] == pytest.approx(expected)
+
+
+def test_frozen_benchmark_requires_forward_and_vjp_inside_capture():
+    counts = dict(attempts=12, forward=12, vjp=8, higher=0, captured=3, captured_vjp=2)
+    bench_periodic._require_frozen("rms", counts)
+    for invalid in (dict(captured=0), dict(captured_vjp=0), dict(vjp=7), dict(attempts=13),
+                    dict(unavailable=True), dict(higher=1)):
+        with pytest.raises(ValueError, match="Incomplete frozen rms"):
+            bench_periodic._require_frozen("rms", {**counts, **invalid})
 
 
 def test_cpu_product_benchmark_counts_dispatch_and_checks_stress_gradients(tmp_path):
