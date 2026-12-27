@@ -75,7 +75,7 @@ _RULES = {
     "electronic": "Broadcast scalar electronic state by molecule and combine with invariant species features.",
     "fixed_embedding": "Broadcast graph scalars by membership if needed. Apply a shared scalar map per atom.",
     "embedding_sum": "Sum all active embeddings with the same scalar layout. Their count is invariant.",
-    "vector_readout": "Bias-free vector projections supply invariant norms and are gated by scalar channels.",
+    "vector_readout": "Bias-free channel maps commute with the orthogonal action. Norms and scalar gates are invariant.",
     "smooth_radial": "Smooth lengths and radial features are scalar. A displacement divided by a length remains polar.",
     "scalar_projection": "Select exactly the even scalars in storage order before applying the scalar head.",
     "hirshfeld": "Compute an atomic volume from scalar features and species.",
@@ -829,9 +829,13 @@ class _Pipeline:
                 if any(self.values[inputs[k]]["port"] != asdict(p) for k, p in expected.items()):
                     issue = ("unknown", ACTIONS, "Role readout requires matching bank widths and inverse partition.")
             elif rule == "vector_readout":
-                for k, irrep in (("atom_feature", "0e"), ("atom_vector_feature", "1o")):
-                    if self.values[inputs[k]]["port"] != asdict(Port("node", irrep, layer.n_in)):
-                        issue = ("unknown", ACTIONS, f"Expected {irrep} node channels for {k}.")
+                required = {"atom_feature": Port("node", "0e", layer.n_in),
+                            "atom_vector_feature": Port("node", "1o", layer.n_in)}
+                if layer.include_l2:
+                    required["atom_l2_feature"] = Port("node", "polynomial_degree:2", layer.n_in, 5)
+                for k, port in required.items():
+                    if k not in inputs or self.values[inputs[k]]["port"] != asdict(port):
+                        issue = ("unknown", ACTIONS, f"Expected {port.irrep} node channels for {k}.")
             elif rule == "irrep_readout":
                 source = self.values[inputs["atom_feature"]]
                 taps = len(source["inputs"]) if self.spec.get("output_mode") == "layers" else 1

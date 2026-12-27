@@ -33,6 +33,53 @@ def test_optional_vector_and_gated_readout():
         require_symmetry(analyze_symmetry(model), "rotation")
 
 
+@pytest.mark.parametrize("name,degree_two", [("et", False), ("visnet", True)])
+def test_vector_scalar_head_on_rotated_model(name, degree_two):
+    from enerzyme.models.pipeline import build_model
+    from enerzyme.models.presets import default_params
+
+    params, layers = default_params(name)
+    params.update(dim_embedding=16, num_rbf=8, block_backend="recipe")
+    next(x for x in layers if x["name"] == "Core")["params"].update(num_layers=2, num_heads=4)
+    head, = (i for i, x in enumerate(layers) if x["name"] == "SimpleReadout")
+    layers[head] = dict(name="EquivariantScalar", params=dict(include_l2=degree_two, keep_terminal_gate=True))
+    net = build_model(name, layers, params, verbose=0).double()
+    require_symmetry(analyze_symmetry(net), "E(3)", "permutation")
+    data = _batch()
+    a = _forward(net, data)
+    b = _forward(net, dict(data, Ra=data["Ra"] @ ROTATION, offsets=data["offsets"] @ ROTATION))
+    torch.testing.assert_close(a["E"], b["E"])
+    torch.testing.assert_close(a["Fa"] @ ROTATION, b["Fa"])
+    layer = net.post_sequence[0]
+    (a["E"].square().sum() + a["Fa"].square().sum()).backward()
+    w = layer.outnet[-1].mix_vectors.weight
+    assert w.grad is not None and torch.isfinite(w.grad).all() and w.grad[:-1].abs().sum() > 0
+    assert not w.grad[-1].count_nonzero()
+    if degree_two:
+        layer.reset_field_name(atom_l2_feature="atom_vector_feature")
+        with pytest.raises(ValueError, match="atom_l2_feature"):
+            require_symmetry(analyze_symmetry(net), "rotation")
+        with pytest.raises(ValueError, match="atom_l2_feature"):
+            _forward(net, data)
+
+
+def test_scalar_head_checks_the_complete_direct_sum():
+    x = torch.randn(4, 8)
+    v = torch.randn(4, 3, 8)
+    q = torch.randn(4, 5, 8)
+    with pytest.raises(ValueError, match="boolean"):
+        L.EquivariantScalarLayer(dim_embedding=8, keep_terminal_gate="false")
+    layer = L.EquivariantScalarLayer(dim_embedding=8, include_l2=True, shallow_ensemble_size=2)
+    for invalid in (None, q[:-1], q[:, :3], q[..., :-1]):
+        with pytest.raises(ValueError, match="atom_l2_feature"):
+            layer.get_Ea(x, v, invalid)
+    result = layer.get_Ea(x, v, q)
+    assert result.shape == (4, 2)
+    # Invariance even under independent orthogonal changes of the two blocks.
+    u, _ = torch.linalg.qr(torch.randn(5, 5))
+    torch.testing.assert_close(result, layer.get_Ea(x, -v, u @ q))
+
+
 def test_taps_and_output_bindings_are_checked():
     model = _model("physnet")
     del model.head.readouts[-1]

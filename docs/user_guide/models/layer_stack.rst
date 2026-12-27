@@ -452,6 +452,37 @@ width and the second emits :code:`Ea`, with an optional
 :code:`shallow_ensemble_size` axis. Follow it with :code:`EnergyReduce` and
 :code:`Force`. Add any species reference energies separately.
 
+Use this head after a Core that returns both degree-one and degree-two
+features. This example reproduces the structure of the Microsoft ViSNet
+scalar head. For TorchMD-ET omit ``include_l2``.
+
+.. code-block:: yaml
+
+   - name: EquivariantScalar
+     params:
+       include_l2: true
+       keep_terminal_gate: true
+   - name: EnergyReduce
+   - name: Force
+
+For each atom stack the three vector rows and, if requested, the five
+degree-two rows into :math:`V`. Both blocks must have the same channel
+width as the scalar :math:`s`. Each gate acts by
+
+.. math::
+
+   n_c &= \left\|(VW_n)_{:c}\right\|_2, \qquad
+   (s',g) = \operatorname{MLP}([s,n]),\\
+   V'_{:c} &= g_c (VW_v)_{:c} .
+
+The first gate applies SiLU to :math:`s'`. The second emits the scalar
+energy. Both :math:`W` maps have no bias. Rotating either angular block
+preserves :math:`n`. The default drops the final vector output. Use
+``keep_terminal_gate`` when importing weights that carry its projection
+and gate. Their contribution :math:`0\sum_{m,c} V'_{mc}` keeps zero
+derivatives connected to those parameters, which matters for optimizers
+with weight decay. The switches default to false.
+
 With :code:`architecture: freecg` (aliases :code:`free-cg` and :code:`free_cg`), the pre-core layers are the same :code:`ExpNormalSmearing` and :code:`RandomAtomEmbedding`. The preset uses the ViSNet embedding and keeps ``lmax: 2``. ``num_groups: 8`` splits the 256 channels into groups before the sparse ``1o`` / ``2e`` product. ``shuffle_scale: 1.5`` rolls channels forward by ``1.5 * F / G``. ``attention_enhancer: linear`` is the released head projection; ``max`` is the channel maximum in Eq. 8. Energy still uses :code:`SimpleReadout` (``head_type: two_layer``, ``pyramidal: true``) → :code:`EnergyReduce` → :code:`Force`. The Cartesian ``l = 1`` slice stays in :code:`atom_vector_feature`, so :code:`EquivariantDipole` and :code:`EquivariantPolarizability` apply. Example: :code:`enerzyme/config/freecg_layers_example.yaml`.
 
 With :code:`architecture: quinnet` (aliases :code:`quin-net` and :code:`quin_net`), the pre-core layers are the same :code:`ExpNormalSmearing` (``trainable: false``) and :code:`RandomAtomEmbedding`. :code:`cutoff_fn: cosine` is the attention-score window. The basis already contains one cosine window. The angular state is fixed at ``l = 2``. The Core returns Cartesian :code:`atom_vector_feature` ``[N, 3, F]`` and :code:`atom_l2_feature` ``[N, 5, F]``. :code:`EquivariantDipole` and :code:`EquivariantPolarizability` apply. Energy uses :code:`SimpleReadout` (``head_type: two_layer``, ``pyramidal: true``) → :code:`EnergyReduce` → :code:`Force`. The aspirin example is 5 layers, 8 heads, 256 channels, 32 radial functions, and 5 Å, with ``distance_influence: both``. Example: :code:`enerzyme/config/quinnet_layers_example.yaml`.

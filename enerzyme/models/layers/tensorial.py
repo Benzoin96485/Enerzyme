@@ -103,14 +103,22 @@ def _latent_pair(
 
 
 class EquivariantScalarLayer(BaseFFLayer):
-    """Atomic scalar readout from invariants and Cartesian vector norms.
+    """Invariant scalar head over channel-last vector and optional degree-two features.
 
-    Each gate measures as many vector norms as there are input channels.
-    The terminal map omits the unused vector branch of the ViSNet scalar head.
+    Keep the unused final vector gate only for weights that include it.
+    Its zero cotangent is different from a missing parameter gradient.
     """
 
-    def __init__(self, built_layers=None, dim_embedding=None, shallow_ensemble_size: int = 1):
-        super().__init__(input_fields={"atom_feature", "atom_vector_feature"}, output_fields={"Ea"})
+    def __init__(self, built_layers=None, dim_embedding=None, shallow_ensemble_size: int = 1,
+                 *, include_l2: bool = False, keep_terminal_gate: bool = False):
+        if type(include_l2) is not bool or type(keep_terminal_gate) is not bool:
+            raise ValueError("include_l2 and keep_terminal_gate must be boolean")
+        fields = {"atom_feature", "atom_vector_feature"}
+        if include_l2:
+            fields.add("atom_l2_feature")
+        super().__init__(input_fields=fields, output_fields={"Ea"})
+        self.include_l2 = include_l2
+        self.keep_terminal_gate = keep_terminal_gate
         width = resolve_cartesian_feature_dim(built_layers, dim_embedding)
         hidden = max(1, width // 2)
         self.n_in = width
@@ -118,12 +126,22 @@ class EquivariantScalarLayer(BaseFFLayer):
             raise ValueError("shallow_ensemble_size must be positive")
         self.outnet = torch.nn.Sequential(
             GatedEquivariantBlock(width, width, hidden, hidden, width, sactivation=True, n_norm=width),
-            GatedEquivariantBlock(hidden, hidden, shallow_ensemble_size, 0, hidden, n_norm=hidden),
+            GatedEquivariantBlock(hidden, hidden, shallow_ensemble_size,
+                                  shallow_ensemble_size if keep_terminal_gate else 0, hidden, n_norm=hidden),
         )
 
-    def get_Ea(self, atom_feature: Tensor, atom_vector_feature: Tensor) -> Tensor:
-        features = _latent_pair(atom_feature, atom_vector_feature, self.n_in)
-        energy, _ = self.outnet(features)
+    def get_Ea(self, atom_feature: Tensor, atom_vector_feature: Tensor,
+               atom_l2_feature: Optional[Tensor] = None) -> Tensor:
+        scalar, vector = _latent_pair(atom_feature, atom_vector_feature, self.n_in)
+        if self.include_l2:
+            expected = (len(scalar), 5, self.n_in)
+            if atom_l2_feature is None or atom_l2_feature.shape != expected:
+                raise ValueError(f"atom_l2_feature must have shape {expected}")
+            # Channel maps commute with the direct sum of the two rotations.
+            vector = torch.cat((vector, atom_l2_feature), dim=1)
+        energy, terminal = self.outnet((scalar, vector))
+        if self.keep_terminal_gate:
+            energy = energy + terminal.sum() * 0
         return energy.squeeze(-1)
 
 
