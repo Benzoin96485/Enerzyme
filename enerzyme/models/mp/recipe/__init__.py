@@ -24,6 +24,7 @@ _EXPORTS = {
     "measure_grid_response": "grid_response",
     "measure_precision": "precision_report",
     "measure_rotation_risk": "rotation_risk",
+    "prepare_frozen_products": "cubic",
     "require_center_local": "locality",
     "require_gradient_consistency": "derivatives",
     "require_rewrites": "preservation",

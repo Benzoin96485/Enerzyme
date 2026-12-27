@@ -307,5 +307,9 @@ class SymmetricContraction(nn.Module):
             )
 
     def forward(self, x: Tensor, y: Tensor, species: Optional[Tensor] = None):
+        if species is None and not torch.jit.is_scripting() and not torch.compiler.is_compiling():
+            plan = getattr(self, "_frozen_cubic", None)
+            if plan is not None and plan.accepts(self, x, y):
+                return plan(x, y)
         outs = [contraction(x, y, species) for contraction in self.contractions]
         return torch.cat(outs, dim=-1)

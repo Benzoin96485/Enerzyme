@@ -425,6 +425,24 @@ def _graph_metadata(data):
                 graph_sha256=tensor_digest((k, v) for k, v in data.items() if torch.is_tensor(v)))
 
 
+def _loaded_tensors_match(model, digest):
+    expected = getattr(model, "_certification_tensors_sha256", digest)
+    if digest == expected:
+        return True
+    # Keep the full evaluation digest in the report. Recheck the original
+    # weights and buffers separately when the compiler added derived tables.
+    from ..models.mp.precision_tables import evaluation_buffers
+    from ..models.mp.recipe.cubic import FrozenCubic, _SymmetricCubic
+
+    tables = {f"{name}.{key}" for name, layer in model.named_modules()
+              if type(layer) in (FrozenCubic, _SymmetricCubic)
+              for key, _ in layer.named_buffers(recurse=False)}
+    if not tables:
+        return False
+    buffers = [(name, t) for name, t in evaluation_buffers(model) if name not in tables]
+    return tensor_digest([*model.named_parameters(), *buffers]) == expected
+
+
 def _metadata(model, data, checked_digest=None):
     import torch
 
@@ -452,7 +470,7 @@ def _metadata(model, data, checked_digest=None):
     meta["tensors_sha256"] = digest
     # A live module may have been fine-tuned or loaded with a different
     # state_dict. Its original seed, split IDs and label units no longer apply.
-    if getattr(model, "_certification_tensors_sha256", digest) != digest:
+    if not _loaded_tensors_match(model, digest):
         meta.pop("fit", None)
         meta.pop("normalization", None)
         meta.update(weights="caller supplied (changed since loading)", weights_changed=True)

@@ -55,6 +55,8 @@ The ``fixed_ops`` list shows what the compiler selected for each block.
   :download:`sparse attention example <../../../enerzyme/config/recipes/sparse_attention.yaml>`.
 * ``cubic`` combines two channelwise tensor products of a common
   input and reuses their Jacobian for forces. See :ref:`recipe-cubic`.
+* ``symmetric_cubic`` uses the same derivative for a mixture of first,
+  second and third powers with a live scalar condition.
 * ``sum`` reduces incoming edge values. The sparse index handles
   unsorted receivers without changing the order of the edge features.
 
@@ -194,6 +196,76 @@ ranged from 1.62 to 1.78, and ratios with setup ranged from 1.22 to
 1.39. The two tests used PyTorch 2.5.1 and 2.13.0 with identical
 FP64 parameters across stacks. These are measurements of a small
 synthetic program. Include preparation in a short-run budget.
+
+.. _recipe-symmetric-cubic:
+
+Share derivatives across three polynomial degrees
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For a single channel at one receiver, an ``irreps_symmetric`` operation
+with correlation three and a single column of attributes :math:`y` has
+the form
+
+.. math::
+
+   f_d(x,y)=y\sum_{\nu=1}^3 \sum_{i_1,\ldots,i_\nu,p}
+       U^{(\nu)}_{d,i_1,\ldots,i_\nu,p}\,b^{(\nu)}_p
+       \prod_{s=1}^{\nu} x_{i_s}.
+
+The path weights :math:`b` are frozen. The input :math:`x` and the
+attribute :math:`y` can both depend on the coordinates. For example, a
+sum of cutoff envelopes can supply :math:`y`. Append one unit coordinate
+:math:`w=(x,1)` and multiply each term by :math:`w_{\rm last}^{3-\nu}`.
+The polynomial :math:`H(w)` inside the sum is now homogeneous of degree
+three. With :math:`J=\partial H/\partial w` and an output cotangent
+:math:`v`, the values and pullbacks are
+
+.. math::
+
+   H = Jw/3,\qquad f = yH,\qquad
+   \bar x = y(J^\mathsf{T}v)_{1:\dim x},\qquad \bar y=v^\mathsf{T}H.
+
+This also holds when :math:`y=0`. The compiler links a Jacobian entry
+to the pairs :math:`w_jw_k` that can contribute to it on any path.
+Each connected component of this graph becomes one small dense product.
+This saves space when different outputs share only some pairs.
+
+``freeze_recipe`` prepares eligible operations in the copied FX blocks.
+For a model that already owns symmetric contractions, the same preparation
+is available independently of the recipe compiler. This example uses
+random weights and tests a varying attribute.
+
+.. code-block:: python
+
+   import torch
+   from enerzyme.models.mp.equivariant.body_order import SymmetricContraction
+   from enerzyme.models.mp.recipe import prepare_frozen_products
+
+   layout = "8x0e + 8x1o"
+   product = SymmetricContraction(layout, layout, 3, num_elements=1)
+   product.double().eval().requires_grad_(False)
+   x = torch.randn(5, 8, 4, dtype=torch.float64, requires_grad=True)
+   y = x[:, 0, :1]
+   reference = product(x, y)
+   sizes = prepare_frozen_products(product)
+   print(sum(sizes.values()))
+   torch.testing.assert_close(product(x, y), reference)
+
+Call ``prepare_frozen_products`` after loading weights and moving the model
+to its final device and dtype. The call **modifies the given model** and
+returns a mapping from module paths to retained table sizes in bytes.
+The default budget is 64 MiB across that call. Construction uses additional
+temporary storage. An empty mapping means that no table was installed.
+Use ``max_bytes=0`` to release the tables on that model.
+
+The plan runs in eager FP64 on CPU and CUDA. Training, integer species
+lookups, changed tensors, instrumentation and large intermediates use
+the ordinary operation. Reloading a state dictionary invalidates the
+affected plan. Prepare again to refresh it. Use normal versioned tensor
+updates. Writes through ``.data`` or external storage bypass version
+checks and can leave stale coefficients. Checkpoint keys are unchanged.
+When using a frozen recipe snapshot, rebuild it from the original model
+after any weight change.
 
 .. _recipe-live-rows:
 

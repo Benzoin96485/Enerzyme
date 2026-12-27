@@ -1,5 +1,7 @@
 """Guards on module calls shared by eager execution plans."""
 
+from itertools import chain
+
 import torch
 from torch.fx.experimental.symbolic_shapes import statically_known_true as _known_true
 from torch.nn.modules import module as nn_module
@@ -13,6 +15,47 @@ if torch.__version__ < (2, 6):
         return _known_true(condition)
 else:
     statically_known_true = _known_true
+
+
+class FrozenState(tuple):
+    """Only these identity stamps can be translated on internal model copies."""
+
+
+def _version(t):
+    return (id(t), None if t.is_inference() else t._version, t.requires_grad, t.dtype, t.device)
+
+
+def frozen_state(*modules):
+    return FrozenState(
+        (name, *_version(t)) for m in modules
+        for name, t in chain(m.named_parameters(remove_duplicate=False), m.named_buffers(remove_duplicate=False))
+    )
+
+
+def rebind_frozen_state(model, replica, plans, memo, shared):
+    """Translate valid stamps on internal copies. Never revalidate a stale plan."""
+    wanted = {row[1] for _, _, state in plans for row in state}
+    versions = {}
+    copied = dict(chain(replica.named_parameters(), replica.named_buffers()))
+    for name, t in chain(model.named_parameters(), model.named_buffers()):
+        if id(t) not in wanted:
+            continue
+        other = copied.get(name)
+        if other is None or t.is_inference() or other.is_inference():
+            continue
+        old, new = _version(t), _version(other)
+        if old[2:] != new[2:]:
+            continue
+        # e3nn serializes some generated subgraphs outside deepcopy's memo.
+        if memo.get(id(t)) is not other and not torch.equal(t, other):
+            continue
+        if shared and id(t) in shared and (not other.is_set_to(t) or other.is_neg() != t.is_neg()):
+            continue
+        versions[old] = new
+    for layer, key, state in plans:
+        target = memo.get(id(layer))
+        if target is not None and target is not layer and all(r[1:] in versions for r in state):
+            setattr(target, key, FrozenState((r[0], *versions[r[1:]]) for r in state))
 
 
 def needs_device_check(x):

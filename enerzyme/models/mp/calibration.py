@@ -9,6 +9,7 @@ from time import perf_counter
 import torch
 
 from .fusion import compile_layers
+from .nn.guards import FrozenState, rebind_frozen_state
 from .precision_tables import _control_double
 from .stress import _stress as _stress, _stress_output, _validate_stress_batch
 from .fusion_cost import (
@@ -21,11 +22,19 @@ def _copy_model(model, *, parameters=None):
     # like Python functions, but reject pickling. Only an explicitly
     # shared frozen replay supplies replacement parameter slots. All
     # calibration, training and reference copies remain isolated.
-    functions = {id(value): value for layer in model.modules() for value in vars(layer).values()
-                 if isinstance(value, torch.jit.ScriptFunction)}
+    memo, plans = {}, []
+    for layer in model.modules():
+        for key, value in vars(layer).items():
+            if isinstance(value, torch.jit.ScriptFunction):
+                memo[id(value)] = value
+            elif type(value) is FrozenState:
+                plans.append((layer, key, value))
     if parameters is not None:
-        functions.update(parameters)
-    return copy.deepcopy(model, functions)
+        memo.update(parameters)
+    replica = copy.deepcopy(model, memo)
+    if plans:
+        rebind_frozen_state(model, replica, plans, memo, parameters)
+    return replica
 
 
 def _snapshot(model, out, *, extra_outputs=()):

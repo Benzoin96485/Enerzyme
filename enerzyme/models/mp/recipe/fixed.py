@@ -13,12 +13,12 @@ from functools import partial
 import torch
 from torch import fx, nn
 
-from ..nn.guards import can_inline
+from ..nn.guards import can_inline, frozen_state as _row_state
 from ..ops.attention import head_dot, sparse_head_dot, sparse_weighted_sum
 from ..ops.cartesian_messages import _harmonic
 from ..ops.csr import FrozenCSR
 from ..ops.scatter import gather_sender, scatter_sum
-from .cubic import FrozenCubic, pack_cubics
+from .cubic import FrozenCubic, pack_cubics, prepare_frozen_products
 
 
 class FrozenProjection(nn.Module):
@@ -267,17 +267,6 @@ def _row_operand(graph):
         return graph.placeholder("rows")
 
 
-def _row_state(block):
-    # Packed projections and radial tables must still describe the live tensors.
-    return tuple(
-        (name, id(t), t._version, t.device, t.dtype, t.requires_grad)
-        for name, t in (
-            *block.named_parameters(remove_duplicate=False),
-            *block.named_buffers(remove_duplicate=False),
-        )
-    )
-
-
 def _runtime_rows(block, ctx, *, triton, subset=None):
     if block.training or any(not can_inline(m) for m in block.modules()):
         raise ValueError("runtime rows require an uninstrumented frozen block")
@@ -448,6 +437,8 @@ def specialize(result, layout, *, owner=None, sparse=None):
             raise ValueError("fixed graph optimization requires a functional recipe")
     rewrites = _pack(result, owner)
     rewrites.extend(pack_cubics(result))
+    if not result.training:
+        rewrites.extend(("symmetric_cubic", name) for name in prepare_frozen_products(result))
     rewrites.extend(_sparse(result, sparse if sparse is not None else _Sparse(layout)))
     result.graph.eliminate_dead_code()
     if isinstance(sparse, fx.Node) and not sparse.users:

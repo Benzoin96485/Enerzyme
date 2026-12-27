@@ -1,5 +1,6 @@
 """A channelwise cubic is a graph relation, independent of model or node names."""
 
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -79,6 +80,19 @@ def test_channelwise_cubic_primal_adjoint_and_second_derivatives(device):
         )
     with pytest.raises(ValueError, match="rebuild"):
         frozen.load_state_dict(original.state_dict())
+
+
+def test_frozen_cubic_torchscript_round_trip():
+    original = _block()
+    frozen = _freeze(original)
+    stream = BytesIO()
+    torch.jit.save(torch.jit.trace(frozen, torch.randn(2, 12, dtype=torch.double)), stream)
+    stream.seek(0)
+    restored = torch.jit.load(stream)
+    x = torch.randn(5, 12, dtype=torch.double, requires_grad=True)
+    y, expected = restored(x), original(x)
+    torch.testing.assert_close(y, expected)
+    torch.testing.assert_close(torch.autograd.grad(y.sum(), x), torch.autograd.grad(expected.sum(), x))
 
 
 @pytest.mark.parametrize("variant", ["reuse", "other", "weighted", "float", "patched"])

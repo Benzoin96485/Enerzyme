@@ -582,6 +582,21 @@ calculator setting is reported as ``None``. Check energy, forces and any
 charge observables against the publisher on the same frames before
 interpreting the times. Finite values alone can hide a conversion error.
 
+For repeated evaluations, try the :ref:`frozen symmetric product
+<recipe-symmetric-cubic>` on the same converted FP64 calculator.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.recipe import prepare_frozen_products
+
+   tables = prepare_frozen_products(calc.model)
+   print(sum(tables.values()) / 2**20, "MiB in product tables")
+   prepared = benchmark_ase(calc, frames, rounds=7)
+
+Changing atom counts or neighbor lists does not require rebuilding
+these tables. Compare the paired frames with the unprepared run and
+include the one-time preparation cost in short trajectories.
+
 We also measured the effect of sharing the lower-order coefficients on
 a V100 with the three released checkpoints. This ablation kept the
 other interaction and activation settings fixed. Each ratio divides

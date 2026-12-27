@@ -16,6 +16,11 @@ def _signature(core):
             root = getattr(core, prefix, None)
             if root is not None:
                 for name, child in root.named_modules():
+                    if name.endswith("._frozen_cubic"):
+                        from .mp.recipe.cubic import _SymmetricCubic
+
+                        if type(child) is _SymmetricCubic:
+                            continue
                     yield prefix, name, type(child).__module__, type(child).__qualname__
 
     key = (type(core).__qualname__, getattr(core, "architecture", None), tuple(core.schedule),
