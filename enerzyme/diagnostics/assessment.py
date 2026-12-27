@@ -473,10 +473,11 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         if monitor:
             monitor("reference_" + label, args)
         other = _pose(net, args, eye)
-        for field, delta in zip(observables, _gaps(predictions, other), strict=True):
+        for field, first, second in zip(observables, _gaps(predictions, other), _gaps(repeated, other), strict=True):
             name = label + "_" + field
-            if not math.isfinite(delta):
+            if not math.isfinite(first) or not math.isfinite(second):
                 raise ValueError(f"Non-finite {label} difference.")
+            delta = max(first, second)
             if name not in metrics or delta * scale > metrics[name]:
                 metrics[name] = delta * scale
                 worst[name] = index
@@ -518,14 +519,14 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
 
                 view = _source_view(model) if "layer_transfers" in proof.checks.get("rewrites", {}) else model
                 probe = _gradient_probe(view, graph, index, scale)
-            controls, predictions = _probe(
+            controls, predictions, repeated = _probe(
                 model, graph, GROUPS[symmetry] + ("permutation",), seed=(419 + index) % 2**32, rotate=True, fields=observables,
                 monitor=monitor.start(index, graph) if monitor else None, witness=witness,
             )
             if witness is not None:
                 rounded = _prepare(graph, device, dtype, eye)
                 reference_force, frame = _check_predictions(
-                    high, rounded, (predictions, witness.pop("identity_repeat")), observables, index, scale
+                    high, rounded, (predictions, repeated), observables, index, scale
                 )
                 collect(precision, frame)
                 if witness["base"] is graph:
@@ -698,6 +699,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         result["partial_references"] = {key: stable.get(key) for key in sorted(drift)}
     if worst_labels:
         result["label_witnesses"] = worst_labels
+    if ref is not None or mode == "md":
+        result["target_pose_calls"] = 2
     if ref is not None:
         result["reference_target"] = numerical_target(ref[0])
         # Tensor devices resolve aliases such as cpu:0 and the current CUDA index.
@@ -791,6 +794,28 @@ def _policy_graphs(policies):
                 groups.setdefault("calibration", set()).update(hashes[:n])
                 groups.setdefault("holdout", set()).update(hashes[n:])
     return ordered, multisets, {k: v for k, v in casts.items() if v}
+
+
+def _check_limits(limits):
+    for key, value in limits.items():
+        if key not in _LIMIT_NAMES or type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"Unknown metric or invalid upper limit for {key}.")
+
+
+def _verdict(report, metrics, limits, missing, review):
+    """Apply the same absolute budgets and source checks to live and saved observations."""
+    failed = [k for k, threshold in limits.items() if k in metrics and metrics[k] > threshold]
+    missing = [*missing, *(k for k in limits if k not in metrics)]
+    review = [k for k, v in report["contracts"].items() if v["status"] != "certified"] + review
+    if "unsupported" in report:
+        review.append("unsupported")
+    if report["continuity"]["status"] != "guarded":
+        review.append("continuity")
+    invalid = []
+    if "failure" in report.get("sample", {}).get("training_gradients", {}):
+        invalid.append("training_gradients")
+    status = "fail" if failed or invalid else "review" if missing or review else "pass"
+    return dict(exceeded=failed, invalid=invalid, missing=missing, review=review, status=status)
 
 
 def assess(source, *, dataset=None, indices=None, all_frames=False, control_indices=None, checkpoint=None, init_seed=None,
@@ -899,9 +924,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     if (dataset is not None and limits.keys() & set(_POSE_LIMITS)
             or mode == "train" and {"fp64_dL", "fp64_repeat_dL"} & limits.keys()):
         compare_fp64 = True
-    for key, value in limits.items():
-        if key not in _LIMIT_NAMES or type(value) not in (float, int) or not math.isfinite(value) or value < 0:
-            raise ValueError(f"Unknown metric or invalid upper limit for {key}.")
+    _check_limits(limits)
     if type(check_batch) is not bool or check_batch and dataset is None:
         raise ValueError("Use a boolean check_batch with a dataset.")
     check_batch = check_batch or bool({"batch_E", "batch_Fa", "batch_cross_Fa"} & limits.keys())
@@ -1043,7 +1066,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     if not all(map(math.isfinite, metrics.values())):
         raise ValueError("Nonfinite assessment metric.")
     sample = report.get("sample", {})
-    review = [k for k, v in proof.checks.items() if v["status"] != "certified"]
+    review = []
     for key, row in sample.get("fp64_predictions", {}).items():
         if key in limits:
             metrics[key] = row["value"]
@@ -1055,8 +1078,6 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             metrics[key] = _comparison_gap(row)
         else:
             metrics.pop(key, None)
-    failed = [k for k, threshold in limits.items() if k in metrics and metrics[k] > threshold]
-    missing.extend(k for k in limits if k not in metrics)
     if "first_periodic_molecular_graph" in sample:
         review.append("molecular_pairs_in_cell")
     if proof.metadata.get("weights_changed") and (sample.get("labels") or trajectory is not None):
@@ -1082,16 +1103,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         # An explicit half list still needs an independent Core contract.
         review.append("pair_counting")
     if proof.status == "unsupported":
-        review.append("unsupported")
         report["unsupported"] = proof.evidence.get("reason")
-    if boundary["status"] != "guarded":
-        review.append("continuity")
-    invalid = []
-    if "failure" in report.get("sample", {}).get("training_gradients", {}):
-        invalid.append("training_gradients")
-    status = "fail" if failed or invalid else "review" if missing or review else "pass"
-    return dict(report, metrics=metrics, limits=limits, exceeded=failed, invalid=invalid,
-                missing=missing, review=review, status=status)
+    return dict(report, metrics=metrics, limits=limits, **_verdict(report, metrics, limits, missing, review))
 
 
 def _same_device(sample):
@@ -1102,6 +1115,42 @@ def _same_device(sample):
     if ref != sample.get("target"):
         return False
     return True if isinstance(ref, dict) and ref.get("device") == "cpu" else None
+
+
+def _check_saved_verdict(r):
+    """Detect stale decisions and omitted comparison inputs, without re-running either model."""
+    _check_limits(r["limits"])
+    sample = r.get("sample", {})
+    calls = sample.get("target_pose_calls", 1)
+    if type(calls) is not int or calls not in (1, 2):
+        raise ValueError("Invalid number of target_pose_calls.")
+    if (not all(isinstance(sample.get(field, {}), dict)
+                for field in ("training_gradients", "batch_check", "loss_signals"))
+            or any(not isinstance(x, dict) for x in sample.get("loss_signals", {}).values())):
+        raise ValueError("Invalid gradient or batch evidence.")
+    if any(not isinstance(rows, list) or not all(isinstance(k, str) for k in rows)
+           for rows in (r.get("exceeded"), r.get("invalid", []), r.get("missing"), r.get("review"))):
+        raise ValueError("Missing assessment decision fields.")
+    if "unsupported" not in r and not {"E", "Fa", "gradient_consistency"} <= r["contracts"].keys():
+        raise ValueError("Missing assessment contracts.")
+    # Keep independently recorded coverage gaps. Recompute the flags derived
+    # from limits and contracts. Early schema 1 reports did not have invalid.
+    missing = [k for k in r["missing"] if k not in r["limits"]]
+    review = [k for k in r["review"] if k not in r["contracts"] and k not in ("unsupported", "continuity")]
+    expected = _verdict(r, r["metrics"], r["limits"], missing, review)
+    if r["status"] != expected["status"] or any(
+            sorted(r.get(k, [])) != sorted(expected[k]) for k in ("exceeded", "invalid", "missing", "review")):
+        raise ValueError("Stale assessment verdict. Reassess with the recorded limits and inputs.")
+    for prefix, section in (("contact_", "contacts"), ("swap_", "swaps")):
+        if any(k.startswith(prefix) for k in r["metrics"]) and not r.get(section):
+            raise ValueError(f"Missing {section} evidence.")
+    if sample or any(not k.startswith(("contact_", "swap_")) for k in r["metrics"]):
+        if not (sample.get("target") and sample.get("graphs_sha256") and sample.get("dtype")):
+            raise ValueError("Missing sample target, graphs_sha256 or dtype.")
+        if (sample.get("labels") or r["metrics"].keys() & set(_LIMITS["Labels"])) and not sample.get("labels_sha256"):
+            raise ValueError("Missing sample labels_sha256.")
+        if any(k.startswith("device_") for k in r["metrics"]) and not sample.get("reference_target"):
+            raise ValueError("Missing sample reference_target.")
 
 
 def compare_assessments(baseline, candidate):
@@ -1122,6 +1171,7 @@ def compare_assessments(baseline, candidate):
                 or any(k not in _LIMIT_NAMES or type(v) not in (float, int) or not math.isfinite(v) or v < 0
                        for k, v in r["metrics"].items())):
             raise ValueError("Expected an assessment report.")
+        _check_saved_verdict(r)
     if baseline["symmetry"] != candidate["symmetry"]:
         raise ValueError("Use the same symmetry group.")
     if baseline.get("graph_radius") != candidate.get("graph_radius"):
@@ -1163,6 +1213,13 @@ def compare_assessments(baseline, candidate):
                     "train_batch_size"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
+        if a.get("target_pose_calls", 1) != b.get("target_pose_calls", 1):
+            # Earlier device and MD reports used the first call. A matching
+            # repeat proves that including the second leaves that maximum intact.
+            old = baseline if a.get("target_pose_calls", 1) == 1 else candidate
+            if any(old["metrics"].get("repeat_" + key.split("_", 1)[1]) != 0.
+                   for key in old["metrics"] if key.startswith(("device_", "kernel_")) and not key.endswith("_dL")):
+                raise ValueError("Different target_pose_calls with nonzero or missing repeat evidence. Reassess.")
         if _same_device(a) != _same_device(b):
             raise ValueError("Incompatible reference devices (same_device). Reassess if device identity is unknown.")
         for key in ("mode", "repeats"):

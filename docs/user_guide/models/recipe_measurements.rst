@@ -160,7 +160,9 @@ to compare the potential execution time.
   coefficient tensors, graph and input precision. For the identity pose
   on each control frame, ``device_E`` is the maximum absolute energy difference
   and ``device_Fa`` the maximum Frobenius norm of the force difference
-  across devices. Both use your requested units. Inspect
+  across devices. Both use your requested units. The comparison uses both
+  original-pose calls on the target against one prediction on the reference.
+  A difference can include target repeat noise. Inspect
   ``sample.device_witnesses`` for the worst frames. Only the target named
   by ``--device`` contributes to the timing.
 * **Missing force terms.** If the force contract is conditional,

@@ -657,8 +657,9 @@ even when no specialized kernel ran.
 ``kernel_E`` and ``kernel_Fa`` measure the largest same-device changes in
 total energy and the Frobenius norm of the force difference. With ``--stress``, ``kernel_stress`` adds
 the largest Frobenius norm of the stress difference. Inspect the original
-frame numbers in ``sample.kernel_witnesses``. Compare these changes to the
-repeat noise. ``--reference-device`` measures a separate hardware change.
+frame numbers in ``sample.kernel_witnesses``. The two enabled predictions at
+the original pose are each compared with the same disabled prediction.
+Compare these changes to the repeat noise. ``--reference-device`` measures a separate hardware change.
 
 With timing enabled, the output records both times for each graph.
 The median of their ratios (disabled time divided by enabled time) is

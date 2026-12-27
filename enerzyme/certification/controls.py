@@ -199,8 +199,6 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
         controls["poses"] = [eye.tolist(), rotation.tolist()]
     if "translation" in actions:
         controls["translation"] = shift.tolist()
-    if witness is not None:
-        # Let the caller check both original-pose calls against one FP64
-        # prediction. A new call could miss a transient discrepancy.
-        witness["identity_repeat"] = repeat
-    return controls, base
+    # Reuse both observed identities. Repeating a forward later could
+    # miss a transient discrepancy in a target or kernel comparison.
+    return controls, base, repeat

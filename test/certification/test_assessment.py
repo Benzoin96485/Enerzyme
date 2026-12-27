@@ -467,6 +467,30 @@ def test_compare_prevents_cross_target_or_label_rankings():
         compare_assessments(first, new)
 
 
+def test_saved_comparisons_recheck_verdict_and_match_real_inputs():
+    from enerzyme.diagnostics import compare_assessments
+
+    report = assess(EXAMPLE, dataset=dict(WATER, E=.1), dtype=torch.float32, reference_device="cpu",
+                    limits={"symmetry_Fa": 1.})
+    assert report["status"] == "pass" and report["metrics"]["symmetry_Fa"] > 0.
+    legacy = deepcopy(report)
+    legacy.pop("invalid")
+    assert not any(compare_assessments(report, legacy)["candidate_minus_baseline"].values())
+    for key in ("target", "graphs_sha256", "labels_sha256", "reference_target"):
+        stale = deepcopy(report)
+        del stale["sample"][key]
+        with pytest.raises(ValueError, match=key):
+            compare_assessments(stale, stale)
+    for limits in ({"symmetry_Fa": 0.}, {"median_ms": 1.}):
+        stale = dict(report, limits=limits)
+        with pytest.raises(ValueError, match="verdict"):
+            compare_assessments(stale, stale)
+    stale = deepcopy(report)
+    stale["contracts"]["Fa"]["status"] = "undetermined"
+    with pytest.raises(ValueError, match="verdict"):
+        compare_assessments(stale, stale)
+
+
 def test_paired_fits_retain_budget_failures_and_block_incomplete_comparisons(tmp_path, capsys):
     from example.compiler.paired import main as compare_files, summarize
 
@@ -1255,6 +1279,43 @@ def test_md_kernel_comparison_is_same_device_and_budgeted(monkeypatch):
         assert "disabled/enabled" in text and interpretation in text
     with pytest.raises(ValueError, match="dataset"):
         assess(design(), mode="md")
+
+
+def test_device_and_md_budgets_cover_both_target_identity_calls(monkeypatch):
+    from enerzyme.certification import controls
+    from enerzyme.diagnostics import compare_assessments
+
+    original, calls = controls._pose, []
+
+    def transient(*args, **kwargs):
+        e, f = original(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == 2:
+            f = f.clone()
+            f[0, 1, 0] += .125
+        return e, f
+
+    monkeypatch.setattr(controls, "_pose", transient)
+    opts = dict(dataset=WATER, mode="md", reference_device="cpu", dtype=torch.double, energy_scale=2.,
+                limits=dict(device_Fa=1.e-4, kernel_Fa=1.e-4))
+    report = assess(EXAMPLE, **opts)
+    assert report["status"] == "fail" and report["exceeded"] == ["device_Fa", "kernel_Fa"]
+    assert report["metrics"]["device_Fa"] == report["metrics"]["kernel_Fa"] == pytest.approx(.25)
+    assert report["metrics"]["symmetry_Fa"] < 1.e-10
+    assert report["sample"]["target_pose_calls"] == 2
+    for count in (True, 0, 3, None):
+        malformed = deepcopy(report)
+        malformed["sample"]["target_pose_calls"] = count
+        with pytest.raises(ValueError, match="target_pose_calls"):
+            compare_assessments(malformed, malformed)
+    old = deepcopy(report)
+    old["sample"].pop("target_pose_calls")
+    with pytest.raises(ValueError, match="target_pose_calls"):
+        compare_assessments(old, report)
+    exact = assess(EXAMPLE, **opts)
+    old = deepcopy(exact)
+    old["sample"].pop("target_pose_calls")
+    assert not any(compare_assessments(exact, old)["candidate_minus_baseline"].values())
 
 
 def test_md_kernel_stress_uses_the_same_periodic_inputs():
@@ -2094,6 +2155,9 @@ def test_unconnected_batch_gradient_stays_unknown(monkeypatch):
     r = assess(model, dataset=[WATER, WATER], all_frames=True, check_batch=True)
     assert r["status"] == "review" and "batch_cross_Fa" in r["missing"]
     assert "batch_cross_Fa" not in r["metrics"] and "disconnected" in r["sample"]["batch_check"]
+    from enerzyme.diagnostics import compare_assessments
+    with pytest.raises(ValueError, match="Incomplete gradient or batch"):
+        compare_assessments(r, r)
 
 
 @pytest.mark.parametrize("gap", [0., .2])

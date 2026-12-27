@@ -825,6 +825,10 @@ With ``--require-pass``, a review or failure exits with code 1. An invalid
 request exits with code 2. Each JSON report contains the model digest,
 limits, parameter count and, when measured, input and label digests,
 hardware and numeric settings. Compare reports from matched experiments.
+The comparison rechecks the saved verdict against its limits, recorded
+measurements and source checks. It cannot authenticate a file or recover
+deleted measurements. Rerun the assessment after changing any inputs or
+limits.
 
 For example, keep the inputs and limits fixed while comparing two
 complete definitions. These two commands run without a checkpoint.
@@ -877,7 +881,10 @@ sets of stable controls.
 The helper rejects changes of limits, input radius, neighbor cap, graphs,
 labels, control frames, weight freezing, timing mode, target, reference
 target, precision or supervised objective and normalization. Compare
-on one target at a time. Match training effort, units and data provenance
+on one target at a time. Device and MD comparisons now check both
+original-pose calls on the target. When comparing to older reports that
+used just one call, any nonzero repeat difference in the older report
+requires reassessment. Match training effort, units and data provenance
 independently. A speedup on a V100 needs a fresh measurement on another
 GPU. An out-of-memory result is a capacity limit.
 
