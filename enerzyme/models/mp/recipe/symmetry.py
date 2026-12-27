@@ -947,7 +947,16 @@ def _activation_evidence(report, sites):
                 result["gauge"] = "assumed"
 
 
-def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activation=False,
+def _source_view(model):
+    """Read a validated static plan's source on the same parameter owners."""
+    from copy import copy
+
+    view = copy(model)
+    view.layer_plan = None
+    return view
+
+
+def analyze_symmetry(spec, *, ff_id="FF01", stress=False, verify_rewrites=False, assume_spherical_activation=False,
                      bound_spherical_products=False, spherical_radius=None, frame_min_length=None):
     """Check a standalone or inline recipe Core, or a built force field.
 
@@ -961,9 +970,17 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activ
     spherical_radius requests local SiLU bounds on an assumed coefficient
     ball. frame_min_length bounds Wigner matrices given a lower bound
     on chart input lengths. Numerical options leave strict checks intact.
+
+    On a built model, verify_rewrites also checks the installed static
+    layer plan. Only a successful static proof can transfer source checks
+    through that plan. A measured policy still needs its own evidence.
     """
     from ...layers import BaseFFCore
 
+    if type(verify_rewrites) is not bool:
+        raise ValueError("verify_rewrites must be a boolean")
+    if verify_rewrites and not isinstance(spec, BaseFFCore):
+        raise ValueError("verify_rewrites requires a built model")
     if type(assume_spherical_activation) is not bool:
         raise ValueError("assume_spherical_activation must be a boolean")
     if type(bound_spherical_products) is not bool:
@@ -982,6 +999,19 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activ
     if isinstance(spec, BaseFFCore):
         from .model_symmetry import analyze_model
 
+        if verify_rewrites:
+            from .preservation import analyze_rewrites
+
+            layers = getattr(spec, "layer_plan", None)
+            proof = analyze_rewrites(spec, layers=layers)
+            if (proof["status"] == "certified" and "layer_transfers" in proof
+                    and layers.policy is None and layers.recipe_search is None):
+                spec = _source_view(spec)
+                proof["source_transfer"] = True
+                proof["assumptions"].append(
+                    "Source checks transfer through the checked static layer plan under its runtime "
+                    "guards, including complete receiver neighborhoods when tiled."
+                )
         report = analyze_model(spec, stress=stress, sites=sites, bound_spherical_products=bound_spherical_products,
                                spherical_radius=spherical_radius)
     else:
@@ -1001,6 +1031,8 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activ
         from .derivatives import analyze_derivatives
 
         report["derivatives"] = analyze_derivatives(report)
+        if verify_rewrites:
+            report["preservation"] = proof
     return report
 
 

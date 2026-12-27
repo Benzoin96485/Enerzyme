@@ -97,30 +97,16 @@ def _precision(bits):
         yield
 
 
-def _source_view(model):
-    """Read a validated static plan's source on the same parameter owners."""
-    from copy import copy
-
-    view = copy(model)
-    view.layer_plan = None
-    return view
-
-
 def _static(model, fields, group, *, assume_spherical_activation=False, permutation=False,
             gradient_consistency=False, verify_rewrites=False, bound_spherical_products=False,
             spherical_radius=None, frame_min_length=None):
-    from ..models.mp.recipe import (analyze_rewrites, analyze_symmetry, require_gradient_consistency,
+    from ..models.mp.recipe import (analyze_symmetry, require_gradient_consistency,
                                     require_rewrites, require_symmetry, symmetry_obligations)
     from ..models.mp.recipe.symmetry import GROUPS
 
     with _LOCK:
-        layers = getattr(model, "layer_plan", None)
-        proof = analyze_rewrites(model, layers=layers) if verify_rewrites else None
-        transfer = (proof is not None and proof["status"] == "certified" and "layer_transfers" in proof
-                    and layers.policy is None and layers.recipe_search is None)
-        if transfer:
-            model = _source_view(model)
-        report = analyze_symmetry(model, stress="stress" in fields, assume_spherical_activation=assume_spherical_activation,
+        report = analyze_symmetry(model, stress="stress" in fields, verify_rewrites=verify_rewrites,
+                                  assume_spherical_activation=assume_spherical_activation,
                                   bound_spherical_products=bound_spherical_products,
                                   spherical_radius=spherical_radius, frame_min_length=frame_min_length)
     actions = GROUPS[group] + (("permutation",) if permutation else ())
@@ -174,7 +160,7 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
     if gradient_consistency:
         assumptions.extend(derivative["assumptions"])
     if verify_rewrites:
-        evidence["rewrites"] = proof
+        proof = evidence["rewrites"] = report["preservation"]
         try:
             require_rewrites(proof)
         except ValueError as error:
@@ -186,10 +172,8 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
         else:
             checks["rewrites"] = dict(status="certified")
             assumptions.extend(proof["assumptions"])
-            if transfer:
+            if proof.get("source_transfer"):
                 checks["rewrites"]["layer_transfers"] = sorted(proof["layer_transfers"])
-                assumptions.append("Source checks transfer through the checked static layer plan under its runtime "
-                                   "guards, including complete receiver neighborhoods when tiled.")
     status = _overall(checks) if report["outputs"] else "unsupported"
     if "unsupported" in report:
         evidence["reason"] = report["unsupported"]

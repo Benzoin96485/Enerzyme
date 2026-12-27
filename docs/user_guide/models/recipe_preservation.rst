@@ -36,17 +36,22 @@ To require both properties on an assembled force field, run
        --require-rewrites
 
 Here ``outputs`` covers the energy and force paths in :doc:`recipe_symmetry`.
-The separate ``preservation`` object covers the saved static block plan.
+The ``preservation`` object checks the saved blocks and any installed
+static layer plan. The same check runs in ``assess`` and in ``certify``
+with ``--verify-rewrites``. When ``source_transfer`` is true, the
+model checks also cover the static moves in ``layer_transfers`` under
+their runtime guards. A measured policy needs separate evidence.
 For a built recipe named ``model``, the equivalent Python checks are
 
 .. code-block:: python
 
    from enerzyme.models.mp.recipe import (
-       analyze_rewrites, analyze_symmetry, require_rewrites, require_symmetry,
+       analyze_symmetry, require_rewrites, require_symmetry,
    )
 
-   require_symmetry(analyze_symmetry(model), "E(3)", "permutation")
-   report = analyze_rewrites(model)
+   checked = analyze_symmetry(model, verify_rewrites=True)
+   require_symmetry(checked, "E(3)", "permutation")
+   report = checked["preservation"]
    require_rewrites(report)
    for name, block in report["blocks"].items():
        for step in block["steps"]:

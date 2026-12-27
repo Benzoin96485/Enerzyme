@@ -636,7 +636,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         if failure is not None:
             continue
         if check and not checked and proof.evidence.get("gradient_consistency") == "conditional":
-            from ..certification.api import _source_view
+            from ..models.mp.recipe.symmetry import _source_view
 
             view = _source_view(model) if "layer_transfers" in proof.checks.get("rewrites", {}) else model
             probe = _gradient_probe(view, graph, index, scale)

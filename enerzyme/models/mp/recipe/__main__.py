@@ -251,12 +251,10 @@ def main(argv=None):
                     spec.eval()
             elif entry is not None and entry["architecture"] != "recipe":
                 parser.error("use --model-symmetry for a named model or export its recipe first")
-            report = analyze_symmetry(spec, ff_id=args.ff or "FF01", stress=args.stress,
+            report = analyze_symmetry(spec, ff_id=args.ff or "FF01", stress=args.stress, verify_rewrites=verify,
                                       assume_spherical_activation=args.assume_spherical_activation,
                                       bound_spherical_products=args.bound_spherical_products,
                                       spherical_radius=args.spherical_radius, frame_min_length=args.frame_min_length)
-            if verify:
-                report["preservation"] = analyze_rewrites(spec)
             print(json.dumps(report, indent=2))
             if args.require_rewrites:
                 require_rewrites(report["preservation"])

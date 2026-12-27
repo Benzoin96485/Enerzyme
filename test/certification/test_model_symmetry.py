@@ -1,12 +1,14 @@
 """Check source proofs against live layer bindings and independent E/F transformations."""
 
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+import yaml
 
 from enerzyme.models import layers as L
 from enerzyme.models.ff import build_model
@@ -397,6 +399,42 @@ def test_untrusted_input_and_unknown_lowering_fail_closed():
     model = _model(fuse_layers=True)
     with pytest.raises(ValueError, match="execution plans"):
         require_symmetry(analyze_symmetry(model), "rotation")
+
+
+def test_rewrite_check_requires_a_built_model():
+    with pytest.raises(ValueError, match="built model"):
+        analyze_symmetry(load_recipe(CONFIG / "recipes/vector.yaml"), verify_rewrites=True)
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_model_cli_checks_the_same_static_plan_as_assessment(tmp_path, capsys, named):
+    from enerzyme import assess
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    params, layers = default_params("painn")
+    entry = (dict(architecture="painn", layers=layers, build_params=dict(params, block_backend="recipe"))
+             if named else _entry("painn"))
+    entry["build_params"]["fuse_layers"] = True
+    path = tmp_path / "static.yaml"
+    path.write_text(yaml.safe_dump(dict(Modelhub=dict(external_FFs=dict(FF15=entry))), sort_keys=False))
+    main([str(path), "--ff", "FF15", "--model-symmetry", "--eval", "--require-rewrites",
+          "--require-symmetry", "E(3)", "--require-symmetry", "permutation", "--require-gradient-consistency"])
+    report = json.loads(capsys.readouterr().out)
+    proof = report["preservation"]
+    assert proof["status"] == "certified" and proof["source_transfer"]
+    assert not report["training"]
+    assessment = assess(path, ff_id="FF15")
+    assert assessment["contracts"]["rewrites"]["layer_transfers"] == sorted(proof["layer_transfers"])
+
+    model = build_model(entry["architecture"], entry["layers"], entry["build_params"], verbose=0).eval()
+    plan = model.layer_plan
+    assert plan is not None
+    assert "unsupported" in analyze_symmetry(model)
+    for changed in (replace(plan, policy=FusionPolicy()), replace(plan, window_source=-1, window_consumers=())):
+        model.layer_plan = changed
+        checked = analyze_symmetry(model, verify_rewrites=True)
+        assert "unsupported" in checked and not checked["preservation"].get("source_transfer")
+        assert model.layer_plan is changed
 
 
 def test_model_cli_and_output_selection(tmp_path, monkeypatch, capsys):
