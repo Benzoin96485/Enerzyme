@@ -246,11 +246,18 @@ def gather(src: Tensor, index: Tensor) -> Tensor:
     return out.view((index.shape[0],) + tuple(src.shape[1:]))
 
 
+_LEGACY_TRANSPOSE_STORE = torch.__version__ < (2, 6)
+
+
 def gather_sender(src: Tensor, index: Tensor) -> Tensor:
     """Gather sender features while keeping the two endpoint gradients independent."""
     if torch.compiler.is_compiling() and src.device.type == "cpu":
         # Inductor can fuse a row-wise receiver reduction with the sender
         # reduction, reading its zero buffer before the indexed writes.
+        if _LEGACY_TRANSPOSE_STORE and src.ndim > 2:
+            # Keep channels contiguous. Older C++ tiled transpose stores
+            # cannot emit the atomic additions in index_select's backward.
+            return src.transpose(0, 1).contiguous().index_select(1, index).transpose(0, 1)
         columns = src.movedim(0, -1).contiguous()
         return columns.index_select(-1, index).movedim(-1, 0)
     return src.index_select(0, index)

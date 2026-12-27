@@ -148,8 +148,7 @@ def _mixer(program, op, layer):
            and (layer.lmax, layer.mmax, layer.reduced_dim) == (sphere.lmax, sphere.mmax, sphere.local_size)
            and layer.input_dim == (sphere.lmax + 1) * layer.channels
            and layer.degree_kernel_size == size
-           and not {"_mix_m0", "_mix_rank_compact", "_scatter_degree_kernel", "_scatter_rank_kernel",
-                    "_scatter_channel_kernel"} & vars(layer).keys(), op.name)
+           and not {"_mix_m0", "_mix_rank_compact", "_scatter_kernel"} & vars(layer).keys(), op.name)
     channels = 1 if layer.mode == "degree" else layer.rank or layer.channels
     _check(layer.weight.shape == (layer.input_dim, size * channels), op.name)
     if layer.mode == "degree_channel" and layer.rank:

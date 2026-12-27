@@ -9,6 +9,7 @@ from e3nn.util import explicit_default_types
 
 
 @lru_cache(maxsize=None)
+@torch.compiler.assume_constant_result
 def _unit_three_j(l1, l2, l3):
     return o3.wigner_3j(l1, l2, l3, dtype=torch.float64, device="cpu")
 

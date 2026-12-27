@@ -91,12 +91,14 @@ def molecular_systems(Ra, batch_seg, cell, pbc, N, prepared=None):
     if size > 1 and batch_seg is None:
         raise ValueError("Multiple structures require batch_seg")
     cells = None if cell is None else cell.reshape(-1, 3, 3).to(Ra)
-    flags = None if pbc is None else pbc.reshape(-1, 3).bool().tolist()
+    # A functorch-wrapped tensor can lack direct storage for tolist().
+    # Transfer the discrete flags together before reading each system.
+    flags = None if pbc is None else pbc.reshape(-1, 3).bool().cpu()
     if (cells is not None and len(cells) != size) or (flags is not None and len(flags) != size):
         raise ValueError("Expected one cell and one set of pbc flags per structure")
     for g in range(size):
-        periodic = cells is not None if flags is None else any(flags[g])
-        if periodic and (cells is None or (flags is not None and not all(flags[g]))):
+        periodic = cells is not None if flags is None else bool(flags[g].any())
+        if periodic and (cells is None or (flags is not None and not bool(flags[g].all()))):
             raise ValueError("Periodic virtual sites require a cell and full 3D periodicity")
         ids = torch.arange(len(Ra), device=Ra.device) if size == 1 else (batch_seg == g).nonzero().flatten()
         yield ids, cells[g] if periodic else None

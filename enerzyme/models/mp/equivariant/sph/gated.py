@@ -35,7 +35,10 @@ class FocusLinear(nn.Module):
             self.register_parameter("bias", None)
 
     def forward(self, x: Tensor) -> Tensor:
-        out = torch.einsum("...fi,fio->...fo", x, self.weight)
+        if x.ndim == 3 and x.shape[1] == self.n_focus:
+            out = torch.bmm(x.transpose(0, 1), self.weight).transpose(0, 1)
+        else:
+            out = torch.einsum("...fi,fio->...fo", x, self.weight)
         if self.bias is not None:
             out = out + self.bias
         return out

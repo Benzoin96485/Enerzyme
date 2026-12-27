@@ -93,7 +93,8 @@ class RadialChannelMix(_ShellWeights):
 
 def mix_shells(raw: Tensor, weight: Tensor, shells: Tensor) -> Tensor:
     """Mix radial channels independently at each angular degree and channel."""
-    if torch.compiler.is_compiling():
+    # Legacy functorch wrappers may not expose storage for shells.tolist().
+    if torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active():
         shell = angular_shells(shells, raw.shape[2])
         weight = weight.index_select(0, shell)
         # The batched product leaves the channel axis outermost, so the

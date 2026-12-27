@@ -140,8 +140,10 @@ class USeriesMesh:
         if not (torch.isfinite(volume) & (volume > 0)):
             raise ValueError("The u-series mesh requires a nonsingular cell")
         self.split = split
-        lengths = cell.norm(dim=1)
-        self.shape = tuple(max(8, 2 * math.ceil(d / (2 * spacing))) for d in lengths.tolist())
+        # A discrete mesh extent does not participate in cell derivatives.
+        # Scalar reads also work on early functorch wrappers without storage.
+        lengths = cell.detach().norm(dim=1).cpu()
+        self.shape = tuple(max(8, 2 * math.ceil(d.item() / (2 * spacing))) for d in lengths)
         inverse = torch.linalg.inv(cell)
         self.scale = inverse * cell.new_tensor(self.shape)
         axes = [torch.fft.fftfreq(n, device=cell.device, dtype=cell.dtype) for n in self.shape[:2]]

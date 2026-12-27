@@ -103,7 +103,7 @@ def test_preset_coverage_counts_and_probe():
     assert summary["named"] == summary["built"] == summary["composable"] == 3
     assert rows["recipe"]["recipe"] and not summary["recipe_cores"]
     backends = rows["dimenet"]["force_guards"]["training_backends"]
-    assert backends["cpu_torch.float32"] == "aot_eager"
+    assert backends["cpu_torch.float32"] == ("eager" if torch.__version__ < (2, 6) else "aot_eager")
     assert backends["cuda_torch.float32"] == "eager"
     assert summary["layer_matches"] == ["dimenet", "schnet"]
     assert summary["projection_groups"] == ["dimenet", "schnet"]

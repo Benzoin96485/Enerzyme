@@ -406,7 +406,8 @@ def test_moment_cache_limit_preserves_output_and_unused_gradients():
     torch.compiler.reset()
     try:
         predict = compile_magnetic_moments(model, backend="aot_eager")
-        with config.patch(recompile_limit=1):
+        limit = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+        with config.patch({limit: 1}):
             for case in ("mixed", "pairs"):
                 data = _batch(case)
                 expected = forward(native, data, torch.float64, train=True)["Ma"]

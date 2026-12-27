@@ -85,16 +85,22 @@ def apply_rotary_position_embedding(
     return x_g * cos + y * sin
 
 
+# Dynamo 2.5 rejects torch.sym_{min,max} when a static shape returns a
+# Python integer. Retain symbolic tile sizes on backends that support them.
+_tile_min = min if torch.__version__ < (2, 6) else torch.sym_min
+_tile_max = max if torch.__version__ < (2, 6) else torch.sym_max
+
+
 def _grouped_efa(q: Tensor, k: Tensor, v: Tensor, weights: Tensor,
                  batch: Tensor, num_graphs: int) -> Tensor:
     """Evaluate Q(KᵀV) within each molecule using bounded row tiles."""
     n, directions, channels = q.shape
     features = directions * channels
-    tile_size = torch.sym_min(32, torch.sym_max(1, n // num_graphs))
+    tile_size = _tile_min(32, _tile_max(1, n // num_graphs))
     # Sum of ceil(count / tile_size) over the nonempty groups is at most
     # ceil(n / tile_size) + num_graphs - 1. No device read is needed to size
     # the buffers, including for unequal sizes, missing or interleaved IDs.
-    num_tiles = torch.sym_min(n, (n + tile_size - 1) // tile_size + num_graphs - 1)
+    num_tiles = _tile_min(n, (n + tile_size - 1) // tile_size + num_graphs - 1)
     counts = batch.new_zeros(num_graphs).index_add(0, batch, torch.ones_like(batch))
     group_tiles = (counts + tile_size - 1) // tile_size
     tile_ends = group_tiles.cumsum(0)

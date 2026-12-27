@@ -35,6 +35,9 @@ def _mace_models(codegen):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("codegen", ["default", "fx"])
+# Use the production VJP capture options also on 2.5, where fullgraph
+# does not enable data-dependent cutoff lengths by default.
+@torch._dynamo.config.patch(capture_dynamic_output_shape_ops=True, capture_scalar_outputs=True)
 def test_mace_fx_checkpoint_sparse_edges_and_derivatives(dtype, codegen):
     old_dtype = torch.get_default_dtype()
     torch.set_default_dtype(dtype)

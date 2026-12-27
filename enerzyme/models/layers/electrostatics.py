@@ -498,14 +498,17 @@ def neutral_charge_equilibration(
             charges, weights, target = charges.float(), weights.float(), target.float()
         if not torch.finfo(weights.dtype).tiny <= eps <= torch.finfo(weights.dtype).max:
             raise ValueError("eps must be representable as a normal number in the accumulation dtype")
-    if mode != "damped":
-        counts = scatter_sum(charges.new_ones((n_atoms, 1)), batch_seg)
-        count = counts[batch_seg].clamp_min(1)
     raw_sum = scatter_sum(weights, batch_seg)
+    # Infer the graph count once. Repeating max(batch_seg) produces unrelated
+    # symbolic sizes in older compilers even for the very same segment tensor.
+    size = raw_sum.shape[0]
+    if mode != "damped":
+        counts = scatter_sum(charges.new_ones((n_atoms, 1)), batch_seg, size)
+        count = counts[batch_seg].clamp_min(1)
     if mode == "legacy":
         dead = raw_sum <= 0
         effective = torch.where(dead[batch_seg], torch.ones_like(weights) / count, weights)
-        summed_weights = scatter_sum(effective, batch_seg)
+        summed_weights = scatter_sum(effective, batch_seg, size)
         summed_weights = summed_weights + torch.where(
             dead,
             torch.zeros_like(summed_weights),
@@ -514,7 +517,7 @@ def neutral_charge_equilibration(
     else:
         effective = weights if mode == "damped" else weights + eps / count
         summed_weights = raw_sum + eps
-    summed_charges = scatter_sum(charges, batch_seg)
+    summed_charges = scatter_sum(charges, batch_seg, size)
     delta = target.unsqueeze(-1) - summed_charges[batch_seg]
     updated = charges + effective / summed_weights[batch_seg] * delta
     if mode != "legacy":

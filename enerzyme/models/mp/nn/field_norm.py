@@ -40,13 +40,16 @@ class VecLayerNorm(nn.Module):
             self.weight = torch.nn.Parameter(weight)
         else:
             self.register_buffer("weight", weight)
-        if self.norm_type == "rms":
-            self._norm = self.rms_norm
-        elif self.norm_type == "max_min":
-            self._norm = self.max_min_norm
-        else:
-            self._norm = self.none_norm
         self.reset_parameters()
+
+    def _norm(self, vec: Tensor) -> Tensor:
+        # Guard the mode itself. Dynamo 2.5 can reuse a trace across
+        # instances when the only difference is a saved bound method.
+        if self.norm_type == "rms":
+            return self.rms_norm(vec)
+        if self.norm_type == "max_min":
+            return self.max_min_norm(vec)
+        return self.none_norm(vec)
 
     def reset_parameters(self) -> None:
         self.weight.data.copy_(torch.ones(self.hidden_channels))
@@ -203,7 +206,7 @@ class TensorLayerNorm(nn.Module):
         self.lmax = int(lmax)
         self.eps = float(eps)
         self.channels = int(num_channels)
-        self.split_sizes = [2 * l + 1 for l in range(self.lmax + 1)]
+        self.split_sizes = [2 * degree + 1 for degree in range(self.lmax + 1)]
         self.register_buffer("degree_index", degree_index(self.lmax), persistent=False)
         balance = [1.0 / width for width in self.split_sizes for _ in range(width)]
         self.register_buffer(

@@ -14,10 +14,11 @@ import torch.nn.functional as F
 from e3nn.o3._spherical_harmonics import _spherical_harmonics
 from torch import Tensor
 
+from ..mp.basis.radial import gaussian_expansion
 from ..mp.ops import safe_normalize, scatter_sum
 from .radius_utils import envelope_fn
 from .radius_graph import PreparedBiKNN, biknn_radius_graph_from_batch
-from .smearing import GaussianSmearing, LinearSigmoidSmearing, SigmoidSmearing, SiLUSmearing
+from .smearing import SiLUSmearing
 from .types import GraphAttentionData
 
 
@@ -36,13 +37,19 @@ def get_edge_distance_expansion(
         # CPU preprocessing can supply distances to a CUDA-resident map.
         values = distance_map(edge_distance.flatten().to(distance_map.fc1.weight))
         return values.to(device=device, dtype=dtype)
-    expansion_cls = {
-        "gaussian": GaussianSmearing,
-        "sigmoid": SigmoidSmearing,
-        "linear_sigmoid": LinearSigmoidSmearing,
-    }[distance_function]
-    basis = expansion_cls(0.0, max_radius, edge_distance_expansion_size, basis_width_scalar=2.0)
-    return basis.to(device=device, dtype=dtype)(edge_distance.flatten())
+    if distance_function not in ("gaussian", "sigmoid", "linear_sigmoid"):
+        raise KeyError(distance_function)
+    if edge_distance_expansion_size < 2 or max_radius == 0:
+        raise ValueError("Distance smearing requires two distinct centers")
+    offset = torch.linspace(0.0, max_radius, edge_distance_expansion_size)
+    step = offset[1] - offset[0]
+    offset = offset.to(device=device, dtype=dtype)
+    if distance_function == "gaussian":
+        # As in gaussian_grid, square the native spacing at Python double precision.
+        coeff = -0.5 / (2.0 * step).double().square()
+        return gaussian_expansion(edge_distance.flatten(), offset, coeff.to(device=device))
+    x = (2.0 / step).to(device=device) * (edge_distance.reshape(-1, 1) - offset)
+    return torch.sigmoid(x) + 0.001 * x if distance_function == "linear_sigmoid" else torch.sigmoid(x)
 
 
 def get_frequency_vectors(

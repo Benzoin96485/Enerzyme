@@ -12,6 +12,15 @@ from enerzyme.models.ff import get_ff_core
 from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
 
+def _recorded_eager(model, record):
+    # The old CPU compiler deliberately avoids lowering a force VJP to
+    # unknown backends. Keep the same backend identity as GraphRecorder.
+    from torch._dynamo.backends.registry import lookup_backend
+
+    record.compiler_fn = lookup_backend("eager")
+    return torch._dynamo.optimize(record)(model)
+
+
 def test_dual_spherical_harmonics_remains_scriptable():
     from enerzyme.models.mp.equivariant.e3nn.dispatch import _dispatch_spherical_harmonics
 
@@ -69,7 +78,7 @@ def test_fx_codegen_preserves_checkpoint_derivatives_and_captures_contractions(a
             return graph.forward
 
         batch = make_batch(random_molecules(107, [5, 4]), torch.float64)
-        compiled = torch.compile(model, backend=record)
+        compiled = _recorded_eager(model, record)
         expected = forward(reference, batch, torch.float64, train=True)
         actual = forward(compiled, batch, torch.float64, train=True)
         for outputs in (expected, actual):
@@ -190,7 +199,7 @@ def test_default_compiled_kernels_match_the_scripted_checkpoint(architecture):
             }
 
         gold, expected_gradients = result(reference, reference)
-        for runner in (model, torch.compile(model, backend=record)):
+        for runner in (model, _recorded_eager(model, record)):
             actual, gradients = result(model, runner)
             for key in gold:
                 torch.testing.assert_close(actual[key], gold[key])
@@ -239,7 +248,7 @@ def test_opt_in_dual_kernels_preserve_gradients_and_precision_guards(architectur
 
         batch = make_batch(random_molecules(107, [5, 4]), dtype)
         expected = step(reference, reference, batch, dtype)
-        for runner in (model, torch.compile(model, backend=record)):
+        for runner in (model, _recorded_eager(model, record)):
             actual = step(model, runner, batch, dtype)
             torch.testing.assert_close(actual, expected)
         if architecture == "equflash":

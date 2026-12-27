@@ -139,6 +139,7 @@ def test_descriptor_recipe_energy_forces_and_training_gradients(extended):
                         torch.testing.assert_close(q.grad, p.grad, atol=1e-9, rtol=1e-9)
 
 
+@torch._dynamo.config.patch(capture_dynamic_output_shape_ops=True)
 def test_descriptor_with_symbolic_edge_count_compiles():
     """The hard radius selection in RangeSeparation produces a symbolic edge count."""
     native, recipes = _models(False)

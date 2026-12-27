@@ -120,6 +120,7 @@ def test_dpa4_recipe_full_weight_map_and_force_gradients(active):
                         torch.testing.assert_close(q.grad, p.grad, atol=1e-9, rtol=1e-9)
 
 
+@torch._dynamo.config.patch(capture_dynamic_output_shape_ops=True)
 def test_dpa4_recipe_dynamo_double_backward():
     model = _recipe()
     assert model._partitioned_norm_force_dtype == torch.float64
