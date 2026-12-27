@@ -76,12 +76,7 @@ def _local_schedule(spec, pair):
         dependent = {key for key, value in zip(state, p.returns, strict=True) if value in dependent}
 
 
-def require_center_local(model):
-    """Reject a pipeline unless every atomic energy uses only its own receiver edges.
-
-    Check the declared operators, source pipeline and actual lowering together.
-    The evidence applies to the current standard modules and static plan.
-    """
+def _require_local_structure(model):
     _need(isinstance(model, ComposableCore) and _terminal_force(model) is not None,
           "expected a static recipe ending in Force")
     pre, post, g = model.pre_sequence, model.post_sequence, model.requires
@@ -152,6 +147,16 @@ def require_center_local(model):
         spec = getattr(model, "recipe_spec", None)
         _need(spec, "missing typed recipe")
     _local_schedule(spec, pair)
+    return plan
+
+
+def require_center_local(model):
+    """Reject a pipeline unless every atomic energy uses only its own receiver edges.
+
+    Check the declared operators, source pipeline and actual lowering together.
+    The evidence applies to the current standard modules and static plan.
+    """
+    plan = _require_local_structure(model)
     source = copy(model)
     source.layer_plan = None  # Check the source separately from its lowering.
     # The checked prefix selects the same edges before widening. Recomputed

@@ -1195,12 +1195,15 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             raise ValueError(f"Use --dataset for fixed embedding inputs {sorted(scalars)}. "
                              "A trajectory needs a rule for their values between frames.")
     if hasattr(model, "block_recipe") or getattr(model, "recipe_spec", None) is not None:
-        # A missing memory-saving schedule is independent of the quality
-        # gates. Check the live program without running a second model.
-        from ..models.mp.recipe import require_center_local
+        from ..models.mp.recipe.locality import _require_local_structure, require_center_local
 
+        # A full E/F source and rewrite proof leaves only the extra locality
+        # checks. A weaker or different request must not imply eligibility.
         try:
-            require_center_local(model)
+            if proof.status == "certified" and symmetry == "E(3)" and not stress:
+                _require_local_structure(model)
+            else:
+                require_center_local(model)
         except ValueError as exc:
             report["local_energy_tiles"] = dict(eligible=False, reason=str(exc))
         else:

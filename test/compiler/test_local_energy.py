@@ -229,3 +229,30 @@ def test_assessment_shows_storage_options_separately_from_quality():
     assert not two["local_energy_tiles"]["eligible"]
     assert "aggregated sender" in two["local_energy_tiles"]["reason"]
     assert "local_energy_tiles" not in two["review"]
+
+
+def test_assess_reuses_only_the_complete_source_proof(monkeypatch):
+    from enerzyme import assess
+    from enerzyme.models.mp.recipe import locality
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Repeated a completed source or lowering check")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(locality, "analyze_model", unexpected)
+        patch.setattr(locality, "analyze_rewrites", unexpected)
+        assert assess(FIRST)["local_energy_tiles"]["eligible"]
+    # A request that omits inversion has not checked the full contract.
+    with monkeypatch.context() as patch:
+        def unverified(*args, **kwargs):
+            raise ValueError("missing source check")
+
+        patch.setattr(locality, "analyze_model", unverified)
+        partial = assess(FIRST, symmetry="SE(3)")
+        assert partial["local_energy_tiles"] == dict(eligible=False, reason="missing source check")
+        with pytest.raises(ValueError, match="missing source check"):
+            require_center_local(network("first").eval())
+    # An invalid lowering still blocks the recommendation.
+    model = network("first").eval()
+    model.blocks[0].register_forward_hook(lambda *_: None)
+    assert not assess(model)["local_energy_tiles"]["eligible"]
