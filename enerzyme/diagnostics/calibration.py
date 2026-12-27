@@ -61,9 +61,8 @@ def _batch_rows(indices, size):
 
 def _split_matches(args, keys):
     """Keep one cross-split witness per affected group, including interior batch rows."""
-    calibration = [args.frame, *(args.calibration_frames or ())]
-    if args.edge_frame is not None:
-        calibration.append(args.edge_frame)
+    # All inspected frames informed endpoint selection, even if discarded.
+    calibration = [args.frame, *(args.calibration_frames or ()), *args.edge_frame]
     seen, matches = {}, {}
     for split, starts in (("calibration", calibration), ("holdout", args.holdout), ("test", args.test_frames)):
         for i in _batch_rows(starts or (), args.train_batch_size):
@@ -133,6 +132,34 @@ def _dataset_batches(args, model, indices, dtype, targets, graph_hashes, *, sour
         if terms:
             batch.update({loss_label(k): y for k, _, y in terms})
         yield index, batch
+
+
+def _edge_endpoints(batches):
+    """Keep the smallest and largest input graphs from a calibration stream.
+
+    Equal counts prefer the first frame. This only selects examples. The
+    policy still checks the actual workload at each site inside the model.
+    """
+    counts = {}
+    lo = hi = None
+    for frame, batch in batches:
+        if frame in counts:
+            raise ValueError("Edge calibration needs distinct frame indices.")
+        coords = batch["Ra"]
+        signature = (coords.shape, coords.dtype, coords.device)
+        if not counts:
+            target = signature
+        elif signature != target:
+            raise ValueError("Edge calibration frames need the same atom count, dtype and device.")
+        counts[frame] = batch["idx_i"].numel()
+        if lo is None or counts[frame] < counts[lo]:
+            lo, small = frame, batch
+        if hi is None or counts[frame] > counts[hi]:
+            hi, large = frame, batch
+    if not counts:
+        raise ValueError("No edge calibration frames.")
+    endpoints = [lo] if lo == hi else [lo, hi]
+    return small, None if lo == hi else large, dict(input_edges=counts, endpoints=endpoints)
 
 
 def _validation_inputs(args, model, dtype, targets, graph_hashes):
@@ -346,8 +373,8 @@ def main(argv=None):
     parser.add_argument("--holdout", type=int, nargs="+", help="replay on separate dataset or HcgC frames")
     parser.add_argument("--test-frames", type=int, nargs="+",
                         help="test the final profile on disjoint batches and estimate fusion search payback")
-    parser.add_argument("--edge-frame", type=int,
-                        help="second endpoint for eligible edge and angle programs on the same atoms")
+    parser.add_argument("--edge-frame", type=int, nargs="+", default=[], metavar="I",
+                        help="second endpoint, or several dataset frames to select edge-count extrema with --frame")
     parser.add_argument("--calibration-frames", type=int, nargs="+",
                         help="additional dataset frames for --auto-precision, disjoint from holdouts")
     parser.add_argument("--holdout-seeds", type=int, nargs="+",
@@ -429,10 +456,12 @@ def _run(parser, args):
         parser.error("--core-params requires one named preset via --only")
     index = args.frame if args.dataset else args.hcg_frame
     requested = [index, *(args.holdout or ()), *(args.calibration_frames or ()), *(args.test_frames or ())]
-    if args.edge_frame is not None:
+    if args.edge_frame:
         if not args.algebra or index is None:
             parser.error("--edge-frame needs --algebra and --dataset or --hcg-frame.")
-        requested.append(args.edge_frame)
+        if len(args.edge_frame) > 1 and not args.dataset:
+            parser.error("Multiple --edge-frame indices require --dataset.")
+        requested.extend(args.edge_frame)
     if len(requested) > 1 and index is None:
         parser.error("--holdout needs --dataset or --hcg-frame")
     if index is not None and (min(requested) < 0 or len(set(requested)) != len(requested)
@@ -464,11 +493,12 @@ def _run(parser, args):
     else:
         data = make_batch(random_molecules(25, [args.atoms]), dtype)
         source = f"{args.atoms} atoms, seed 25"
+    endpoints = [index, *args.edge_frame]
     edge_batch = None
     if not args.dataset:
         base_batch = _transfer(data, args.device, dtype)
-        if args.edge_frame is not None:
-            other = hcg_batch(args.edge_frame, "cpu", args.hcg_data)
+        if args.edge_frame:
+            other = hcg_batch(args.edge_frame[0], "cpu", args.hcg_data)
             edge_batch = _transfer(other, args.device, dtype)
     budget = args.workspace_mib * 1024**2
     report = dict(
@@ -539,8 +569,19 @@ def _run(parser, args):
             from .assessment import _input_radius
 
             _input_radius(model, args.graph_radius, None, args.dataset)
-            selected = [index] if args.edge_frame is None else [index, args.edge_frame]
-            batches = dict(_dataset_batches(args, model, selected, dtype, targets, graph_hashes, source_ids=source_ids))
+            selected = [index, *args.edge_frame]
+            stream = _dataset_batches(args, model, selected, dtype, targets, graph_hashes, source_ids=source_ids)
+            if len(selected) > 2:
+                batch, edge_batch, sample = _edge_endpoints(stream)
+                endpoints = sample["endpoints"]
+                report.update(edge_sample=sample, source=f"{args.dataset.name}, frame {endpoints[0]}")
+                print(name, "input edge endpoints", [(i, sample["input_edges"][i]) for i in endpoints])
+            else:
+                # A single explicit pair retains its original order and can
+                # differ in angle counts even if both edge counts are equal.
+                batches = dict(stream)
+                batch = batches[index]
+                edge_batch = batches[selected[1]] if len(selected) == 2 else None
             if source_ids is not None:
                 ids = source_ids.get("index")
                 if ids is not None:
@@ -552,7 +593,6 @@ def _run(parser, args):
                                          f"{hit['other_split']} and {split} batches.")
                 report["frame_checks"] = dict(source_ids="disjoint" if ids is not None else "unavailable")
                 source_ids = None
-            batch, edge_batch = batches[index], batches.get(args.edge_frame)
         else:
             batch = role_probe_inputs(model, base_batch) if index is None else base_batch
         if args.activate_zero_matrices is not None:
@@ -583,9 +623,9 @@ def _run(parser, args):
             precision["search_seconds"] = _search_clock(batch["Ra"].device) - start
             precision["calibration_seeds"] = list(seeds)
             if args.dataset:
-                precision["calibration_frames"] = [index, *sorted(args.calibration_frames or ())]
-                if args.edge_frame is not None:
-                    precision["calibration_frames"].append(args.edge_frame)
+                precision["calibration_frames"] = [
+                    endpoints[0], *sorted(args.calibration_frames or ()), *endpoints[1:],
+                ]
             precision["validation_inputs"] = [f"{kind}.{key}" for kind, key, _ in validation]
             report.setdefault("precision", {})[name] = precision
             print(name, "precision", precision["status"], precision.get("reason", precision["selected"]), flush=True)
@@ -632,7 +672,7 @@ def _run(parser, args):
             report["search_fraction"] = args.search_fraction
         print(name, f"fusion search {search_seconds:.4g} s")
         if "edge_controls" in result:
-            report.update(interpolate_edges=True, edge_frame=args.edge_frame)
+            report.update(interpolate_edges=True, edge_frame=endpoints[1])
             if result.get("indexed_padding"):
                 report["indexed_padding"] = True
             details["edge_controls"] = result["edge_controls"]

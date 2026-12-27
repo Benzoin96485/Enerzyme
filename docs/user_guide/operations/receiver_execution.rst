@@ -994,13 +994,112 @@ An eligible measurement carries ``indexed_padding`` and a distinct
 graph ID. Training, single-frame measurements and earlier profiles
 retain the original planner.
 
-For a prospective test, reserve a prefix of the trajectory, pick the
-lowest and highest edge counts in that prefix, use a separate short
-segment for vetoes, then test the entire remaining segment. Fit one
-point if all counts agree. A later frame can need a new matrix width
-even if the edge count is in range. Count fallbacks, check force-loss
-gradients, and include the cost of screening frames in any deployment
-estimate.
+Choose calibration frames before production
+-------------------------------------------
+
+A trajectory can visit a different range of neighbor counts once it
+warms up. To fit one schedule, reserve a calibration prefix, a separate
+segment for vetoes and a final set of unseen frames. A single
+``--edge-frame I`` requests that exact second measurement. Pass several
+indices to screen a dataset instead. For example, given an ASE trajectory
+exported with positions in Å, atomic numbers and the periodic cell, and
+a model with a 5 Å neighbor radius, run
+
+.. code-block:: bash
+
+   enerzyme calibrate --config potential.yaml --checkpoint weights.pt \
+       --dataset positions.npz --graph-radius 5 --mode md --device cpu \
+       --frame 0 --edge-frame 8 16 24 32 40 48 56 64 --algebra \
+       --holdout 72 80 --test-frames 88 96 104 112 --expected-calls 3000 \
+       --out profile.json
+
+Use the same units, periodic flags, precision and neighbor list as in
+production. The screen counts directed input edges on the nine
+calibration frames, including frame 0. It keeps the first minimum and
+maximum in dataset order, or just one frame for a constant count.
+``edge_sample`` records every count and both selected IDs when distinct.
+All sampled frames count as calibration data in overlap checks, even if
+they were discarded. With ``--auto-precision`` the selected endpoints
+and any explicit ``--calibration-frames`` enter the precision fit.
+
+The input count can differ from the number of edges in a given layer.
+Each site still needs its own compatible measured range and matrix
+layout. Two graphs with equal counts can have different degree
+distributions. Use an explicit pair if you want to test different angle
+counts at the same edge count. Count fallbacks and include the cost of
+screening the frames in any deployment estimate. Generating the trajectory
+itself is outside the command's clock.
+
+Does it pay for an NVE trajectory?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+We tested the public Allegro OAM-S weights on periodic Si, LiF and MgO,
+using ASE velocity Verlet at 1 fs with 300 K initial velocities, four
+Xeon threads, FP64 geometry and FP32 model arithmetic. Each start used
+3,000 force evaluations, including the initial pose. We reversed route
+order on the second start. The table divides the total time without the
+policy by the total with it, charging each start its own preparation,
+calibration, verification, loading and warmup. Values above one saved
+wall time. Frames 0–33 of an existing trajectory supplied the range,
+34 and 35 could veto it, and 40, 44 and 48 tested it before deployment.
+
+.. list-table:: Two starts per cell and PyTorch version
+   :header-rows: 1
+
+   * - Cell
+     - Matrix planning
+     - Selected samples out of 122
+     - 2.13.0
+     - 2.5.1
+   * - Si, 64 atoms
+     - Original
+     - 122
+     - 1.884
+     - 1.736
+   * - MgO, 64 atoms
+     - Original
+     - 3
+     - 0.933
+     - 0.945
+   * - LiF, 8 atoms
+     - Original
+     - 85
+     - 0.913
+     - 0.916
+   * - LiF, 8 atoms
+     - Shared padded shape
+     - 85
+     - 1.109
+     - 1.122
+   * - LiF, 64 atoms
+     - Original
+     - 111
+     - 0.923
+     - 0.950
+   * - LiF, 64 atoms
+     - Shared padded shape
+     - 111
+     - 1.587
+     - 1.393
+
+The counts describe 61 sampled poses per start. We evaluated each
+automatic pose again with both routes and a wide reference. Among
+1,952 checks including the smaller Si and MgO cells, the maximum
+component difference relative to FP64 was below :math:`7.35\times10^{-6}`
+using :math:`|\Delta|/(1+|x_{64}|)`. Diverging trajectories require
+separate drift checks. MgO had 3,584 edges throughout the 64-atom
+calibration prefix and as many as 3,630 at the production samples. An
+exact-count policy rarely applied.
+
+For LiF, changing the matrix shape changed **which contraction ran**.
+To isolate that effect from different hosts and trajectory divergence,
+we replayed 44 fixed poses for both sizes on both stacks, measuring all
+six orders of the plain, original and padded routes within each process.
+In 173 of 176 comparisons the selected contraction changed from
+``packed_cg`` to ``indexed_cg``. All 173 had a shorter median step.
+Across all 44 poses the ratio of the two mean step times was 1.37–1.49
+at eight atoms and 1.62–2.07 at 64. These fixed-pose timings exclude
+setup. A deployment decision should use the measured trajectory totals.
 
 Choose settings on the deployment target
 ----------------------------------------

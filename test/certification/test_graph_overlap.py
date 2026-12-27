@@ -110,6 +110,63 @@ def test_calibration_reports_reordered_holdout_without_changing_exact_witness(tm
     }
 
 
+def test_discarded_edge_sample_is_still_calibration_data(tmp_path):
+    from enerzyme.diagnostics.calibration import main
+
+    data, out = tmp_path / "graphs.json", tmp_path / "profile.json"
+    middle = dict(WATER, idx_i=[0, 1, 1, 2], idx_j=[1, 0, 2, 1])
+    small = dict(WATER, idx_i=[0, 1], idx_j=[1, 0])
+    reverse = dict(WATER, idx_i=[2, 1, 1, 0], idx_j=[1, 2, 0, 1])
+    holdout = deepcopy(WATER)
+    holdout["Ra"][0][0] += .03
+    data.write_text(json.dumps([middle, small, WATER, holdout, reverse]))
+    assert main(["--only", "schnet", "--dataset", str(data), "--out", str(out), "--algebra",
+                 "--auto-precision", "--repeats", "3", "--edge-frame", "2", "1",
+                 "--holdout", "3", "--test-frames", "4"]) == 0
+    report = json.loads(out.read_text())
+    assert report["edge_sample"] == {"input_edges": {"0": 4, "1": 2, "2": 6}, "endpoints": [1, 2]}
+    assert report["source"] == "graphs.json, frame 1" and report["edge_frame"] == 2
+    assert report["precision"]["schnet"]["calibration_frames"] == [1, 2]
+    checks = report["frame_checks"]
+    assert checks["graphs"] == 5 and not checks["exact_graph_matches"]
+    assert checks["edge_multiset_matches"] == {
+        "test": dict(frame=4, other_split="calibration", other_frame=0),
+    }
+    assert "repeated" in report["independent_test"]["calibration_payback"]["reason"]
+
+
+def test_edge_sampling_uses_graph_size_and_stable_ties():
+    from enerzyme.diagnostics.calibration import _edge_endpoints
+
+    def sample(i, edges=6, atoms=3):
+        return i, dict(Ra=torch.zeros(atoms, 3), idx_i=torch.zeros(edges, dtype=torch.long))
+
+    first, extra, info = _edge_endpoints(iter([sample(2), sample(0), sample(1)]))
+    assert first["idx_i"].numel() == 6 and extra is None and info["endpoints"] == [2]
+    _, _, info = _edge_endpoints(iter([sample(3), sample(1, 4), sample(2, 4), sample(0)]))
+    assert info["endpoints"] == [1, 3]
+    with pytest.raises(ValueError, match="same atom count"):
+        _edge_endpoints([sample(0), sample(1, atoms=4)])
+    with pytest.raises(ValueError, match="distinct"):
+        _edge_endpoints([sample(0), sample(0)])
+
+
+def test_edge_sampling_tracks_source_ids_and_interior_batch_rows(tmp_path, capsys):
+    import numpy as np
+    from enerzyme.diagnostics.calibration import main
+
+    data, out = tmp_path / "train.npz", tmp_path / "profile.json"
+    np.savez(data, z=WATER["Za"], R=np.tile(WATER["Ra"], (8, 1, 1)), index=[0, 1, 2, 3, 4, 5, 6, 3])
+    args = ["--only", "schnet", "--dataset", str(data), "--out", str(out), "--mode", "train",
+            "--train-batch-size", "2", "--algebra", "--repeats", "3", "--test-frames", "6"]
+    with pytest.raises(SystemExit):
+        main([*args, "--edge-frame", "2", "4"])
+    assert "Source index 3" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main([*args, "--edge-frame", "2", "3"])
+    assert not out.exists()
+
+
 def test_rounded_input_match_precludes_payback_even_if_coordinates_differ(tmp_path):
     from enerzyme.diagnostics.calibration import main
 
