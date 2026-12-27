@@ -62,7 +62,26 @@ def direct_range(model, *, allow_added_self=False):
     pre = getattr(model, "pre_sequence", ())
     if len(pre) < 2:
         return None
-    d, r = pre[:2]
+    return _direct_range(model, pre[0], pre[1], allow_added_self)
+
+
+def coverage_range(model):
+    """Find the same graph contract across independent input layers, without moving them."""
+    pre = getattr(model, "pre_sequence", ())
+    ranges = [m for m in pre[1:] if type(m) is RangeSeparationLayer]
+    if len(ranges) != 1:
+        return None
+    r, = ranges
+    # Do not accept a second writer to the raw or selected geometry.
+    geometry = {"Ra", "idx_i", "idx_j", "offsets", "Dij_lr", "vij_lr",
+                "idx_i_sr", "idx_j_sr", "Dij_sr", "vij_sr"}
+    if any(not hasattr(m, "_output_fields") or not _plain(m)
+           or geometry.intersection(_fields(m, m._output_fields)) for m in pre[1:] if m is not r):
+        return None
+    return _direct_range(model, pre[0], r, True)
+
+
+def _direct_range(model, d, r, allow_added_self):
     if (type(d) is DistanceLayer and type(r) is RangeSeparationLayer
             and _plain(d) and _plain(r, "_edge_indices", "_select_edges")
             and _active(model, d) and _active(model, r) and (allow_added_self or not r.include_self)

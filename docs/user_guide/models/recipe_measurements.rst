@@ -454,10 +454,13 @@ readout has slope :math:`1/(2\sqrt{\rho})` at a positive density
 this one site while retaining the packed derivative reduced the
 force discrepancy to :math:`1.55\times10^{-6}`. This localizes a
 sensitivity in this untrained example. Changing the mode can mask
-the failure. Use the deployment mode for acceptance.
+the failure. Flattening the inputs to the frozen linear projections
+also brought the 2.5.1 gap down to :math:`7.55\times10^{-5}`. Applying
+the same change on 2.13.0 increased it from :math:`2.89\times10^{-6}`
+to :math:`7.69\times10^{-5}`. Keep the deployment mode fixed and test
+each target environment with its own reference and repeated calls.
 
-A zero cross derivative
-checks local dependence at these two inputs. It does not ensure that
+A zero cross derivative checks local dependence at these two inputs. It does not ensure that
 the model meets a numerical budget when batch size changes. Repeat
 the test with a trained checkpoint, realistic fragment IDs and the
 intended collator.
@@ -671,6 +674,53 @@ groups and ``contacts.isolated`` still counts single contacts only.
 A group witness records its size and up to eight members. The full
 membership is available in ``calibrate_continuity``.
 
+Check which layer wrote the radial features
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In the :doc:`first network <recipe_tutorial>`, move the gate to the
+embedding and remove the bias from the radial projection. The edge
+message becomes :math:`(W b_{ij})\odot x_j`. A cosine window on the
+first basis has no effect if a later layer replaces :math:`b_{ij}`.
+
+Run :download:`verify_radial.py <../../../example/compiler/verify_radial.py>`
+next to ``first_network.yaml`` to compare three replacements. It moves
+one atom from 4.5 to 5.5 across a cutoff of 5, leaving the other two
+fixed. Each pair of Modelhub configurations has identical tensors.
+Only the second adds a ``RadialWindow`` after the final basis. For
+:math:`t=r/r_c<1` the window is
+
+.. math::
+
+   h(t)=1-28t^6+48t^7-21t^8,\qquad b_{ij}=h(t)\,\phi_{ij}.
+
+It is zero beyond the cutoff, with :math:`h(1)=h'(1)=h''(1)=0`.
+The following FP64 CPU results use initialization seed 147.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Last basis
+     - :math:`J` before
+     - :math:`\Delta_F` before
+     - :math:`\Delta_F` after
+   * - ``PairGaussianRBF``
+     - 0.131
+     - 0.00824
+     - :math:`1.89\times10^{-13}`
+   * - ``SpeciesGaussianRBF``
+     - 0.244
+     - 0.129
+     - :math:`1.93\times10^{-13}`
+   * - ``BesselRBF`` (PaiNN)
+     - :math:`1.87\times10^{-8}`
+     - 0.135
+     - :math:`2.16\times10^{-19}`
+
+The Bessel example has a small energy residual and a large force jump.
+After windowing, all three meet :math:`J\le10^{-8}` and
+:math:`\Delta_F\le10^{-6}` at this crossing. Repeat the check for other
+elements and for every path that reads the neighbor list.
+
 Separate the input list from the Core cutoff
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -739,16 +789,23 @@ normalization branch needs separate evidence.
   reciprocal modes entering or leaving a spherical wave-vector cutoff
   as the cell changes.
 
-The assessment also checks pair counting. For a directly recognizable
-short-range list, a supplied graph must include each active directed
-pair exactly once when a head requires both directions or when checking
-``--stress`` for a short-range Core. A graph missing periodic images
-can still rotate perfectly with its cell. If ``input_pair_coverage``
-is missing, check ``sample.short_pair_issue`` and supply Cartesian
-offsets or rebuild the graph with ``--graph-radius``. Extra skin
-pairs at or beyond the strict cutoff are ignored. For periodic images
-the Cartesian offset is part of the key. Without a cell, image coverage
-is unknown. An ``ordered_sparse`` long-range term expects one direction
+Check every active directed pair in an explicit periodic graph. Include
+self images with nonzero lattice shifts. A graph missing whole image
+shells can still rotate perfectly. Use the largest required radius across
+the short list and all readers of the original list. A radial embedding
+or a shorter Core cutoff cannot establish the coverage of a longer
+multipole term.
+
+For supplied rows, include ``cell``, ``pbc`` and the Cartesian sender
+``offsets`` even when measuring only energy and forces. The check counts
+each active image separately, tolerating FP64 roundoff from rewrapping
+a skew cell. Skin rows outside the relevant support are ignored.
+When ``input_pair_coverage`` is missing, inspect ``sample.short_pair_issue``.
+A cell is needed to check nonzero image shifts. Without a cell, a list
+of zero offsets has the semantics of an isolated molecule. To rebuild
+the graph, pass the coordinates and cell with ``--graph-radius``.
+
+An ``ordered_sparse`` long-range term expects one direction
 per pair. Giving it the built-in bidirectional list counts its contribution
 twice, so ``pair_counting`` requests review. Check that the Core can
 use the same list before changing the input.

@@ -240,7 +240,7 @@ def _explain_force(model, high, witness, scale):
 
 
 def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference_device, proof,
-             compare_fp64, observables, loss_weights, check_batch, train_batch_size, policy_graphs, check_explicit, limits):
+             compare_fp64, observables, loss_weights, check_batch, train_batch_size, policy_graphs, coverage, limits):
     """One tensor and RNG integrity check for the entire stream of observations."""
     import torch
 
@@ -276,7 +276,7 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         with _fixed_execution(_format(high), models=(high,)) if high is not None else nullcontext():
             report = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode,
                               reference, proof, witness, observables, loss_weights, check_batch, high,
-                              train_batch_size, policy_graphs, check_explicit, limits)
+                              train_batch_size, policy_graphs, coverage, limits)
         if witness is not None and "prediction_failure" not in report:
             report["fp64_control"] = _explain_force(model, high, witness, scale)
         if any(t._version != version for t, version in versions):
@@ -303,10 +303,10 @@ def _input_radius(model, graph_radius, max_neighbors, dataset):
         if getattr(getattr(model, "requires", None), "edge_set", None) == "lr":
             external = graph_radius
         else:
-            from ..models.mp.fusion import direct_range
+            from ..models.mp.fusion import coverage_range
             from ..models.mp.recipe.continuity import input_pair_consumers
 
-            prefix = direct_range(model, allow_added_self=True)
+            prefix = coverage_range(model)
             if input_pair_consumers(model):
                 external = graph_radius
             if not prefix or graph_radius < prefix[1].cutoff_sr or dataset is None and external is None:
@@ -314,43 +314,95 @@ def _input_radius(model, graph_radius, max_neighbors, dataset):
     return external
 
 
-def _needs_short_pairs(model, boundary, stress):
-    """Check image coverage for periodic short-range cores and pair counting for symmetric heads."""
+def _pair_scope(model, boundary, graph_radius):
+    """The declared graph and every direct reader of input pairs, independent of fusion."""
     from ..models.layers.reduce import EdgeEnergyReduceLayer
-    from ..models.mp.fusion import _active, direct_range
+    from ..models.mp.fusion import _active
 
-    # A list missing periodic images can rotate perfectly with its cell.
-    if (stress and getattr(getattr(model, "requires", None), "edge_set", None) == "sr"
-            and direct_range(model, allow_added_self=True)):
-        return True
-    if any(check["graph"] == "short" for check in boundary["pair_energies"]):
-        return True
-    return any(type(m) is EdgeEnergyReduceLayer and m.pair_symmetry and _active(model, m)
-               for m in getattr(model, "post_sequence", ()))
+    rows = boundary["checks"]
+    readers = boundary.get("input_pair_consumers", ())
+    radii = [r.get("radius") for r in readers]
+    known = [float(r) for r in radii if r is not None and 0 < r < math.inf]
+    unknown = len(known) != len(readers) or any(r.get("requires") for r in readers)
+    # A standalone multipole reduction masks zero displacements. Do not
+    # generalize this to Ewald real-space terms or local message passing.
+    field_only = (bool(rows) and len(readers) == 1 and readers[0]["layer"] == "multipole_field"
+                  and all(row.get("operation") == "multipole_field" for row in rows))
+    short = any(row["graph"] == "short" and row.get("role") == "pair_energy" for row in rows)
+    symmetric = any(type(m) is EdgeEnergyReduceLayer and m.pair_symmetry and _active(model, m)
+                    for m in getattr(model, "post_sequence", ()))
+    return dict(external=graph_radius, radius=max(known, default=0.), unknown=unknown,
+                symmetric=short or symmetric, field_only=field_only)
 
 
-def _short_pair_issue(graph, cutoff):
-    """Compare directed multisets on the supplied coordinates before input rounding."""
+def _pair_issue(graph, prefix, *, external, radius, unknown, symmetric, field_only):
+    """Keep a missing physical neighbour distinct from an unproved support radius."""
     import numpy as np
     from ..data.neighbor_list import cutoff_neighbor_list
 
-    x, i, j, offsets = (graph[k].numpy() for k in ("Ra", "idx_i", "idx_j", "offsets"))
+    if external is not None and external < radius:
+        return dict(cutoff=radius, reason=f"graph_radius {external} truncates an input pair term")
+    if external is not None and not unknown:
+        return
     cell = graph.get("cell")
-    if cell is None and offsets.any():
-        return "image offsets without a cell"
-    if cell is not None:
-        cell = cell.numpy().reshape(3, 3)
+    pbc = graph["pbc"].numpy() if cell is not None else False
+    images = bool(graph["offsets"].any())
+    periodic = np.any(pbc) or images
+    if images and cell is None:
+        return dict(cutoff=None, reason="image offsets without a cell")
+    if periodic and unknown:
+        return dict(cutoff=None, reason="unknown periodic pair support or direction")
+    if external is not None or not (symmetric or periodic or radius):
+        return
+    if not prefix:
+        return dict(cutoff=None, reason="unknown short-range graph")
+    cutoff = radius if field_only else max(radius, float(prefix[1].cutoff_sr))
+    x, i, j, offsets = (graph[k].numpy() for k in ("Ra", "idx_i", "idx_j", "offsets"))
 
     def active(i, j, shifts):
-        # A skin and edges exactly on the strict boundary are harmless.
-        keep = np.linalg.norm(x[j] - x[i] + shifts, axis=1) < cutoff
+        # Ignore skin and rows at a strict cutoff, but retain self images.
+        r2 = np.square(x[j] - x[i] + shifts).sum(axis=1)
+        keep = (r2 > 0) & (r2 < cutoff * cutoff) if field_only else np.sqrt(r2) < cutoff
         rows = np.column_stack((i[keep], j[keep], shifts[keep]))
         return rows[np.lexsort(rows.T)]
 
-    expected = active(*cutoff_neighbor_list(x, cutoff, cell, cell is not None))
+    lattice = cell.numpy().reshape(3, 3) if cell is not None else None
+    expected = active(*cutoff_neighbor_list(x, cutoff, lattice, pbc))
     supplied = active(i, j, offsets)
-    if not np.array_equal(supplied, expected):
-        return "missing, repeated or mismatched directed neighbors"
+    if np.array_equal(supplied, expected):
+        return
+    if np.any(pbc) and len(supplied) == len(expected):
+        # A representative change adds two lattice shifts. On a skew cell
+        # that can round differently from constructing their sum directly.
+        # Only rebuild active shifts within FP64 arithmetic error. Membership,
+        # multiplicity, measured coordinates and input digests stay exact.
+        shifts = supplied[:, 2:]
+        units = np.zeros_like(shifts)
+        units[:, pbc] = np.rint(shifts @ np.linalg.pinv(lattice[pbc]))
+        rebuilt = units @ lattice
+        extent = (np.abs(units) + pbc) @ np.abs(lattice)
+        error = 8 * np.finfo(float).eps * np.minimum(extent, cutoff)
+        if np.all(np.abs(shifts - rebuilt) <= error):
+            shifts[:] = rebuilt
+            if np.array_equal(supplied[np.lexsort(supplied.T)], expected):
+                return
+    return dict(cutoff=cutoff, reason="missing, repeated or mismatched directed neighbors")
+
+
+def _coverage_cell(sample):
+    """E/F-only input metadata for supplied rows. Never feed it to a molecular model."""
+    import torch
+
+    if not {"idx_i", "idx_j", "offsets"} <= sample.keys():
+        raise ValueError("A cell needs graph_radius or explicit edges with Cartesian offsets.")
+    cell = _real(sample.pop("cell"), "cell")
+    pbc = torch.as_tensor(sample.pop("pbc", True), device="cpu")
+    if cell.shape not in ((3, 3), (1, 3, 3)):
+        raise ValueError("Expected a (3, 3) cell.")
+    if (pbc.shape not in ((), (3,)) or pbc.is_floating_point() or pbc.is_complex()
+            or not ((pbc == 0) | (pbc == 1)).all()):
+        raise ValueError("Expected boolean pbc flags.")
+    return dict(cell=cell.reshape(3, 3), pbc=pbc.bool().expand(3).contiguous())
 
 
 def _control_stream(stream, selected):
@@ -426,14 +478,13 @@ def _mode_dependent_fields(model):
 
 
 def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness,
-             observables, loss_weights, check_batch, high, train_batch_size, policy_graphs, check_explicit, limits):
+             observables, loss_weights, check_batch, high, train_batch_size, policy_graphs, coverage, limits):
     import torch
 
     from ..models.mp.precision_identity import numerical_target
-    from ..models.mp.fusion import direct_range
+    from ..models.mp.fusion import coverage_range
     from ..models.mp.recipe.precision_report import MutableExecution, NonfinitePrediction, _dtypes, _format, _prepare
     from ..models.mp.recipe.symmetry import GROUPS
-    from ..models.mp.recipe.continuity import input_pair_consumers
     from ..models.mp.recipe.contacts import requires_cell
     from ..models.mp.calibration import DisconnectedLoss
     from .benchmark import NonfiniteTraining, _benchmark_copy, _compare_training_gradients, _loss_signals, _measure
@@ -468,11 +519,10 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                          fields=changed)
     signals = {}
     ref = _format(reference) if reference is not None else None
-    prefix = direct_range(model, allow_added_self=True)
+    prefix = coverage_range(model)
     monitor = _CutoffMonitor(model, prefix) if prefix else None
     needs_cell, incomplete = requires_cell(model), None
-    check_pairs = bool(input_pair_consumers(model))
-    short_issue = None
+    cells = short_issue = None
     probe = failure = None
     previous = previous_digest = None
     batch_check = dict(pairs=0)
@@ -517,16 +567,23 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     for index, sample, check in stream:
         if not isinstance(sample, dict):
             raise ValueError("Provide graph mappings with Ra and Za and optional E and Fa labels.")
+        box = {}
+        if "cell" in sample and "stress" not in observables and not needs_cell:
+            sample = dict(sample)
+            box = _coverage_cell(sample)
+            if cells is None:
+                cells = sha256()
+            cells.update(f"{index}/{tensor_digest(box.items())}".encode())
         graph, labels = graph_and_labels(sample, observables, index,
                                          _periodic_graph if "stress" in observables else molecular_graph,
                                          needs_cell=needs_cell, scalars=scalars)
-        if check_pairs and "idx_i" in sample and incomplete is None and not _complete_pairs(graph):
-            incomplete = index
-        if check_explicit and "idx_i" in sample and short_issue is None:
-            radius = float(prefix[1].cutoff_sr) if prefix else None
-            reason = _short_pair_issue(graph, radius) if prefix else "unknown short-range graph"
-            if reason:
-                short_issue = dict(frame=index, cutoff=radius, reason=reason)
+        if "idx_i" in sample:
+            supplied = {**graph, **box} if box else graph
+            if (coverage["unknown"] and coverage["external"] is None and incomplete is None
+                    and not ("pbc" in supplied and supplied["pbc"].any()) and not _complete_pairs(graph)):
+                incomplete = index
+            if short_issue is None and (issue := _pair_issue(supplied, prefix, **coverage)):
+                short_issue = dict(frame=index, **issue)
         size = len(graph["Za"])
         if fields is None:
             fields = sorted(labels)
@@ -723,6 +780,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         result["training_objective"] = "supervised" if loss_weights else "zero_target"
     if loss_weights:
         result["training_loss"] = dict(mean_square=loss_weights, scale=scale, shift=shift)
+    if cells is not None:
+        result["periodic_cells_sha256"] = cells.hexdigest()
     if incomplete is not None:
         result["first_noncomplete_graph"] = incomplete
     if short_issue is not None:
@@ -1175,7 +1234,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             indices = list(indices)
         stream = frames(dataset, indices, all_frames, with_labels=True, graph_radius=graph_radius,
                         allow_images=stress or not requires_cell(model), stress=stress, source_ids=source_ids,
-                        periodic_frames=periodic, scalars=scalars)
+                        periodic_frames=periodic, scalars=scalars, keep_cell=not requires_cell(model))
         from ..models.mp.nn.md_kernels import md_inference_kernels
 
         with md_inference_kernels() if mode == "md" else nullcontext():
@@ -1183,7 +1242,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                 model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
                 initialized, repeats, mode, reference_device, proof, compare_fp64, observables, loss_weights, check_batch,
                 train_batch_size, _policy_graphs(policies),
-                graph_radius is None and _needs_short_pairs(model, report["continuity"], stress), limits,
+                _pair_scope(model, boundary, graph_radius), limits,
             )
         report["sample"]["control_indices"] = control_indices
         if periodic:
@@ -1332,7 +1391,7 @@ def compare_assessments(baseline, candidate):
             raise ValueError("Incompatible assessment samples (control_indices).")
         for key in ("graphs_sha256", "labels_sha256", "target", "reference_target", "dtype", "input_dtype", "frozen",
                     "graph_after_geometry", "frames", "checked_frames", "cyclic_shuffles", "skipped_permutations", "mode",
-                    "train_batch_size", "reimage_frames"):
+                    "train_batch_size", "reimage_frames", "periodic_cells_sha256"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
         if a.get("target_pose_calls", 1) != b.get("target_pose_calls", 1):

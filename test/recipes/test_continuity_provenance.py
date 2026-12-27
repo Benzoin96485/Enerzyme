@@ -357,3 +357,129 @@ def test_radial_cutoff_binding_uses_the_selected_field():
     basis.reset_field_name(cutoff_values_sr="other")
     assert explain_continuity(model)["checks"][0]["reason"] == "window_too_wide"
     assert _cross(model, 5., survivor=True)[-1]["max_jump"] > 1.e-4
+
+
+def _periodic_input(side, radius, **sample):
+    from enerzyme.data.neighbor_list import cutoff_neighbor_list
+
+    cell = np.eye(3) * side
+    i, j, offsets = cutoff_neighbor_list(sample["Ra"], radius, cell, True)
+    return dict(sample, idx_i=i, idx_j=j, offsets=offsets, cell=cell)
+
+
+@pytest.mark.parametrize("stress", [False, True])
+def test_periodic_pair_coverage_survives_independent_embedding(stress):
+    from enerzyme.certification import molecular_graph
+    from enerzyme.models.mp.fusion import direct_range
+
+    model = _model([["raw", "linear", "rbf", 8], ["weight", "mul", "raw", "window"]])
+    # Only move the atom embedding. Rewrites must still require the original order.
+    pre = model.pre_sequence
+    pre.insert(1, pre.pop(3))
+    assert direct_range(model) is None
+    sample = dict(Za=[8, 1, 1], Ra=[[0., 0., 0.], [1., 0., 0.], [.25, .75, 0.]])
+    raw = dict(sample, cell=5. * np.eye(3))
+    assert assess(model, dataset=raw, graph_radius=5., stress=stress)["status"] == "pass"
+    good = _periodic_input(5., 5.1, **sample)
+    bad = dict(molecular_graph(sample), cell=good["cell"])
+    report = assess(model, dataset=[good, bad], all_frames=True, control_indices=[0], stress=stress)
+    assert report["sample"]["short_pair_issue"]["frame"] == 1
+    assert "input_pair_coverage" in report["missing"]
+    if not stress:
+        with pytest.raises(ValueError, match="graph_radius"):
+            assess(model, dataset=raw)
+        good.pop("cell")
+        report = assess(model, dataset=good)
+        assert "input_pair_coverage" in report["missing"] and "symmetry_E" in report["metrics"]
+
+
+@pytest.mark.parametrize("backend", ["dense", "sparse"])
+def test_periodic_multipole_mask_and_multiplicity(backend):
+    from enerzyme.certification import molecular_graph
+
+    model = _field(1., backend)
+    sample = dict(Za=[8, 1, 1], Ra=[[0., 0., 0.], [1., 0., 0.], [.25, .75, 0.]])
+    good = _periodic_input(7., 8.5, **sample)  # includes skin, exactly 8 and self images
+    short = dict(molecular_graph(sample), cell=good["cell"])
+    one = np.flatnonzero(good["idx_i"] == good["idx_j"])[0]
+    wrong = good["offsets"].copy()
+    wrong[one] *= -1   # same endpoints and count, duplicate one real interaction
+    for bad in (short, dict(good, offsets=wrong)):
+        report = assess(model, dataset=bad, stress=True)
+        assert "input_pair_coverage" in report["missing"]
+        assert report["sample"]["short_pair_issue"]["cutoff"] == 8.
+    # Zero displacements and exact-boundary rows vanish. Keep one direction at 8.
+    i, j, shifts = (good[key] for key in ("idx_i", "idx_j", "offsets"))
+    x = np.asarray(sample["Ra"])
+    keep = np.linalg.norm(x[j] - x[i] + shifts, axis=1) != 8.
+    keep[np.flatnonzero(~keep)[0]] = True
+    padded = dict(good, idx_i=np.r_[i[keep], 1], idx_j=np.r_[j[keep], 1],
+                  offsets=np.vstack([shifts[keep], [0., 0., 0.]]))
+    assert assess(model, dataset=padded, stress=True)["status"] == "pass"
+    raw = dict(sample, cell=good["cell"])
+    for radius in (5., 7.99, 8.):
+        report = assess(model, dataset=raw, graph_radius=radius)
+        assert ("input_pair_coverage" in report["missing"]) == (radius < 8.)
+
+
+def test_periodic_metadata_protects_ef_comparisons():
+    from enerzyme.diagnostics import compare_assessments
+
+    model = _field(1.)
+    sample = dict(Za=[8, 1, 1], Ra=[[0., 0., 0.], [1., 0., 0.], [.25, .75, 0.]])
+    graph = _periodic_input(16., 8., **sample)
+    first = assess(model, dataset=graph)
+    for change in (dict(cell=np.eye(3) * 20.), dict(pbc=[True, False, True])):
+        second = assess(model, dataset=dict(graph, **change))
+        assert second["sample"]["graphs_sha256"] == first["sample"]["graphs_sha256"]
+        with pytest.raises(ValueError, match="periodic_cells_sha256"):
+            compare_assessments(first, second)
+
+
+def test_periodic_ewald_real_space_only():
+    from example.compiler.verify_periodic import model_with_ewald, periodic_batch
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(105)
+        model = model_with_ewald(False).eval()
+    graph = periodic_batch()
+    full = assess(model, dataset=graph, stress=True)
+    assert "input_pair_coverage" not in full["missing"] and "continuity" in full["review"]
+    v = graph["Ra"][graph["idx_j"]] - graph["Ra"][graph["idx_i"]] + graph["offsets"]
+    keep = v.norm(dim=1) < 3.15
+    short = dict(graph, **{key: graph[key][keep] for key in ("idx_i", "idx_j", "offsets")})
+    report = assess(model, dataset=short, stress=True)
+    assert report["sample"]["short_pair_issue"]["cutoff"] == 4.4
+
+
+def test_molecular_all_pairs_do_not_prove_unbounded_periodic_coverage():
+    from enerzyme.certification import load_model, molecular_graph
+
+    net = load_model("schnet", block_backend="recipe", init_seed=105, dtype=torch.double)
+    graph = molecular_graph(dict(Za=[8, 1, 1], Ra=[[0., 0., 0.], [1., 0., 0.], [.25, .75, 0.]]))
+    full = dict(graph, cell=np.eye(3) * 17.)
+    report = assess(net, dataset=full)
+    assert "input_pair_coverage" in report["missing"]
+    assert report["sample"]["short_pair_issue"]["cutoff"] is None
+    assert "input_pair_coverage" not in assess(net, dataset=dict(full, pbc=False))["missing"]
+
+
+@pytest.mark.parametrize("stress", [True, False])
+def test_reimaged_triclinic_pairs_keep_multiplicity(stress):
+    from enerzyme.data.neighbor_list import cutoff_neighbor_list
+
+    model = _field(1., "sparse")
+    cell = np.array([[3.31, 0., 0.], [1.05, 3.72, 0.], [.29, -.53, 3.45]])
+    if not stress:
+        cell[2] = 0.  # a slab with no third lattice vector
+    pbc = [True, True, stress]
+    xyz = np.array([[.11, .17, .09], [.36, .3, .08], [.71, .41, .64]]) @ cell
+    i, j, shifts = cutoff_neighbor_list(xyz, 8., cell, pbc)
+    shift = cell[0] + cell[1]
+    xyz[1] += shift
+    incident = (i == 1).astype(int) - (j == 1).astype(int)
+    shifts += incident[:, None] * shift
+    sample = dict(Za=[8, 1, 6], Ra=xyz, cell=cell, pbc=pbc, idx_i=i, idx_j=j, offsets=shifts)
+    assert assess(model, dataset=sample, stress=stress)["status"] == "pass"
+    shifts[0, 0] += 1e-10  # a real Cartesian error, not roundoff from the two sums
+    assert "input_pair_coverage" in assess(model, dataset=sample, stress=stress)["missing"]

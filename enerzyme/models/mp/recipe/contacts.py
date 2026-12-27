@@ -257,10 +257,10 @@ def _cutoff_dtype(model, input_dtype):
 def _input_resolution(model, events, states, cell, cutoff):
     """Replay both directions through the first strict cutoff, including graph casts."""
     import torch
-    from ..fusion import direct_range
+    from ..fusion import coverage_range
     from .precision_report import _format
 
-    prefix = direct_range(model, allow_added_self=True)
+    prefix = coverage_range(model)
     if prefix is None or prefix[1].cutoff_sr != cutoff:
         return None
     try:
