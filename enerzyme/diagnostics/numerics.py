@@ -14,12 +14,17 @@ import numpy as np
 import torch
 
 from enerzyme.models.mp.calibration import (
+    _check_training_branch,
     _copy_model,
     _double_snapshot,
     _force_step,
+    _loss_weights,
     _snapshot,
     _step_fields,
     _split_labels,
+    _targets,
+    _trial_plan,
+    _unselected,
     _validate_stress_batch,
     compare_snapshots as compare,
 )
@@ -65,32 +70,43 @@ _TERMS = {"energy": "E", "forces": "Fa", "stress": "stress"}
 
 
 def _objective(model, batch, loss, stress):
-    if (loss != "joint" and loss not in _TERMS) or (loss == "stress" and not stress):
-        raise ValueError("choose an available loss component")
+    _check_training_branch(model, model.training)
     if stress:
         _validate_stress_batch(batch)
-    info = dict(loss=loss if model.training else None)
-    if info["loss"] == "joint":
+    if isinstance(loss, dict):
+        loss = _loss_weights(loss, model.training, stress)
+        info = dict(loss="supervised", training_loss=dict(mean_square=loss))
+    else:
+        if (loss != "joint" and loss not in _TERMS) or (loss == "stress" and not stress):
+            raise ValueError("choose an available loss component")
+        info = dict(loss=loss if model.training else None)
+    if info["loss"] == "joint" or (isinstance(loss, dict) and len(loss) > 1):
         info["gradient_scope"] = "Combined loss only. Check individual terms separately."
-    return info
+    return info, loss
 
 
 def _evaluate(model, batch, loss, stress, *, promote=False):
-    inputs, _ = _split_labels(batch, None)
+    inputs, terms = _split_labels(batch, loss if isinstance(loss, dict) else None)
     fields = _step_fields(inputs, stress, promote=promote)
     model.zero_grad(set_to_none=True)
-    out = _force_step(model, fields, stress, component=_TERMS.get(loss))
+    x = fields["Ra"]
+    targets = _targets(terms, x.device, x.dtype, inputs)
+    out = _force_step(model, fields, stress, targets=targets, component=None if terms else _TERMS.get(loss))
     return _snapshot(model, out)
 
 
 def _response(a, b, input_change):
+    # Widening a rounded measurement cannot recover a response erased
+    # by a low-precision readout.
+    if any(t.dtype != torch.float64 for values in (a, b) for t in values.values()):
+        raise ValueError("Conditioning requires FP64 outputs, gradients and observed block states.")
     if a.keys() != b.keys() or any(a[k].shape != b[k].shape for k in a):
         raise ValueError(
             "perturbation changed the tensor layout or gradient participation"
         )
-    scale = math.hypot(*(float(x.double().norm()) for x in a.values()))
+    scale = math.hypot(*(float(x.norm()) for x in a.values()))
     delta = math.hypot(
-        *(float((b[k].double() - x.double()).norm()) for k, x in a.items())
+        *(float((b[k] - x).norm()) for k, x in a.items())
     )
     if not math.isfinite(scale) or not math.isfinite(delta):
         raise ValueError("nonfinite response to coordinate perturbation")
@@ -114,7 +130,7 @@ def conditioning(model, batch, *, direction_seed=0, loss="joint", stress=False):
     from enerzyme.diagnostics.benchmark import _check_training_values
     from torch.utils._pytree import tree_flatten
 
-    objective = _objective(model, batch, loss, stress)
+    objective, loss = _objective(model, batch, loss, stress)
     x = batch["Ra"].detach()
     if x.dtype != torch.float32 or not torch.isfinite(x).all():
         raise ValueError("conditioning requires finite FP32 coordinates")
@@ -187,7 +203,7 @@ def conditioning(model, batch, *, direction_seed=0, loss="joint", stress=False):
         return {k: _response({k: v}, {k: values[k]}, rho) for k, v in outputs.items()}
 
     return dict(
-        direction_seed=direction_seed,
+        direction_seed=direction_seed, stress=stress,
         input_relative_l2=rho,
         **objective,
         edges=[int(t[0].numel()) if t else None for t in edges],
@@ -210,17 +226,20 @@ def diagnose(
     loss="joint",
     stress=False,
     fp64_anchor=False,
+    keep_recipe=False,
 ):
     """Run an isolated trial and same-graph controls with identical Torch RNG.
 
     Mode, parameter trainability and dtype come from the model. The returned
     comparisons concern this batch only. No timings or dispatch data are emitted.
+    Use keep_recipe and a loss weight dict in model units to match the
+    corresponding calibrate_layers control and supervised loss_weights.
     """
     if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
         raise ValueError("energy and force diagnostics need autograd enabled")
     if type(repeats) is not int or repeats < 2:
         raise ValueError("need at least two evaluations per graph")
-    objective = _objective(model, batch, loss, stress)
+    objective, loss = _objective(model, batch, loss, stress)
     x = batch["Ra"]
     if x.dtype not in (torch.float32, torch.float64):
         raise ValueError("expected FP32 or FP64 coordinates")
@@ -237,7 +256,7 @@ def diagnose(
     )
     policy = FusionPolicy(**options)
     net = _copy_model(model)
-    compile_layers(net, policy=policy)
+    _trial_plan(net, policy, keep_recipe=keep_recipe)
 
     devices = [x.device] if x.is_cuda else []
 
@@ -263,6 +282,7 @@ def diagnose(
     trial, _ = run(key)
     report = dict(
         operation=operation,
+        keep_recipe=policy.keep_recipe,
         max_variants=max_variants,
         workspace_mib=workspace_mib,
         sites=key.get("sites"),
@@ -298,7 +318,7 @@ def diagnose(
     if fp64_anchor:
         del net
         high, restored, lookups = _control_double(model)
-        compile_layers(high, policy=FusionPolicy(**options))
+        _unselected(high, policy)
 
         def wide():
             with torch.random.fork_rng(devices=devices):
@@ -323,6 +343,7 @@ def diagnose(
 
 
 def main(argv=None):
+    from .calibration import _dataset_options
     from .._execution import deterministic_argument, execution
 
     parser = argparse.ArgumentParser(prog="enerzyme diagnose", description=__doc__)
@@ -352,16 +373,11 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, default=25)
     data_source = parser.add_mutually_exclusive_group()
     data_source.add_argument("--atoms", type=int, default=12)
-    data_source.add_argument("--dataset", type=Path, help="XYZ, extended XYZ, graph JSON or JSON Lines")
-    parser.add_argument("--frame", type=int, help="zero-based dataset index (default 0)")
+    data_source.add_argument("--dataset", type=Path, help="MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines")
+    _dataset_options(parser, components=("joint", *_TERMS, "frozen"))
     parser.add_argument("--core-params", type=json.loads)
+    parser.add_argument("--block-backend", choices=("native", "recipe"), help="block implementation for --only")
     parser.add_argument("--e3nn-codegen", choices=("default", "dual", "fx"))
-    parser.add_argument(
-        "--loss",
-        default="joint",
-        choices=("joint", "energy", "forces", "stress", "frozen"),
-        help="joint checks only the combined backward. Use forces to isolate the force loss.",
-    )
     deterministic_argument(parser)
     parser.add_argument(
         "--fp64-anchor",
@@ -378,79 +394,95 @@ def main(argv=None):
 
 
 def _run(parser, args):
-    from enerzyme.certification.frames import frames
-    from enerzyme.certification.inputs import _load_checkpoint, molecular_graph, tensor_digest
-    from enerzyme.diagnostics.calibration import _baseline_pipeline, _transfer
+    from enerzyme.certification.inputs import _load_checkpoint, embedding_inputs, tensor_digest
+    from enerzyme.diagnostics.calibration import _baseline_pipeline, _dataset_batches, _dataset_loss, _transfer
     from enerzyme.models.presets import default_params
+    from .assessment import _input_radius
+    from .labels import units
 
-    stress = args.mesh_side is not None
+    stress = args.mesh_side is not None or args.stress
+    loss = "joint"
+    if args.loss and len(args.loss) == 1 and "=" not in args.loss[0]:
+        loss, args.loss = args.loss[0], None
+        if loss not in ("joint", *_TERMS, "frozen"):
+            parser.error("Select joint, energy, forces, stress, frozen or use FIELD=WEIGHT.")
+    args.mode = "frozen" if loss == "frozen" else "train"
+    settings = {}
+    supervised = _dataset_loss(parser, args)
     if args.ff and not args.config:
         parser.error("--ff requires --config")
     if args.frame is not None and not args.dataset:
         parser.error("--frame requires --dataset")
-    if args.dataset and stress:
+    if args.dataset and args.mesh_side is not None:
         parser.error("--mesh-side generates its own periodic structure")
     if args.weights == "stored" and not args.checkpoint:
         parser.error("--weights stored requires --checkpoint")
     if any(p and p.resolve() == args.out.resolve() for p in (args.recipe, args.config, args.checkpoint, args.dataset)):
         parser.error("The output must differ from the input files.")
-    if stress and args.mesh_side < 2:
+    if args.mesh_side is not None and args.mesh_side < 2:
         parser.error("--mesh-side must be at least 2")
-    if (
-        args.core_params is not None or args.e3nn_codegen is not None
-    ) and not args.only:
-        parser.error("--core-params and --e3nn-codegen need --only")
+    if not args.only and (args.core_params is not None or args.e3nn_codegen or args.block_backend):
+        parser.error("--core-params, --block-backend and --e3nn-codegen need --only")
     if args.conditioning and (args.dtype != "float32" or args.fp64_anchor):
         parser.error(
             "--conditioning needs --dtype float32 and already evaluates in FP64"
         )
     if args.fp64_anchor and args.dtype != "float32":
         parser.error("--fp64-anchor needs --dtype float32")
-    if args.loss == "stress" and not stress:
-        parser.error("--loss stress needs --mesh-side")
+    if loss == "stress" and not stress:
+        parser.error("--loss stress needs --mesh-side or --stress")
     if args.model_seed is None:
-        args.model_seed = 47 if stress else 241
+        args.model_seed = 47 if args.mesh_side is not None else 241
     dtype = getattr(torch, args.dtype)
-    if stress:
+    if args.mesh_side is not None:
         from enerzyme.diagnostics.audit.mesh import structure
 
         batch, xyz, cell, shifts = structure(args.mesh_side, args.device, dtype)
         batch.update(Ra=xyz, cell=cell, offsets=shifts @ cell)
         name, layers, params = "penne", None, None
     else:
-        if args.dataset:
-            args.frame, raw = next(frames(args.dataset, [args.frame or 0], False))
-            graph = molecular_graph(raw)
-        else:
+        if not args.dataset:
             graph = make_batch(random_molecules(args.seed, [args.atoms]), dtype)
-        batch = _transfer(graph, args.device, dtype)
+            batch = _transfer(graph, args.device, dtype)
         if args.only:
             name = args.only
             params, layers = default_params(name)
-            params = (
-                dict(params)
-                if args.conditioning
-                else dict(params, block_backend="recipe")
-            )
+            params = dict(params)
+            if args.block_backend or not args.conditioning:
+                params["block_backend"] = args.block_backend or "recipe"
             if args.e3nn_codegen:
                 params["e3nn_codegen"] = args.e3nn_codegen
             layers = with_core_params(name, layers, args.core_params)
         else:
-            name, layers, params = _baseline_pipeline(args)
+            name, layers, params = _baseline_pipeline(args, report=settings)
     torch.manual_seed(args.model_seed)
     np.random.seed(args.model_seed)
     random.seed(args.model_seed)
-    model = build(name, layers, params)
+    model = build(name, layers, params).train(args.mode == "train")
+    if name != "recipe":
+        settings["block_backend"] = "recipe" if hasattr(model, "block_recipe") else "native"
+    normalization = {}
     if args.checkpoint:
-        weights = _load_checkpoint(model, args.checkpoint, weights=args.weights, dtype=dtype)
+        weights = _load_checkpoint(model, args.checkpoint, weights=args.weights, dtype=dtype,
+                                   normalization=normalization)
         digest = tensor_digest([*model.named_parameters(), *model.named_buffers()])
     model.to(device=args.device, dtype=dtype)
-    if args.loss == "frozen":
-        model.eval().requires_grad_(False)
+    if args.mode == "frozen":
+        model.requires_grad_(False)
+        loss = "joint"
+    if args.dataset:
+        _input_radius(model, args.graph_radius, None, args.dataset)
+        targets = None
+        if supervised:
+            loss = supervised
+            scale, shift = units(args.energy_scale, args.energy_shift, normalization)
+            targets = settings["training_loss"] = dict(mean_square=loss, scale=scale, shift=shift)
+        args.frame, data = next(_dataset_batches(args, model, [args.frame or 0], dtype, targets, None))
+        if scalars := embedding_inputs(model):
+            settings["embedding_inputs"] = scalars
+        settings.update(train_batch_size=args.train_batch_size, graph_radius=args.graph_radius)
     else:
-        model.train()
-    data = batch if args.dataset else role_probe_inputs(model, batch)
-    loss = args.loss if model.training else "joint"
+        data = role_probe_inputs(model, batch)
     if args.conditioning:
         report = conditioning(
             model, data, direction_seed=args.direction_seed, stress=stress, loss=loss
@@ -465,14 +497,17 @@ def _run(parser, args):
             workspace_mib=args.workspace_mib,
             stress=stress,
             fp64_anchor=args.fp64_anchor,
+            keep_recipe=settings.get("static_layer_control", False),
             loss=loss,
         )
-    report.update(target=numerical_target(args.device), model=name, model_seed=args.model_seed)
+    report.update(settings, target=numerical_target(args.device), model=name, model_seed=args.model_seed)
+    if settings.get("prior_policy_ignored"):
+        print("The baseline excludes the existing fuse_layers mapping.")
     if args.checkpoint:
         report.update(weights=weights, tensors_sha256=digest)
     if args.config:
         report.update(config=args.config.name, ff=args.ff or "FF01")
-    if stress:
+    if args.mesh_side is not None:
         report.update(mesh_side=args.mesh_side)
     elif args.dataset:
         report.update(dataset=args.dataset.name, frame=args.frame, core_params=args.core_params)

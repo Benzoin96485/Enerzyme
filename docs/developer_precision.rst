@@ -36,6 +36,47 @@ batch, with autograd enabled and the model in its intended mode.
    print(report["float64_controls"]["verified"])
    print(report["against_fp64"]["reference"]["errors"])
 
+Reproduce the calibration input
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Keep the same frame, model, weights and execution mode. For a supervised
+force loss, repeat the training weights and units from calibration.
+For example, with a trained attention recipe and its normalization
+statistics stored in a checkpoint, compare the operation listed in
+``workload.operations`` at the same site.
+
+.. code-block:: bash
+
+   enerzyme calibrate --config model.yaml --checkpoint trained.pt \
+       --dataset heldout.npz --frame 0 --train-batch-size 8 \
+       --mode train --dtype float32 --algebra --max-variants 16 \
+       --loss E=0.2 --loss Fa=1 --energy-scale std --energy-shift mean \
+       --out fit.json
+   enerzyme diagnose --config model.yaml --checkpoint trained.pt \
+       --dataset heldout.npz --frame 0 --train-batch-size 8 \
+       --dtype float32 --operation parallel_linear --max-variants 16 \
+       --loss E=0.2 --loss Fa=1 --energy-scale std --energy-shift mean \
+       --fp64-anchor --out probe.json
+
+Use the same ``--ff`` for a Modelhub entry. For a named model set
+``--block-backend`` on both commands. Use ``--loss frozen`` in the
+diagnostic to match calibration with ``--mode frozen``. With a static
+``fuse_layers: true`` configuration, ``keep_recipe`` records whether
+both controls retain the installed recipe blocks. This also applies to
+the promoted control. A previously deployed mapping is ignored.
+``--conditioning`` separately measures the unfused directional response.
+
+For one periodic cell, pass the same ``--graph-radius`` and ``--stress``.
+The diagnostic accepts ``--loss stress=0.3``. Use ``--loss stress`` for
+the original zero-target stress probe. With no weights the loss stays
+a zero-target probe even when the dataset contains labels. In Python,
+``diagnose(..., loss={"E": 0.2, "Fa": 1.}, keep_recipe=True)`` expects
+labels in model units. Labels never supply a missing prediction.
+External atom or graph scalars are held fixed under coordinate changes.
+
+Read a diagnostic
+~~~~~~~~~~~~~~~~~
+
 Read the results in this order.
 
 #. **Check the control.** Compare the original graph with itself and the
@@ -133,6 +174,10 @@ The probe rounds the input coordinates to FP32 once, moves each component
 to an adjacent FP32 number in a seeded random direction, then promotes
 both coordinate sets to FP64. Parameters and other inputs stay fixed.
 Both probes use the same stored tables and evaluation lookups.
+Conditioning needs FP64 measurements. A layer that downcasts the
+observed outputs or block states can round away the perturbation.
+The probe stops on those narrow observations. It cannot detect every
+cast inside an unobserved operation.
 Training mode checks the objective before reporting physical responses.
 Use ``--loss frozen`` to probe a model without parameter gradients.
 Block hooks compare sender and receiver indices where available and

@@ -105,6 +105,16 @@ def test_scalar_calibration_batches_and_fixed_input_scope(tmp_path):
     assert batch["condition"].tolist() == [.25, -.125]
     assert batch["site"].dtype == torch.float32
     assert batch["E"].tolist() == [.5, 1.]
+    import json
+    from enerzyme.diagnostics.numerics import main
+
+    config, result = tmp_path / "features.yaml", tmp_path / "check.json"
+    config.write_text(json.dumps(dict(Modelhub=dict(internal_FFs=dict(FF01=network())))))
+    main(["--config", str(config), "--dataset", str(source), "--frame", "1", "--dtype", "float32",
+          "--conditioning", "--out", str(result)])
+    probe = json.loads(result.read_text())
+    assert probe["embedding_inputs"] == {"condition": "graph", "site": "atom"}
+    assert "training_loss" not in probe and probe["loss"] == "joint"
     with pytest.raises(ValueError, match="rule for their values"):
         assess(model.eval(), trajectory=source, cutoff=1.5)
 

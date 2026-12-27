@@ -5,15 +5,18 @@ import math
 from ..certification.inputs import _real, molecular_graph
 
 
-def label_arguments(parser, *, stress=False):
+def label_arguments(parser, *, stress=False, components=()):
     parser.add_argument("--energy-scale", type=lambda x: x if x == "std" else float(x), default=1.,
                         help="multiply predicted E and Fa by a number or checkpoint std")
     parser.add_argument("--energy-shift", type=lambda x: x if x == "mean" else float(x), default=0.,
                         help="add a number or checkpoint mean to scaled total E")
     fields = "E, Fa and/or stress" if stress else "E and/or Fa"
-    parser.add_argument("--loss", action="append", metavar="FIELD=WEIGHT",
-                        help="train on weighted mean squared errors in model units. Repeat for " + fields
-                             + ". E_per_atom divides each total E residual by its atom count before squaring.")
+    help_text = ("Train on weighted mean squared errors in model units. Repeat for " + fields
+                 + ". E_per_atom divides each total E residual by its atom count before squaring.")
+    if components:
+        help_text += " Or choose a zero-target probe or frozen inference with " + ", ".join(components) + "."
+    parser.add_argument("--loss", action="append", metavar="TERM" if components else "FIELD=WEIGHT",
+                        help=help_text)
 
 
 def units(energy_scale, energy_shift, normalization):

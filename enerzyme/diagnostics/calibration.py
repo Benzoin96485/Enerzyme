@@ -368,6 +368,30 @@ def _search_payback(test, seconds, overlap):
                 speedup_at_expected_calls=plain / (auto + cost / calls))
 
 
+def _dataset_options(parser, *, components=()):
+    label_arguments(parser, stress=True, components=components)
+    parser.add_argument("--graph-radius", type=float, help="build a radius graph before the model input cast")
+    parser.add_argument("--stress", action="store_true", help="include strain derivatives for a single periodic cell")
+    parser.add_argument("--frame", type=int, help="zero-based dataset index (default 0)")
+    parser.add_argument("--train-batch-size", type=int, default=1, metavar="N",
+                        help="treat each dataset index as the start of N consecutive training samples")
+
+
+def _dataset_loss(parser, args):
+    if args.train_batch_size < 1 or (args.train_batch_size > 1 and (not args.dataset or args.mode != "train")):
+        parser.error("Use a positive --train-batch-size and a training dataset for batches.")
+    if args.loss and (not args.dataset or args.mode != "train"):
+        parser.error("Weighted --loss requires --dataset and training mode.")
+    if not args.loss and (args.energy_scale != 1. or args.energy_shift != 0.):
+        parser.error("Use --energy-scale and --energy-shift only with --loss.")
+    if (args.stress or args.graph_radius is not None) and not args.dataset:
+        parser.error("--stress and --graph-radius require --dataset.")
+    if args.stress and args.train_batch_size != 1:
+        parser.error("Use one cell per batch for --stress.")
+    fields = LOSS_FIELDS if args.stress else LOSS_FIELDS[:-1]
+    return _loss_weights(_limits(args.loss, fields), True, args.stress) if args.loss else None
+
+
 def main(argv=None):
     from .._execution import deterministic_argument, execution
 
@@ -380,7 +404,6 @@ def main(argv=None):
     parser.add_argument("--ff", help="force field ID in --config (default FF01)")
     parser.add_argument("--checkpoint", type=Path, help="load a tensor checkpoint for one model")
     parser.add_argument("--weights", choices=("inference", "stored"), default="inference")
-    label_arguments(parser, stress=True)
     parser.add_argument("--core-params", type=json.loads, help="JSON overrides for a single named preset Core.")
     parser.add_argument("--block-backend", choices=("native", "recipe"), help="block implementation for --only")
     parser.add_argument("--mode", choices=("train", "eval", "frozen", "md"), default="frozen",
@@ -396,11 +419,7 @@ def main(argv=None):
     source.add_argument("--atoms", type=int, default=64)
     source.add_argument("--hcg-frame", type=int, choices=range(7))
     source.add_argument("--dataset", type=Path, help="MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines")
-    parser.add_argument("--graph-radius", type=float, help="build a radius graph before the model input cast")
-    parser.add_argument("--stress", action="store_true", help="include strain derivatives for a single periodic cell")
-    parser.add_argument("--frame", type=int, help="zero-based dataset index (default 0)")
-    parser.add_argument("--train-batch-size", type=int, default=1, metavar="N",
-                        help="treat each dataset index as the start of N consecutive training samples")
+    _dataset_options(parser)
     parser.add_argument("--hcg-data", type=Path, help="path to the historical HcgC benchmark NPZ")
     parser.add_argument("--holdout", type=int, nargs="+", help="replay on separate dataset or HcgC frames")
     parser.add_argument("--test-frames", type=int, nargs="+",
@@ -444,18 +463,7 @@ def main(argv=None):
 
 
 def _run(parser, args):
-    if args.train_batch_size < 1 or (args.train_batch_size > 1 and (not args.dataset or args.mode != "train")):
-        parser.error("Use a positive --train-batch-size and --dataset with --mode train for batches.")
-    if args.loss and (not args.dataset or args.mode != "train"):
-        parser.error("--loss requires --dataset and --mode train.")
-    if not args.loss and (args.energy_scale != 1. or args.energy_shift != 0.):
-        parser.error("Calibration uses --energy-scale and --energy-shift only with --loss.")
-    if (args.stress or args.graph_radius is not None) and not args.dataset:
-        parser.error("--stress and --graph-radius require --dataset.")
-    if args.stress and args.train_batch_size != 1:
-        parser.error("Use one cell per batch for --stress.")
-    fields = LOSS_FIELDS if args.stress else LOSS_FIELDS[:-1]
-    weights = _loss_weights(_limits(args.loss, fields), True, args.stress) if args.loss else None
+    weights = _dataset_loss(parser, args)
     if args.checkpoint and (args.activate_zero_matrices is not None or (args.only and len(args.only) != 1)):
         parser.error("Use --checkpoint with one model and unmodified weights.")
     if args.weights == "stored" and not args.checkpoint:

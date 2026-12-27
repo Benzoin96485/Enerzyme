@@ -334,6 +334,14 @@ def test_periodic_calibration_uses_same_stress_objective_on_all_splits(tmp_path)
     assert result["training_loss"]["mean_square"] == {"stress": .3}
     for row in (result["holdout"]["recipe"]["2"], result["independent_test"]["trials"]["3"]):
         assert row["verified"] and row["errors"]["gradients"] > 0 and "stress" in row["abs_error_vs_plain"]
+    from enerzyme.diagnostics.numerics import main as diagnose
+
+    diagnostics = tmp_path / "diagnostics.json"
+    diagnose(["--recipe", str(recipe), "--dataset", str(dataset), "--out", str(diagnostics), "--graph-radius", "5",
+              "--loss", "stress=.3", "--dtype", "float64", "--stress", "--operation", "indexed_cg"])
+    probe = json.loads(diagnostics.read_text())
+    assert probe["stress"] and probe["training_loss"] == result["training_loss"]
+    assert "stress" in probe["comparison"]["errors"]
     for bad in ([], ["--graph-radius", "4.99"], ["--graph-radius", "5", "--train-batch-size", "2"]):
         with pytest.raises(SystemExit):
             main(args + bad)

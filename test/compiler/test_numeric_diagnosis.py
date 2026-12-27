@@ -1,6 +1,7 @@
 """Numerical controls are isolated from calibration and dispatch."""
 
 import json
+from pathlib import Path
 
 import pytest
 import torch
@@ -117,6 +118,14 @@ def test_output_contract_allows_packed_ensembles_and_checks_precision():
         energy_force_outputs(dict(good, Fa=good["Fa"][..., :1]), shape, data["N"])
     with pytest.raises(ValueError, match="floating-point"):
         energy_force_outputs(dict(good, E=good["E"].int()), shape, data["N"])
+
+
+def test_training_diagnosis_cannot_use_an_inference_only_reduction(channel_mixing):
+    model, batch = channel_mixing
+    model.test_mode = True
+    for check, args in ((conditioning, ()), (diagnose, ("project_uvw",))):
+        with pytest.raises(ValueError, match="test_mode=False"):
+            check(model, batch, *args)
 
 
 def test_recipe_diagnostics_preserve_model_batch_and_rng(channel_mixing):
@@ -239,6 +248,47 @@ def test_unstable_repeats_reject_an_initially_matching_trial(monkeypatch, arm, r
     )
     assert control["warm_repeat"]["errors"]["outputs_details"]["worst"]["name"] == "E"
     json.dumps(report, allow_nan=False)
+
+
+@pytest.mark.parametrize("static", [True, False])
+def test_supervised_diagnosis_replays_the_calibration_control(tmp_path, static):
+    from enerzyme.diagnostics import calibration, numerics
+
+    root = Path(__file__).resolve().parents[2]
+    spec = load_recipe(root / "enerzyme/config/recipes/species_filter.yaml")
+    spec.update(channels=8, num_rbf=5)
+    params = dict(recipe=spec, max_Za=94, cutoff_sr=5., dim_embedding=8, num_rbf=5, fuse_layers=static)
+    entry = dict(architecture="recipe", build_params=params)
+    config, dataset, output = (tmp_path / p for p in ("config.json", "poses.json", "out.json"))
+    config.write_text(json.dumps(dict(Modelhub=dict(internal_FFs=dict(FF01=entry)))))
+    pose = dict(Za=[1, 8, 1], Ra=[[0., 0., 0.], [1., .1, 0.], [.7, .6, 0.]],
+                E=2., Fa=[[.2, -.3, .4]] * 3)
+    dataset.write_text(json.dumps([pose, dict(pose, E=.4)]))
+    args = ["--config", str(config), "--dataset", str(dataset), "--dtype", "float32", "--out", str(output),
+            "--max-variants", "8", "--loss", "E_per_atom=.2", "--loss", "Fa=1", "--energy-shift", "1",
+            "--energy-scale", "2", "--train-batch-size", "2"]
+    calibration.main([*args, "--mode", "train", "--algebra", "--repeats", "3"])
+    profile = json.loads(output.read_text())
+    for op in ("gather_weighted_sum", "factor_sum"):
+        row, = (r for r in profile["records"] if r["workload"].get("operations") == [op])
+        numerics.main([*args, "--operation", op, "--fp64-anchor"])
+        probe = json.loads(output.read_text())
+        assert probe["keep_recipe"] is static and probe["training_loss"] == profile["training_loss"]
+        assert probe["sites"] == row["workload"]["sites"]
+        assert probe["float64_controls"]["verified"]
+        for field in ("outputs_elementwise", "gradients_elementwise"):
+            assert probe["comparison"]["errors"][field] == row["errors"][field]
+
+
+@pytest.mark.parametrize("field", ["E", "Fa"])
+def test_conditioning_cannot_widen_a_rounded_response(channel_mixing, field):
+    model, batch = channel_mixing
+
+    def round_output(module, args, result):
+        return dict(result, **{field: result[field].float()})
+
+    with model.register_forward_hook(round_output), pytest.raises(ValueError, match="requires FP64"):
+        conditioning(model.eval(), batch)
 
 
 def test_coordinate_response_isolated_and_reproducible():

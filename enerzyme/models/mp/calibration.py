@@ -438,8 +438,6 @@ def calibrate_layers(
     """
     if type(repeats) is not int or repeats < 3:
         raise ValueError("repeats must be an integer >= 3")
-    if type(keep_recipe) is not bool:
-        raise ValueError("keep_recipe must be boolean")
     if max_search_calls is not None:
         if type(max_search_calls) not in (int, float) or not 0 < max_search_calls < math.inf:
             raise ValueError("max_search_calls must be positive and finite")
@@ -541,6 +539,14 @@ def _unselected(model, policy):
     return compile_layers(model, enabled=False)
 
 
+def _trial_plan(model, policy, *, keep_recipe):
+    """Share the same unselected blocks between fitting and isolated probes."""
+    if type(keep_recipe) is not bool:
+        raise ValueError("keep_recipe must be boolean")
+    compile_layers(model, policy=policy)
+    policy.keep_recipe = keep_recipe and model.layer_plan.recipe_search is not None
+
+
 def _measure(model, batch, repeats, device, budget, tolerance, reference, max_variants, stress, algebra,
              search_strategy, loss_weights, *, edge_only, max_search_calls, started, paired, keep_recipe):
     cuda = device.type == "cuda"
@@ -549,7 +555,7 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
     )
     policy.indexed_padding = (paired and not cuda and not model.training
                               and not any(p.requires_grad for p in model.parameters()))
-    compile_layers(model, policy=policy)
+    _trial_plan(model, policy, keep_recipe=keep_recipe)
     setup_losses = []
     measure = _step_timer(batch, stress, loss_weights=loss_weights, setup_losses=setup_losses)
 
@@ -565,8 +571,8 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         report["training_loss"] = dict(mean_square=loss_weights)
     if model.layer_plan.recipe_search is not None:
         report["search"] = model.layer_plan.recipe_search.describe()
-        if keep_recipe:
-            policy.keep_recipe = report["keep_recipe"] = True
+        if policy.keep_recipe:
+            report["keep_recipe"] = True
         if any(c.get("indexed_padding") for c in report["search"]["candidates"]):
             report["indexed_padding"] = True
     # Keep the initial comparison and check the warmed graphs independently.
