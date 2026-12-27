@@ -610,6 +610,8 @@ Random masks on weights, hooks on component maps, autocast and edited FX
 expressions retain their usual calls. The implementation never caches
 fitted coefficients across updates. Check a force loss as well as the
 forward result since ``density`` itself varies with the coordinates.
+For a comparison with public weights, see the
+:ref:`MACE-POLAR CPU measurements <polar-shared-coefficients>`.
 
 Allegro builds local environments from spherical harmonics. Here the
 scalar and vector terms of ``sh`` each have multiplicity one.

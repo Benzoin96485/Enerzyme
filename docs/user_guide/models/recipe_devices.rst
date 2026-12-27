@@ -699,6 +699,17 @@ Include values on both sides of the boundary when testing a physical
 term. Inspecting code generated for SM70, SM80 and SM90 caught these
 differences. Only the V100 runs establish execution on hardware.
 
+With the public EquiformerV3 MPTrj weights, change only the smooth
+activation constants and repeat both implementation orders on the same
+rotated Si, LiF and MgO graphs. On PyTorch 2.5.1 with Triton 3.1 the
+largest scaled FP64 component discrepancy between the upstream and
+recipe paths fell from :math:`1.31\times10^{-9}` to
+:math:`2.12\times10^{-15}`. PyTorch 2.13 already gave errors near
+:math:`2\times10^{-15}`. Both FP32 stacks stayed near
+:math:`1.4\times10^{-6}`. The upstream nonfinite derivatives on
+axis-aligned probes persisted. A tighter arithmetic match on smooth
+inputs gives no evidence of continuity at a singular pose.
+
 A second control uses an equivalent tensor view. For example,
 ``z.conj().imag`` can carry a negative sign outside the underlying storage.
 A kernel reading a raw pointer must first resolve that sign. The same

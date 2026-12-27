@@ -474,3 +474,78 @@ limits. Individual fixed-geometry force components changed by up to
 <polar-rotation-control>` improved at the same time. Test force quality
 against independent labels before selecting a different field. These
 short traces establish neither label accuracy nor long-time stability.
+
+.. _polar-shared-coefficients:
+
+Time the same field on CPU
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A second test holds the displaced-charge evaluation fixed. Load the
+published **MACE-POLAR-1-S, M and L** checkpoints and check the converted
+state before timing. Selecting FP64 for execution is insufficient if the
+constructor first rounded an offset or a Wigner tensor to FP32. Changing
+the default dtype during loading exposed exactly this problem. Restoring
+the stored values reduced the largest difference in Cartesian force
+components from :math:`3.14\times10^{-8}` to
+:math:`1.62\times10^{-12}` eV/Å on the rotated water dimer, the charged
+doublet and the two MD molecules below. This check compares implementations
+at **each** pose. Forces rotated back to the starting pose may still differ
+within the released model.
+
+The same :ref:`symmetric contraction <eq-ir-symmetric>` used in a custom
+recipe can form each lower-order coefficient once and apply the scalar
+attribute at the point of use. To isolate its contribution we also ran
+the converted potential with the original contractions. The first two
+ratios divide each comparator's time by the optimized time. A value
+above one favors the optimized path.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Model
+     - Molecule
+     - Original contractions
+     - Publisher
+     - Peak MiB, publisher / optimized
+   * - S
+     - Aspirin (21)
+     - 1.300
+     - 1.031
+     - 1081 / 1086
+   * - M
+     - Aspirin
+     - 1.547
+     - 0.989
+     - 1615 / 1361
+   * - L
+     - Aspirin
+     - 1.778
+     - 1.081
+     - 2673 / 1778
+   * - S
+     - Buckyball catcher (148)
+     - 1.186
+     - 1.045
+     - 2496 / 1644
+   * - M
+     - Buckyball catcher
+     - 1.572
+     - 1.074
+     - 4366 / 2019
+   * - L
+     - Buckyball catcher
+     - 1.700
+     - 1.111
+     - 9678 / 3015
+
+Use ASE ``calculate`` directly with energy and forces, real-space
+electrostatics, no stress, FP64, one thread and a fresh process per
+model, path and molecule. After a probe call, time two passes over
+frames 0–2 of MD17 aspirin or MD22 buckyball catcher. Each ratio is the
+geometric mean of the two median-time ratios from opposite launch
+orders. Memory is the larger process high-water mark including imports,
+loading and an identical conversion step for every path. Timings exclude
+setup. This short test used a Xeon Platinum 8260, PyTorch
+2.13.0, e3nn 0.4.4 and MACE revision ``1f44a4b3``. M on aspirin lost
+to the publisher in both orders. Retest close results at the intended
+thread count and batch size.
