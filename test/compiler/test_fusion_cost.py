@@ -197,11 +197,11 @@ def test_holdout_rejects_gradient_drift_with_identical_predictions(monkeypatch, 
     data = make_batch(random_molecules(3, [5]), torch.double)
     reference = [0., .01 if route == "reference" else 0., 0.]
     candidate = [0., .01 if route == "candidate" else 0., 0.]
-    values = iter([*reference, *candidate])
+    values = {False: iter(reference), True: iter(candidate)}
 
     def step(net, *, check=True):
         if check:
-            grad = torch.tensor([next(values)], dtype=torch.double)
+            grad = torch.tensor([next(values[net.layer_plan is not None])], dtype=torch.double)
             return 1., 0, ({"E": data["Ra"].sum(), "Fa": data["Ra"]}, {"w": grad})
 
     monkeypatch.setattr(cli, "_step_timer", lambda *a, **kw: step)

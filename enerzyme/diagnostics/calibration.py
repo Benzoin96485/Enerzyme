@@ -14,6 +14,7 @@ import numpy as np
 import torch
 import yaml
 
+from enerzyme._execution import measurement_order
 from enerzyme.models.mp.calibration import (
     LOSS_FIELDS, _double_snapshot, _loss_weights, _step_timer, _unselected, calibrate_layers, compare_snapshots, loss_label,
 )
@@ -38,7 +39,7 @@ def _transfer(data, device, dtype):
     }
 
 
-def _baseline_pipeline(args):
+def _baseline_pipeline(args, *, report=None):
     """Probe a fresh baseline for either YAML flag, ignoring any deployed fusion plan."""
     from enerzyme.models.mp.recipe.ir import load_model_document
 
@@ -51,6 +52,11 @@ def _baseline_pipeline(args):
             raise ValueError("--config needs a Modelhub document (use --recipe for a standalone recipe)")
         name, layers, params = entry["architecture"], entry.get("layers"), entry.get("build_params")
     if params and "fuse_layers" in params:
+        if report is not None:
+            if params["fuse_layers"] is True:
+                report["static_layer_control"] = True
+            elif isinstance(params["fuse_layers"], dict):
+                report["prior_policy_ignored"] = True
         params = dict(params, fuse_layers=False)
     return name, layers, params
 
@@ -177,8 +183,13 @@ def _validation_inputs(args, model, dtype, targets, graph_hashes):
         yield "holdout_seeds", seed, role_probe_inputs(model, _transfer(sample, args.device, dtype))
 
 
-def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None, reference="native", stress=False):
-    """Use the installed policy on a new geometry, without adding evidence to it."""
+def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None, reference="native", stress=False,
+            configured_plan=...):
+    """Replay without refitting. An independent test also times the supplied model.
+
+    None is an actual plan (no layer fusion). Omit configured_plan for a
+    calibration control, where only the unselected graph and candidate run.
+    """
 
     device = batch["Ra"].device
     if tolerance is None:
@@ -192,7 +203,7 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
     def verify(left, right, route, index):
         limit = min(tolerance, 1.e-8) if route == "float64_repeat" else tolerance
         check = compare_snapshots(left, right, limit, details=False)
-        if route in ("float64_repeat", "plain_vs_float64", "candidate_vs_float64"):
+        if route in ("float64_repeat", "plain_vs_float64", "configured_vs_float64", "candidate_vs_float64"):
             summary = wide.setdefault(route, dict(tolerance=limit))
             for key in ("outputs_elementwise", "gradients_elementwise"):
                 if key in check["errors"]:
@@ -208,28 +219,6 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
         if setup_losses and not math.isfinite(setup_losses.pop()):
             failures.setdefault(route, dict(step=index, errors={"reason": "training loss is nonfinite"}))
 
-    def run(active, plain=None):
-        if active:
-            compile_layers(model, policy=policy)
-        else:
-            _unselected(model, policy)
-        for i in range(3):
-            setup("candidate_warmup" if active else "reference_warmup", i)
-        times, peak = [], 0
-        for i in range(repeats):
-            ms, memory, observation = step(model)
-            times.append(ms)
-            peak = max(peak, memory)
-            if not i:
-                first = observation
-            else:
-                verify(first, observation, "candidate" if active else "reference", i)
-            if active:
-                verify(plain, observation, "vs_plain", i)
-            if gold is not None:
-                verify(gold, _double_snapshot(observation), "candidate_vs_float64" if active else "plain_vs_float64", i)
-        return median(times), peak / 2**20 if device.type == "cuda" else None, first
-
     with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
         if reference == "float64":
             # Both timed arms can agree while sharing the same FP32 error.
@@ -239,15 +228,49 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
             for i in (1, 2):
                 verify(gold, step(high, promote=True)[2], "float64_repeat", i)
             del high
-        ref, ref_peak, base = run(False)
-        duration, peak, _ = run(True, base)
+        # An empty measured policy can turn off static recipe rewrites.
+        # Keep its numerical control separate from what the user runs.
+        plain = _unselected(model, policy).layer_plan
+        plans = {"reference": plain}
+        if configured_plan is not ... and configured_plan is not plain:
+            plans["configured"] = configured_plan
+        plans["candidate"] = compile_layers(model, policy=policy).layer_plan
+        times, peaks, first = {}, {}, {}
+        for route, plan in plans.items():
+            model.layer_plan = plan
+            times[route], peaks[route] = [], 0
+            for i in range(3):
+                setup(route + "_warmup", i)
+        # The first round must establish both controls before the candidate.
+        for i in range(repeats):
+            for route in measurement_order(plans, i):
+                model.layer_plan = plans[route]
+                ms, memory, observation = step(model)
+                times[route].append(ms)
+                peaks[route] = max(peaks[route], memory)
+                if not i:
+                    first[route] = observation
+                else:
+                    verify(first[route], observation, route, i)
+                if route == "candidate":
+                    verify(first["reference"], observation, "vs_plain", i)
+                    if "configured" in plans:
+                        verify(first["configured"], observation, "vs_configured", i)
+                if gold is not None:
+                    key = "plain" if route == "reference" else route
+                    verify(gold, _double_snapshot(observation), key + "_vs_float64", i)
+        model.layer_plan = plans["candidate"]
         with trace_fusions() as events:
             setup("trace", 0)
+
+    def timing(name, route):
+        peak = peaks[route] / 2**20 if device.type == "cuda" else None
+        return {name + "_ms": median(times[route]), name + "_peak_mib": peak}
+
     return dict(
-        plain_ms=ref,
-        auto_ms=duration,
-        plain_peak_mib=ref_peak,
-        auto_peak_mib=peak,
+        **timing("plain", "reference"),
+        **timing("auto", "candidate"),
+        **(timing("configured", "configured") if "configured" in plans else {}),
         verified=not failures,
         checked_steps=repeats,
         **({"float64_controls": wide} if wide else {}),
@@ -303,12 +326,13 @@ def _test_profile(model, report, args, dtype, targets, options, budget, graph_ha
     failed = [k for k, trial in trials.items() if not trial["verified"]]
     selected = [{item["rule"] for item in t["choices"] if item["selected"]} for t in trials.values()]
     active_by_rule = Counter(rule for batch in selected for rule in sorted(batch))
-    ratios = [t["plain_ms"] / t["auto_ms"] for t in trials.values()]
+    baseline = "configured" if "configured_ms" in next(iter(trials.values())) else "plain"
+    ratios = [t[baseline + "_ms"] / t["auto_ms"] for t in trials.values()]
     considered = sum(bool(t["choices"]) for t in trials.values())
     return dict(status="fail" if failed else "pass", failed=failed, settings=policy.replay_settings(),
                 active=sum(map(bool, selected)), active_by_rule=active_by_rule, batches=len(trials),
                 with_choices=considered, faster_batches=sum(r > 1. for r in ratios),
-                median_speedup=median(ratios), trials=trials)
+                baseline=baseline, median_speedup=median(ratios), trials=trials)
 
 
 def _search_clock(device):
@@ -327,7 +351,7 @@ def _search_payback(test, seconds, overlap):
     if not test["active"]:
         return dict(reason="test covered fallback only")
     trials = test["trials"].values()
-    plain = fmean(t["plain_ms"] for t in trials)
+    plain = fmean(t[test.get("baseline", "plain") + "_ms"] for t in trials)
     auto = fmean(t["auto_ms"] for t in trials)
     saving = plain - auto
     if saving <= 0:
@@ -529,7 +553,7 @@ def _run(parser, args):
         names = dict.fromkeys(args.only)
     else:
         try:
-            name, layers, params = _baseline_pipeline(args)
+            name, layers, params = _baseline_pipeline(args, report=report if args.test_frames else None)
         except (OSError, ValueError, yaml.YAMLError) as error:
             parser.error(str(error))
         names = [name]
@@ -646,6 +670,14 @@ def _run(parser, args):
             # Record effective tensors after conversion and precision
             # selection. A fixed seed can still give different tables.
             report["execution_tensors_sha256"] = model_digest(model)
+            # Holdouts below install measured plans in place. Save the
+            # actual execution plan before the first such change.
+            if report.get("static_layer_control"):
+                from enerzyme.models.mp.fusion import plan_layers
+
+                configured_plan = plan_layers(model)
+            else:
+                configured_plan = getattr(model, "layer_plan", None)
         start = _search_clock(batch["Ra"].device)
         result = calibrate_layers(
             model,
@@ -738,11 +770,12 @@ def _run(parser, args):
         if failed:
             print(name, "disabled selected rules after failed verification on", ", ".join(failed))
         if args.test_frames:
+            replay_options["configured_plan"] = configured_plan
             test = _test_profile(model, report, args, dtype, targets, replay_options, budget, graph_hashes)
             report["independent_test"] = test
             print(name, "test replay", test["status"], "failed", test["failed"], "active", test["active"],
                   "of", test["batches"], "with choices", test["with_choices"],
-                  "faster", test["faster_batches"], "median warm ratio", test["median_speedup"])
+                  "faster", test["faster_batches"], "median warm ratio vs", test["baseline"], test["median_speedup"])
         del model
     if graph_hashes is not None:
         exact = _split_matches(args, {i: pair[0] for i, pair in graph_hashes.items()})

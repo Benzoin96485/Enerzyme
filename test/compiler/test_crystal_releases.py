@@ -455,8 +455,48 @@ def test_loss_scaling_preserves_reported_total_energy(per_atom):
         torch.testing.assert_close(model.w.grad, torch.tensor(8. if per_atom else 68.))
 
 
+@pytest.mark.parametrize("n", range(2, 10))
+def test_measurement_order_balances_runtime_slots_and_ordered_pairs(n):
+    from collections import Counter
+    from enerzyme._execution import measurement_order
+
+    routes = tuple(range(n))
+    cycles = 1 + n % 2
+    rounds = [measurement_order(routes, i) for i in range(cycles * n)]
+    assert all(sorted(order) == list(routes) for order in rounds)
+    for slot in zip(*rounds):
+        assert Counter(slot) == {i: cycles for i in routes}
+    transitions = Counter((a, b) for order in rounds for a, b in zip(order, order[1:]))
+    assert transitions == {(a, b): cycles for a in routes for b in routes if a != b}
+
+
+def test_eager_timers_clear_gradients_once_before_each_call():
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.tensor(1.))
+            self.resets = self.calls = 0
+
+        def zero_grad(self, **kwargs):
+            self.resets += 1
+            super().zero_grad(**kwargs)
+
+        def forward(self, batch):
+            self.calls += 1
+            assert self.w.grad is None and self.resets == self.calls
+            return dict(E=self.w.view(1), Fa=self.w * batch["Ra"])
+
+    models = {k: (Model(), lambda g: g) for k in ("native", "recipe", "control")}
+    rows = bench_references._measure("unused", list(models), (None, models), dict(Ra=torch.ones(2, 3)),
+                                    warmup=1, repeats=6, offload_reference=False, check_repeats=True)
+    for key, (net, _) in models.items():
+        assert net.calls == net.resets == 7
+        assert sorted(rows[key]["sample_positions"]) == [0, 0, 1, 1, 2, 2]
+        assert all(check["vs_first"]["dL"]["outside"] == 0 for check in rows[key]["repeat_checks"])
+
+
 def test_repeated_controls_keep_transient_force_and_parameter_outliers(monkeypatch):
-    def runner(name, route, *args):
+    def runner(name, route, *args, **options):
         net = torch.nn.Linear(1, 1, bias=False)
         # Warmup, first sample, one transient excursion, recovery.
         samples = iter([9., 0., float(route == "upstream"), 0.])

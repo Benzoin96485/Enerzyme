@@ -8,6 +8,15 @@ For released molecular models, [check matched Tauri and MACE-POLAR controls](../
 
 The energy and force benchmark takes one fixed graph, including any directed periodic image pairs. It times distances, bases, message passing, the readout and coordinate differentiation. Training adds the backward pass of $L=\operatorname{mean}(E^2)+\operatorname{mean}(F^2)$, including mixed derivatives. It excludes the optimizer. Inference freezes all parameters. Neither mode includes neighbor search, disk I/O or host transfers of input graphs.
 
+The current eager timer clears parameter gradients once before starting
+the clock. It balances each route's position and the preceding route
+within each timed round using a Williams design. For `n` even, use a
+multiple of `n` repeats. For `n` odd, use a multiple of `2n`. Two routes
+alternate and three routes visit all six permutations. Check each
+route's zero-based `sample_positions` alongside `samples_ms`. An OOM
+can unbalance the remaining calls. Captured replays still run separately
+so two graph pools need not fit at the same time.
+
 The objects share the publisher's initialized weights (seed 43 except where stated), basis constants, graph, direction convention and atomwise head. Use these workloads to measure execution and numerical agreement. They do not measure generalization error. For trained comparisons see the [MatterSim ASE protocol](../../../docs/user_guide/models/recipe_public_variants.rst#independent-calculator-check) and [MD17 training and contact experiments](../../uno_real_contacts.md).
 
 | Implementation | Configuration | Adaptation |
@@ -218,7 +227,33 @@ The three small methylene controls were slower on CPU in both modes.
 The native port also wins many of the larger CPU comparisons. In a
 direct recipe vs native comparison on CPU, recipe won both orders
 in only 8/40 size probes. These controls measure the full integration
-with the default recipe plan. No profile selection was requested.
+with the default recipe plan. No profile selection was requested. The
+historical run reversed all three routes together. Recipe always
+occupied the middle position. Each timed path also cleared gradients
+after an untimed reset. Use the balanced timer above for new measurements.
+
+### Separating calibration and porting effects
+
+A follow-up on aspirin, tube and HcgC timed six paths in two balanced
+cycles. It compared the publisher, the native port, the ordinary
+recipe, a repeat of that recipe, a recipe with no measured rules and
+a single requested optimization. The extra copies expose ordinary
+timing variation and the cost of changing the baseline. The trial
+used dense pair scores on a four-thread CPU or an explicit
+[scaled Swish scope](../../../docs/developer_fusion.rst#pullbacks-of-scaled-swish)
+on V100. All 48 cases passed the component checks in both precisions
+and both modes. The ratios below concern warm steps on supplied graphs.
+
+* On CPU compare the trial with the same empty policy. Across tube
+  and HcgC the median ratio was 1.044. It exceeded the static repeat
+  gap and won in both orders and both cycles in 8/8 FP64 cases and
+  4/8 FP32 cases. Aspirin had no dense calls. Comparing that trial
+  with the ordinary recipe would still suggest a 1.031× gain.
+* On V100 compare the trial with the ordinary recipe. All 99 scaled
+  activations ran on each step. Frozen and training ratios were
+  1.023 and 1.022 on PyTorch 2.13, 0.997 and 1.009 on 2.5.1.
+  The publisher remained faster by the frozen medians. These
+  measurements exclude compilation and calibration costs.
 
 ## Ordered angular sums with GemNet-T
 

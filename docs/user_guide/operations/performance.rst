@@ -671,12 +671,34 @@ different settings warns about the change. Retest with the intended
 budget before crediting the new choice. Older profiles can only warn
 about fields they recorded.
 
-``median_speedup`` is the median of the plain time divided by the scheduled
+Check ``independent_test.baseline`` before quoting a speedup. A calibration
+control can undo static recipe optimizations such as gathering a neighbor
+only during a weighted sum. Its peak allocation can exceed the original
+model's even when no new rule runs. The workspace limit covers a candidate
+relative to that control. It cannot bound the end-to-end memory change.
+
+The independent test saves the plan at the selected precision **before**
+installing any holdout policy. A YAML ``fuse_layers: true`` adds the ordinary
+static layer plan here (``static_layer_control``). As in calibration, an
+old policy mapping stays disabled (``prior_policy_ignored``). This comparison
+does not measure an upgrade from an already deployed profile or the cost
+of a change in precision.
+
+When this plan differs from the unselected control, compare
+``configured_ms`` and ``configured_peak_mib`` with ``auto_ms`` and
+``auto_peak_mib``. The test still records ``plain_ms`` and ``plain_peak_mib``
+for the unselected control. When they share one plan, the test uses
+``plain`` directly. It alternates two paths or rotates three paths
+through all six orders over six repeats. It checks
+repeats and the result against both baselines, including training gradients.
+Reports without a ``baseline`` field used only the unselected control.
+
+``median_speedup`` is the median of the baseline time divided by the scheduled
 time over **all** warmed test batches at the selected precision. A
 candidate's ``break_even_calls`` covers only its own startup. To budget
 for the entire fusion search, check ``independent_test.search_payback``.
 
-Let :math:`A` and :math:`B` be the mean plain and scheduled times in
+Let :math:`A` and :math:`B` be the mean baseline and scheduled times in
 milliseconds, giving each batch median equal weight, including fallbacks.
 Convert ``fusion_search_seconds`` to milliseconds :math:`C`. Here
 ``break_even_calls`` is the first count with net savings,
@@ -979,6 +1001,22 @@ settings paid back within 1,000 steps. No second pose hit the rule on the
 smaller Catcher system. Settings span two software stacks, both precisions
 and frozen forces or a training loss. HcgC used fewer thread settings and
 a later implementation. Time the intended system separately.
+
+With initialized SchNet, PhysNet and TensorNet2 recipe weights, the
+same second-pose test selected dense scoring in 18 of 36 frozen CPU
+cases. All 18 had faster medians, 17 improved in both orders, and
+three covered calibration and installation by call 1,000. The
+median projected break-even among those 18 was 2,836 calls. That
+transfer test used two CPU threads on both stacks.
+
+During force training, SchNet and PhysNet require derivatives of
+the D3 tables and bypassed the schedule. TensorNet2 used the
+weighted Coulomb path in 10 of 12 tests. On HcgC, isolating this
+change gave a median warm ratio of 1.028. The full policy reached
+1.057 with some joint selections, or 1.006 after fitting and
+installation at 1,000 calls. Treat the latter as a close result.
+These trials preceded the structure-count check. Refit older
+policies before deployment.
 
 .. _polynomial-channels:
 

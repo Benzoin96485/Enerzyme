@@ -11,6 +11,7 @@ from time import perf_counter
 import numpy as np
 import torch
 
+from enerzyme._execution import measurement_order
 from enerzyme.certification.inputs import tensor_digest
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.nn.md_kernels import CHANNEL_SCHEDULES, channel_product_kernels
@@ -129,7 +130,8 @@ def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1, ma
     return ref, models
 
 
-def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=None):
+def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=None, *, reset=True):
+    """Standalone calls clear gradients. Paired timers clear them once outside the step."""
     def finish(net, e, f):
         if net.training:
             y = e / len(batch["Ra"]) if per_atom else e
@@ -149,7 +151,8 @@ def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=
             call = prepare(name, upstream, batch, upstream.training, api=route == "api")
 
         def run():
-            upstream.zero_grad(set_to_none=True)
+            if reset:
+                upstream.zero_grad(set_to_none=True)
             return finish(upstream, *call(batch["Ra"].detach().requires_grad_()))
 
         return run, upstream, lambda x: x
@@ -165,7 +168,8 @@ def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=
         evaluate = net
 
     def step():
-        net.zero_grad(set_to_none=True)
+        if reset:
+            net.zero_grad(set_to_none=True)
         out = evaluate({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
         return finish(net, out["E"], out["Fa"])
 
@@ -292,6 +296,7 @@ def _capture(name, route, base_step, batch, per_atom):
     device = batch["Ra"].device
     weight = 1. / len(batch["Ra"])**2 if per_atom else 1.
     fn, model, pullback = base_step
+    model.zero_grad(set_to_none=True)
     fn()  # exclude lazy module initialization from capture time
     model.zero_grad(set_to_none=True)
     gc.collect()
@@ -336,6 +341,7 @@ def _recover_reference(steps, rows, results):
         before = _ooms(device)
         try:
             def observe():
+                upstream.zero_grad(set_to_none=True)
                 with torch.autograd.graph.save_on_cpu():
                     results[ref] = _arrays(fn(), upstream, identity)
 
@@ -358,7 +364,7 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
              tile_schedule=None, check_repeats=False, *, model_dtype=None):
     device = batch["Ra"].device
     cuda = device.type == "cuda"
-    steps = {r: _runner(name, r, *nets, batch, per_atom, tile_schedule) for r in routes}
+    steps = {r: _runner(name, r, *nets, batch, per_atom, tile_schedule, reset=False) for r in routes}
     rows = {r: dict(samples_ms=[], peak_mib=None) for r in routes}
     results = {}
     # The input precision may exceed that of the network being compared.
@@ -411,9 +417,11 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
             if "forward_dispatch" in row and row["forward_dispatch"] != fn.events:
                 raise ValueError("The channel product dispatch changed between timed steps.")
 
-    # Reverse the order on alternate trials. Never time a failed path.
+    # Restart the design after warmups. Record actual timed positions
+    # even when a competing path exhausts device memory.
     for i in range(warmup + repeats):
-        for route in (routes if i % 2 == 0 else routes[::-1]):
+        position = 0
+        for route in measurement_order(routes, i if i < warmup else i - warmup):
             if "error" in rows[route]:
                 continue
             before = _ooms(device)
@@ -425,6 +433,9 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                     if warmup:
                         continue
                 run(route, i >= warmup)
+                if i >= warmup:
+                    rows[route].setdefault("sample_positions", []).append(position)
+                    position += 1
             except RuntimeError as error:
                 if not cuda or not _allocation_failure(error, device, before):
                     raise

@@ -136,8 +136,11 @@ The CLI initializes weights with seed 241 by default. Pass
 ``--checkpoint trained.pt`` to measure a fitted model. A standalone recipe
 uses the default layer stack. A Modelhub file supplies its own layers.
 Both ``calibrate`` and ``diagnose`` ignore the previous ``fuse_layers`` plan
-when building a fresh baseline with ``--recipe`` or ``--config``. To assess
-predictions with the configured plan, run ``enerzyme assess`` on that YAML.
+when building a fresh baseline with ``--recipe`` or ``--config``. For
+``calibrate --test-frames`` the independent comparison also times
+a requested static plan (``fuse_layers: true``) at the chosen precision.
+To assess predictions with an existing policy mapping, run
+``enerzyme assess`` on that YAML.
 For a model already loaded in Python, use
 ``calibrate_layers(model, batch, max_variants=24)``.
 

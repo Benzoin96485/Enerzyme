@@ -2,9 +2,87 @@
 import json
 
 import pytest
+import torch
 
 from enerzyme.diagnostics import calibration
 from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_independent_replay_compares_the_configuration_users_run(monkeypatch, drift):
+    from enerzyme.diagnostics.harness import build, make_batch, random_molecules
+    from enerzyme.models.mp.fusion import compile_layers
+
+    model = compile_layers(build("schnet").double())
+    configured = model.layer_plan
+    data = make_batch(random_molecules(3, [5]), torch.double)
+    sequence = []
+
+    def step(net, *, check=True):
+        if check:
+            arm = "configured" if net.layer_plan is configured else "auto" if net.layer_plan is not None else "plain"
+            sequence.append(arm)
+            error = .01 if drift and arm == "configured" else 0.
+            return {"plain": 10., "auto": 6., "configured": 5.}[arm], 0, (
+                {"E": data["Ra"].sum(), "Fa": data["Ra"]}, {"weight": torch.tensor(error)})
+
+    monkeypatch.setattr(calibration, "_step_timer", lambda *a, **kw: step)
+    policy = FusionPolicy()
+    trial = calibration._replay(model, data, policy, 6, configured_plan=configured)
+    order = ["plain", "configured", "auto"]
+    assert sequence[:3] == order
+    assert all(len(set(sequence[i:i+3])) == 3 for i in range(0, 18, 3))
+    assert all(sequence[i::3].count(arm) == 2 for arm in order for i in range(3))
+    assert all(a != b for a, b in zip(sequence, sequence[1:]))
+    assert model.layer_plan.policy is policy
+    assert trial["configured_ms"] < trial["auto_ms"] < trial["plain_ms"]
+    assert trial["verified"] is not drift
+    if drift:
+        assert trial["failures"]["vs_configured"]["errors"]["gradients_elementwise"] == pytest.approx(.01 / 1.01)
+    else:
+        test = dict(active=1, status="pass", trials={0: trial}, baseline="configured")
+        assert calibration._search_payback(test, .01, False) == dict(reason="no mean saving", mean_saving_ms=-1.)
+
+
+def test_independent_test_preserves_the_plan_before_holdout(monkeypatch, tmp_path):
+    src, out = tmp_path / "three.json", tmp_path / "profile.json"
+    src.write_text(json.dumps([dict(Za=[1, 8, 1], Ra=[[.83+i*.04, .3, .12], [.1, .3, .15], [-.17, .7, .9]])
+                               for i in range(3)]))
+    replay = calibration._replay
+    plans = []
+
+    def observe(model, *args, **kwargs):
+        plans.append(kwargs.get("configured_plan", ...))
+        return replay(model, *args, **kwargs)
+
+    monkeypatch.setattr(calibration, "_replay", observe)
+    assert calibration.main(["--only", "schnet", "--block-backend", "recipe", "--dataset", str(src),
+                             "--out", str(out), "--repeats", "3", "--holdout", "1", "--test-frames", "2"]) == 0
+    test = json.loads(out.read_text())["independent_test"]
+    assert plans == [..., None]
+    assert test["baseline"] == "configured"
+    trial = test["trials"]["2"]
+    assert trial["configured_ms"] > 0 and trial["configured_peak_mib"] is None
+    assert test["median_speedup"] == trial["configured_ms"] / trial["auto_ms"]
+
+
+@pytest.mark.parametrize("setting", [True, {"profile": "absent.json"}])
+def test_independent_yaml_control_keeps_static_layers_and_ignores_old_profiles(tmp_path, setting):
+    from enerzyme.models.presets import default_params
+
+    src, config, out = (tmp_path / name for name in ("three.json", "model.yaml", "profile.json"))
+    src.write_text(json.dumps([dict(Za=[1, 8, 1], Ra=[[.83+i*.04, .3, .12], [.1, .3, .15], [-.17, .7, .9]])
+                               for i in range(3)]))
+    params, layers = default_params("schnet")
+    entry = dict(architecture="schnet", layers=layers, build_params=dict(params, fuse_layers=setting))
+    config.write_text(json.dumps(dict(Modelhub=dict(internal_FFs=dict(FF01=entry)))))
+    assert calibration.main(["--config", str(config), "--dataset", str(src), "--auto-precision",
+                             "--out", str(out), "--repeats", "3", "--holdout", "1", "--test-frames", "2"]) == 0
+    report = json.loads(out.read_text())
+    expected = "configured" if setting is True else "plain"
+    assert report["independent_test"]["baseline"] == expected
+    assert report.get("static_layer_control", False) is (setting is True)
+    assert report.get("prior_policy_ignored", False) is (setting is not True)
 
 
 @pytest.mark.parametrize("reordered_test", [False, True])
