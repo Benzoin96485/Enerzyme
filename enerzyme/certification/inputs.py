@@ -309,15 +309,56 @@ _GRAPH_INPUTS = ("Q", "S")
 _AUX_INPUTS = (*_ATOM_INPUTS, *_GRAPH_INPUTS)
 
 
-def _npz_inputs(data, frames, atoms, *, fixed=False, source_ids=None):
+def embedding_inputs(model):
+    """Find external scalar inputs of the active embedding layers in execution order."""
+    from ..models.layers import (BaseFFLayer, EnergyReduceLayer, GatherAtomEmbedding, GraphScalarBroadcastEmbedding,
+                                 ScalarDenseEmbedding, ScalarResidualMLPEmbedding)
+    from ..models.mp.fusion import _active
+
+    fields, produced, reductions = {}, set(), []
+    reserved = {"Ra", "Za", "N", "idx_i", "idx_j", "offsets", "batch_seg", "cell", "pbc", "Dij", "vij",
+                "E", "E_per_atom", "F", "Fa", "stress", "energy", "forces", "index", "R", "z", "charge",
+                "spin", "multiplicity", "cluster_ids", "hoh_o_mask"}
+    for layer in (*getattr(model, "pre_sequence", ()), model, *getattr(model, "post_sequence", ())):
+        if isinstance(layer, BaseFFLayer) and not _active(model, layer):
+            continue
+        mapping = getattr(layer, "_name_mapping", {})
+        if type(layer) in (ScalarDenseEmbedding, ScalarResidualMLPEmbedding, GraphScalarBroadcastEmbedding):
+            atomic = type(layer) is not GraphScalarBroadcastEmbedding
+            field = layer.input_field if atomic else layer.embed_field
+            key = mapping.get(field, field)
+            if not isinstance(key, str) or not key:
+                raise ValueError("Expected a nonempty embedding field name.")
+            if key not in produced:
+                kind = "atom" if atomic else "graph"
+                if key in reserved or key.startswith("_"):
+                    raise ValueError(f"Reserved embedding input {key!r}. Use a separate scalar field.")
+                if key in _AUX_INPUTS:
+                    if atomic != (key in _ATOM_INPUTS):
+                        raise ValueError(f"Cannot use {key} as a per-{kind} embedding input.")
+                elif fields.setdefault(key, kind) != kind:
+                    raise ValueError(f"Embedding field {key} cannot have both atom and graph values.")
+        if type(layer) in (EnergyReduceLayer, GatherAtomEmbedding):
+            reductions.append((layer, produced.copy()))
+        produced.update(mapping.get(k, k) for k in getattr(layer, "_output_fields", ()))
+    # The raw field is present from the start, even before its embedding.
+    # Never silently add an E…a descriptor to the predicted energy.
+    for layer, hidden in reductions:
+        if fields and (overlap := layer.get_relevant_input_fields(fields.keys() - hidden)):
+            raise ValueError(f"Rename scalar inputs {sorted(overlap)} also consumed by {type(layer).__name__}.")
+    return fields
+
+
+def _npz_inputs(data, frames, atoms, *, fixed=False, source_ids=None, scalars=None):
     """Separate shared from per-frame network inputs without expanding arrays."""
     import numpy as np
 
     # NPZ is a ZIP archive. Repeated array names can silently select the
     # last copy. Ignore unrelated metadata without loading its contents.
+    extra = scalars or {}
     keys = set(data.files)
     if len(keys) != len(data.files):
-        known = {"R", "z", "N", "batch_seg", "cell", "pbc", "index", "E", "F", "stress", *_AUX_INPUTS}
+        known = {"R", "z", "N", "batch_seg", "cell", "pbc", "index", "E", "F", "stress", *_AUX_INPUTS, *extra}
         repeated = sorted(k for k in known if data.files.count(k) > 1)
         if repeated:
             raise ValueError(f"Duplicate NPZ fields {repeated}. Store one array per field.")
@@ -347,11 +388,11 @@ def _npz_inputs(data, frames, atoms, *, fixed=False, source_ids=None):
             raise ValueError("Expected one molecule per NPZ frame with zero batch_seg for every atom.")
 
     shared, columns = {}, {}
-    for name in _AUX_INPUTS:
+    for name in (*_AUX_INPUTS, *extra):
         if name not in data.files:
             continue
         value = data[name]
-        shape = (atoms,) if name in _ATOM_INPUTS else ()
+        shape = (atoms,) if name in _ATOM_INPUTS or extra.get(name) == "atom" else ()
         if not shape and value.shape == (frames, 1):
             value = value[:, 0]
         if value.shape == shape:

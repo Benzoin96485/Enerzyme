@@ -65,21 +65,28 @@ def make_batch(mols, dtype=torch.float64) -> Dict:
     return features
 
 
-def pack_graphs(graphs):
+def pack_graphs(graphs, *, scalars=None):
     """Collate normalized single-molecule CPU graphs with local indices."""
     if any(graph.keys() != graphs[0].keys() for graph in graphs):
         raise ValueError("Provide the same optional inputs for each molecule in a batch.")
 
+    extra = scalars or {}
+
     def sample(graph):
         # The collator expects scalar molecule metadata and local edge
         # indices. It owns the atom offsets and batch_seg construction.
-        data = {k: v.numpy() for k, v in graph.items() if k not in ("N", "batch_seg")}
+        data = {k: v.numpy() for k, v in graph.items() if k not in ("N", "batch_seg") and k not in extra}
         for key in ("Q", "S"):
             if key in data:
                 data[key] = data[key].item()
         return dict(data, N=len(graph["Za"]))
 
-    return make_batch([sample(g) for g in graphs])
+    batch = make_batch([sample(g) for g in graphs])
+    # Each additional scalar column has shape [atoms] or [1]. Avoid
+    # changing the process-wide Datahub field registry for a single model.
+    for key in extra:
+        batch[key] = torch.cat([g[key] for g in graphs])
+    return batch
 
 
 def role_probe_inputs(model, batch):

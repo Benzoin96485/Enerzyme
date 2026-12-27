@@ -247,6 +247,50 @@ Input fields and metric definitions
   Graph construction, loading, checking and compilation are outside
   the timed steps. Time one size range at a time.
 
+.. _fixed-embedding-inputs:
+
+When the model takes an extra scalar
+------------------------------------
+
+The bundled ``train.yaml`` uses ``Qa_xTB`` in ``FF01`` and ``FF02``.
+The first model embeds it with a dense layer, the second with a residual
+MLP. Use the **model's field name** for the input column. For example,
+an NPZ with two structures of three atoms each needs ``R[2,3,3]``,
+``z[3]`` and ``Qa_xTB[2,3]``. If the two rows are identical you may
+store ``Qa_xTB[3]`` once. Include any required charge and spin fields.
+
+.. code-block:: bash
+
+   enerzyme assess train.yaml --ff FF02 --dataset charged.npz --all-frames
+
+In extended XYZ put atom scalars in the per-atom properties. For a
+``GraphScalarBroadcastEmbedding`` supply one scalar per structure as
+a comment-line attribute or a one-dimensional NPZ array. The report
+lists the declared fields under ``embedding_inputs``. Assessment and
+calibration include them in the graph fingerprints. A permutation
+moves each atom's value along with the atom. Avoid names such as
+``E_xtb_a`` that would also enter an energy sum. Use separate frames
+for a dataset. A trajectory would need an interpolation rule for each
+extra field.
+
+**What does the force mean?** For an external input :math:`s`,
+the reported force is the first term in
+
+.. math::
+
+   -\frac{d E(R,s(R))}{d R_i}
+     = -\left.\frac{\partial E}{\partial R_i}\right|_s
+       -\sum_j \frac{\partial E}{\partial s_j}\,
+                \frac{\partial s_j}{\partial R_i}.
+
+Even a rotation-invariant quantity can depend on geometry. For example,
+:math:`s_j=\|R_j-\bar R\|^2` changes during a stretch. The same issue
+applies to cell derivatives. If the physical model recomputes :math:`s`,
+include that calculation in the differentiable model or test the full
+energy change with :math:`s` recomputed at both displacements. This
+is why ``fixed_embedding_inputs`` keeps the verdict at ``review``
+even when the source checks pass.
+
 .. _fusion-warmup:
 
 Which graph did the policy select?

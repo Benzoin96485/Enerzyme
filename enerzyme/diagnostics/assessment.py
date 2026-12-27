@@ -15,7 +15,7 @@ from ..certification import certify
 from ..certification.api import _resolve
 from ..certification.controls import _ACTIONS, _check_pair, _gaps, _member_gaps, _pose, _probe
 from ..certification.frames import frames
-from ..certification.inputs import _real, _with_precision, edge_multiset_digest, molecular_graph, tensor_digest
+from ..certification.inputs import _real, _with_precision, edge_multiset_digest, embedding_inputs, molecular_graph, tensor_digest
 from .labels import graph_and_labels, label_arguments, model_targets, training_batch, units
 
 
@@ -511,12 +511,13 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 metrics[name] = delta * scale
                 worst[name] = index
 
+    scalars = embedding_inputs(model)
     for index, sample, check in stream:
         if not isinstance(sample, dict):
             raise ValueError("Provide graph mappings with Ra and Za and optional E and Fa labels.")
         graph, labels = graph_and_labels(sample, observables, index,
                                          _periodic_graph if "stress" in observables else molecular_graph,
-                                         needs_cell=needs_cell)
+                                         needs_cell=needs_cell, scalars=scalars)
         if check_pairs and "idx_i" in sample and incomplete is None and not _complete_pairs(graph):
             incomplete = index
         if check_explicit and "idx_i" in sample and short_issue is None:
@@ -608,7 +609,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             pending.append((index, graph, terms))
             step = len(pending) == train_batch_size
             if step:
-                ids, inputs_step, terms = training_batch(pending)
+                ids, inputs_step, terms = training_batch(pending, scalars=scalars)
                 pending.clear()
         time_step = step and repeats and not changed and "failure" not in gradient_issue
         if step and not changed and gradients is not None and "failure" not in gradient_issue:
@@ -862,6 +863,8 @@ def _verdict(report, metrics, limits, missing, review):
     failed = [k for k, threshold in limits.items() if k in metrics and metrics[k] > threshold]
     missing = [*missing, *(k for k in limits if k not in metrics)]
     review = [k for k, v in report["contracts"].items() if v["status"] != "certified"] + review
+    if report.get("embedding_inputs"):
+        review.append("fixed_embedding_inputs")
     if "unsupported" in report:
         review.append("unsupported")
     if report["continuity"]["status"] != "guarded":
@@ -1033,6 +1036,12 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                   contracts=proof.checks, scope="source rules and requested observations only",
                   assumptions=proof.assumptions,
                   energy_scale=energy_scale, energy_shift=energy_shift)
+    scalars = embedding_inputs(model)
+    if scalars:
+        report["embedding_inputs"] = scalars
+        if trajectory is not None:
+            raise ValueError(f"Use --dataset for fixed embedding inputs {sorted(scalars)}. "
+                             "A trajectory needs a rule for their values between frames.")
     if hasattr(model, "block_recipe") or getattr(model, "recipe_spec", None) is not None:
         # A missing memory-saving schedule is independent of the quality
         # gates. Check the live program without running a second model.
@@ -1091,7 +1100,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             indices = list(indices)
         stream = frames(dataset, indices, all_frames, with_labels=True, graph_radius=graph_radius,
                         allow_images=stress or not requires_cell(model), stress=stress, source_ids=source_ids,
-                        periodic_frames=periodic)
+                        periodic_frames=periodic, scalars=scalars)
         from ..models.mp.nn.md_kernels import md_inference_kernels
 
         with md_inference_kernels() if mode == "md" else nullcontext():
@@ -1202,7 +1211,7 @@ def _check_saved_verdict(r):
     # Keep independently recorded coverage gaps. Recompute the flags derived
     # from limits and contracts. Early schema 1 reports did not have invalid.
     missing = [k for k in r["missing"] if k not in r["limits"]]
-    review = [k for k in r["review"] if k not in r["contracts"] and k not in ("unsupported", "continuity")]
+    review = [k for k in r["review"] if k not in r["contracts"] and k not in ("unsupported", "continuity", "fixed_embedding_inputs")]
     expected = _verdict(r, r["metrics"], r["limits"], missing, review)
     if r["status"] != expected["status"] or any(
             sorted(r.get(k, [])) != sorted(expected[k]) for k in ("exceeded", "invalid", "missing", "review")):
@@ -1244,7 +1253,7 @@ def compare_assessments(baseline, candidate):
                 or "symmetry" not in r
                 or not all(isinstance(r.get(name), dict) for name in ("limits", "metrics", "contracts", "continuity"))
                 or any(not isinstance(v, dict) or "status" not in v for v in (*r["contracts"].values(), r["continuity"]))
-                or any(not isinstance(r.get(name, {}), dict) for name in ("model", "sample", "contacts", "swaps"))
+                or any(not isinstance(r.get(name, {}), dict) for name in ("model", "sample", "contacts", "swaps", "embedding_inputs"))
                 or not isinstance(r.get("contacts", {}).get("input_resolution", {}), dict)
                 or not isinstance(r.get("sample", {}).get("timing", {}), dict)
                 or any(k not in _LIMIT_NAMES or type(v) not in (float, int) or not math.isfinite(v) or v < 0
@@ -1263,6 +1272,9 @@ def compare_assessments(baseline, candidate):
         raise ValueError("Use identical limits to compare verdicts.")
     a, b = baseline.get("sample", {}), candidate.get("sample", {})
     if a or b:
+        if baseline.get("embedding_inputs") != candidate.get("embedding_inputs"):
+            raise ValueError("Use identical atom and graph scalar fields for paired measurements.")
+
         def objective(sample):
             loss = sample.get("training_loss")
             # Older reports identify supervised objectives by training_loss alone.
@@ -1517,6 +1529,9 @@ def _summary(report):
         f"{report['status'].upper()}{scope}  {model['architecture']} ({model['weights']})  {counts}",
         "  ".join(f"{k}={v['status']}" for k, v in report["contracts"].items()),
     ]
+    if scalars := report.get("embedding_inputs"):
+        fields = ", ".join(f"{k} (per {v})" for k, v in scalars.items())
+        lines.append(f"  Additional scalar inputs held fixed for derivatives: {fields}")
     if overlap := model.get("fit", {}).get("train_valid_overlap"):
         lines.append(f"  Training and validation share {overlap} distinct frame IDs.")
     if "molecular_pairs_in_cell" in report.get("review", ()):

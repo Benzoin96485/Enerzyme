@@ -41,9 +41,9 @@ Use the result in a workflow
 * **pass** covers only the checks and limits you requested. In the vector
   example, ``source checks only`` means no model outputs were measured.
 * **review** leaves a question open. Inspect ``review`` and ``missing``.
-  For example, ``FF02`` in the bundled file reads an external input,
-  ``Qa_xTB``. Follow ``contracts.E.issues`` to the layer that needs it.
-  An unresolved rotation check alone cannot establish a violation.
+  For example, ``FF02`` reads a scalar per atom, ``Qa_xTB``. Its force
+  check holds that input fixed. See :ref:`fixed-embedding-inputs`
+  to decide whether the reported derivative is the one you need.
 * **fail** means a limit was exceeded or a prediction, training loss
   or gradient was nonfinite. Start with the ``Exceeded`` lines or the
   JSON fields ``exceeded`` and ``invalid``. A failure can coexist with

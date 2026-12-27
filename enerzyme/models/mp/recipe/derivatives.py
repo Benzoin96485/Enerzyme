@@ -22,6 +22,7 @@ _CHAIN = frozenset("""
     group_sparse_cg roll_channels
     model_input initial input feature ReadoutHead RandomAtomEmbedding OneHotAtomEmbedding
     XPaiNNEmbeddingLayer XPaiNNHead
+    ScalarDenseEmbedding ScalarResidualMLPEmbedding GraphScalarBroadcastEmbedding
     NuclearEmbedding ElectronicEmbedding AtomicStateEmbeddingLayer ChargeSpinEmbeddingLayer GatherAtomEmbedding
     ZBLRepulsionEnergyLayer ScreenedZBLRepulsionEnergyLayer StandardZBLRepulsionEnergyLayer
     HirshfeldReadout TSQDODispersionEnergyLayer FACTORadialLayer FACTOEnergyReadout FACTOAtomEmbedding
@@ -254,6 +255,12 @@ def analyze_derivatives(report):
 
     result["force_binding"] = "certified"
     live = _live(values, [energy])
+    fixed = sorted(k for k in report.get("embedding_inputs", {}) if f"input.{k}" in live)
+    if fixed:
+        result["assumptions"].append(
+            f"Partial derivatives at fixed {', '.join(fixed)}. If these inputs depend on coordinates or strain, "
+            "their chain-rule terms are outside this contract."
+        )
     result["energy_inputs_checked"] = len(live)
     result["coordinate_activity"] = _coordinate_activity(values, live)
     problems = result["diagnostics"]

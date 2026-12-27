@@ -2,6 +2,8 @@
 
 import math
 
+from .inputs import _ATOM_INPUTS, embedding_inputs
+
 
 _ACTIONS = ("rotation", "inversion", "translation", "reverse_atoms", "shuffle_atoms", "reverse_edges")
 
@@ -52,11 +54,12 @@ def _reimage(data, dtype):
             dict(atom=atom, shift=shift.tolist(), incident_rows=int(sign.count_nonzero())))
 
 
-def _reindex(data, order):
+def _reindex(data, order, *, scalars=None):
     """Reindex atom attributes and edge endpoints, leaving edge rows in place."""
     inverse = order.argsort()
     moved = dict(data)
-    for key in ("Ra", "Za", "batch_seg", "hoh_o_mask", "cluster_ids", "Q_init_a", "S_init_a"):
+    atoms = [k for k, scope in (scalars or {}).items() if scope == "atom"]
+    for key in ("Ra", "Za", "batch_seg", *_ATOM_INPUTS, *atoms):
         if key in data:
             moved[key] = data[key][order]
     for key in ("idx_i", "idx_j"):
@@ -142,7 +145,7 @@ def _check_pair(model, fmt, previous, current, scale, report):
 
     complete = True
     for pair in ((previous, current), (current, previous)):
-        packed = pack_graphs([g for _, g, _ in pair])
+        packed = pack_graphs([g for _, g, _ in pair], scalars=embedding_inputs(model))
         inputs = _prepare(packed, *fmt, None)
         xyz = inputs["Ra"]
         with torch.autocast(fmt[0].type, enabled=False):
@@ -247,7 +250,7 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
             if order.equal(original) or (name == "shuffle_atoms" and order.equal(reverse)):
                 controls.setdefault("skipped_permutations", []).append(name)
                 continue
-            graph, inverse = _reindex(data, order)
+            graph, inverse = _reindex(data, order, scalars=embedding_inputs(model))
             observe(name, graph, inverse=inverse)
         reversed_edges = _reverse_edges(data, fmt[1])
         if reversed_edges is None:

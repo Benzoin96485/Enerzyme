@@ -6,11 +6,11 @@ from os import PathLike
 from pathlib import Path
 
 from .api import _evaluate, _graph_metadata, _resolve, _validate_options, certify
-from .inputs import _npz_inputs, molecular_graph
+from .inputs import _ATOM_INPUTS, _npz_inputs, molecular_graph
 from .journal import _decode, _digest
 
 
-def _npz_graphs(path, sparse, stress=False, source_ids=None):
+def _npz_graphs(path, sparse, stress=False, source_ids=None, scalars=None):
     """Read MD17 coordinates or a periodic cell with an explicit graph radius."""
     import numpy as np
 
@@ -28,7 +28,7 @@ def _npz_graphs(path, sparse, stress=False, source_ids=None):
         cells = box.get("cell")
         if cells is not None and cells.shape not in ((3, 3), (len(xyz), 3, 3)):
             raise ValueError("Use cell[3, 3] or cell[frames, 3, 3] with row lattice vectors.")
-        shared, columns = _npz_inputs(d, len(xyz), len(z), source_ids=source_ids)
+        shared, columns = _npz_inputs(d, len(xyz), len(z), source_ids=source_ids, scalars=scalars)
         shapes = [("E", "E", (len(xyz),)), ("F", "Fa", xyz.shape)]
         if stress:
             shapes.append(("stress", "stress", (len(xyz), 3, 3)))
@@ -57,10 +57,10 @@ def _stress_header(line):
     return info
 
 
-def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None):
+def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None, scalars=None):
     suffix = path.suffix.lower()
     if suffix == ".npz" and with_labels:
-        yield from _npz_graphs(path, sparse, stress, source_ids)
+        yield from _npz_graphs(path, sparse, stress, source_ids, scalars)
     elif suffix == ".json":
         frames = json.loads(path.read_text())
         yield from frames if isinstance(frames, list) else [frames]
@@ -95,9 +95,13 @@ def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None):
                 frame["Q"] = atoms.info["charge"]
             if "spin" in atoms.info or "multiplicity" in atoms.info:
                 frame["S"] = ase_multiplicity(atoms.info) - 1
-            for key in ("hoh_o_mask", "Q_init_a", "S_init_a", "cluster_ids"):
+            for key in _ATOM_INPUTS:
                 if key in atoms.arrays:
                     frame[key] = atoms.arrays[key]
+            for key, domain in (scalars or {}).items():
+                values = atoms.arrays if domain == "atom" else atoms.info
+                if key in values:
+                    frame[key] = values[key]
             yield frame
     else:
         raise ValueError("Use XYZ, extended XYZ, graph JSON or JSON Lines.")
@@ -127,7 +131,7 @@ def _radius_graph(frame, radius, allow_images, keep_cell=False):
 
 
 def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, allow_images=True, stress=False,
-           source_ids=None, periodic_frames=None, keep_cell=False):
+           source_ids=None, periodic_frames=None, keep_cell=False, scalars=None):
     """Read in dataset order without materializing the trajectory."""
     if path is None:
         raise ValueError("Select --dataset for numerical analysis.")
@@ -140,7 +144,7 @@ def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, 
     seen = False
     if isinstance(path, dict):
         path = [path]
-    source = (_read(Path(path), with_labels, graph_radius is not None, stress, source_ids)
+    source = (_read(Path(path), with_labels, graph_radius is not None, stress, source_ids, scalars)
               if isinstance(path, (str, PathLike)) else path)
     for index, frame in enumerate(source):
         seen = True

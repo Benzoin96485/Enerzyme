@@ -99,7 +99,7 @@ def _dataset_batches(args, model, indices, dtype, targets, graph_hashes, *, sour
     pending = []
     from ..models.mp.recipe.contacts import requires_cell
     from .assessment import _periodic_graph
-    from ..certification.inputs import molecular_graph
+    from ..certification.inputs import embedding_inputs, molecular_graph
 
     # Match ASE cutoff inputs even if the requested observable is just
     # energy and forces. Only stress requires gradients on the box.
@@ -110,11 +110,13 @@ def _dataset_batches(args, model, indices, dtype, targets, graph_hashes, *, sour
 
         graph_builder = partial(_radius_input, md=args.mode == "md")
     needs_cell = requires_cell(model)
+    scalars = embedding_inputs(model)
     stream = frames(args.dataset, selected, False, with_labels=True, source_ids=source_ids,
                     graph_radius=args.graph_radius, stress=args.stress,
-                    keep_cell=keep, allow_images=keep or not needs_cell)
+                    keep_cell=keep, allow_images=keep or not needs_cell, scalars=scalars)
     for index, data in stream:
-        graph, labels = graph_and_labels(data, ("E", "Fa", "stress"), index, graph_builder, needs_cell=needs_cell)
+        graph, labels = graph_and_labels(data, ("E", "Fa", "stress"), index, graph_builder,
+                                         needs_cell=needs_cell, scalars=scalars)
         if graph_hashes is not None and index not in graph_hashes:
             ordered = tensor_digest((k, v) for k, v in graph.items() if torch.is_tensor(v))
             graph_hashes[index] = ordered, edge_multiset_digest(graph), edge_multiset_digest(graph, input_dtype=dtype)
@@ -125,7 +127,7 @@ def _dataset_batches(args, model, indices, dtype, targets, graph_hashes, *, sour
             pending.append((index, graph, terms))
             if len(pending) < size:
                 continue
-            indices_in_batch, graph, terms = training_batch(pending)
+            indices_in_batch, graph, terms = training_batch(pending, scalars=scalars)
             index = indices_in_batch["frames"][0]
             pending.clear()
         batch = _transfer(graph, args.device, dtype)
@@ -553,7 +555,9 @@ def _run(parser, args):
         torch.manual_seed(241)
         np.random.seed(241)
         random.seed(241)
-        model = build(name, layers, params)
+        # Optional layers determine which columns are required. Read all
+        # splits in the same mode as the program that will be calibrated.
+        model = build(name, layers, params).train(args.mode == "train")
         if args.config and name != "recipe":
             report["block_backend"] = "recipe" if hasattr(model, "block_recipe") else "native"
         normalization = {}
@@ -567,6 +571,10 @@ def _run(parser, args):
             targets = report["training_loss"] = dict(mean_square=weights, scale=scale, shift=shift)
         if args.dataset:
             from .assessment import _input_radius
+            from ..certification.inputs import embedding_inputs
+
+            if scalars := embedding_inputs(model):
+                report["embedding_inputs"] = scalars
 
             _input_radius(model, args.graph_radius, None, args.dataset)
             selected = [index, *args.edge_frame]
@@ -600,7 +608,7 @@ def _run(parser, args):
 
             report["activation_std"] = args.activate_zero_matrices
             report.setdefault("activated_matrices", {})[name] = _activate_zero_matrices(model, args.activate_zero_matrices)
-        model.to(device=args.device, dtype=dtype).train(args.mode == "train")
+        model.to(device=args.device, dtype=dtype)
         if args.mode in ("frozen", "md"):
             model.requires_grad_(False)
         validation = _validation_inputs(args, model, dtype, targets, graph_hashes)

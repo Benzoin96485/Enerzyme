@@ -49,7 +49,7 @@ from .symmetry import ACTIONS, _analyze_source, _diagnostics, _record, _represen
 _ASSUMPTIONS = [
     "Real arithmetic on defined inputs. The source program and standard layers are unchanged after construction. "
     "Faithful lowering is assumed. Compiler rewrites and floating-point behavior are outside this check.",
-    "Ordinary dictionary forward with only Ra, Za, idx_i, idx_j and optional offsets, batch_seg, N, Q and scalar S. "
+    "Use the declared inputs only. Supply Ra, Za, idx_i, idx_j and optional offsets, batch_seg, N, Q and scalar S. "
     "The parent graph, indices, species, molecule membership and periodic images co-transform with the atoms.",
     "Offsets are fixed for coordinate differentiation. Species, counts, charges and graph indices are independent "
     "of Ra. Gradients are enabled and Ra requires grad. Force conclusions hold at differentiable points "
@@ -73,6 +73,7 @@ _RULES = {
     "repulsion": "Pairwise repulsion depends on species and scalar distances. Sum it at the corresponding atom.",
     "pair_radial": "Species-conditioned channel maps of a scalar distance basis preserve the edge action.",
     "electronic": "Broadcast scalar electronic state by molecule and combine with invariant species features.",
+    "fixed_embedding": "Broadcast graph scalars by membership if needed. Apply a shared scalar map per atom.",
     "embedding_sum": "Sum all active embeddings with the same scalar layout. Their count is invariant.",
     "vector_readout": "Bias-free vector projections supply invariant norms and are gated by scalar channels.",
     "smooth_radial": "Smooth lengths and radial features are scalar. A displacement divided by a length remains polar.",
@@ -108,7 +109,9 @@ _PERIODIC = {"cell": Port("graph", "lattice", 1, 9), "pbc": Port("graph", "mask"
 _SCALAR_MODULES = (nn.Sequential, nn.ModuleList, nn.Linear, DenseLayer, Swish, ShiftedSoftplus, nn.SiLU,
                    ReluLike, TanhLike, nn.Sigmoid, GatedMLP, VariancePreservingMLP,
                    ResidualLayer, ResidualMLP, ResidualStack, nn.Dropout, _IdentityResidual)
+_FIXED_EMBEDDINGS = (L.ScalarDenseEmbedding, L.ScalarResidualMLPEmbedding, L.GraphScalarBroadcastEmbedding)
 _LAYER_RULE = {
+    **dict.fromkeys(_FIXED_EMBEDDINGS, "fixed_embedding"),
     L.XPaiNNEmbeddingLayer: "packed_embedding",
     L.SphereSampleReadout: "sphere", L.EquiformerV2FeedForwardReadout: "sphere",
     **physical_symmetry.LAYERS, L.PENNeRadialLayer: "radial",
@@ -177,6 +180,59 @@ def _standard(module):
 def _scalar_maps(module):
     return all(type(m) in _SCALAR_MODULES and not (type(m) is nn.Dropout and m.training and m.p)
                for m in module.modules())
+
+
+def _fixed_inputs(core):
+    if not any(type(m) in _FIXED_EMBEDDINGS for m in core.pre_sequence):
+        return {}
+    from ....certification.inputs import embedding_inputs
+
+    try:
+        fields = embedding_inputs(core)
+    except ValueError as error:
+        raise _Unsupported(str(error)) from error
+    # Do not let an auxiliary scalar impersonate a missing producer, get
+    # overwritten by a layer or enter a name-based sum directly.
+    for m in (*core.pre_sequence, core, *core.post_sequence):
+        _expect(m is core or isinstance(m, L.BaseFFLayer), "Expected layers with declared fields.")
+        keys = set(m._output_fields)
+        if type(m) not in _FIXED_EMBEDDINGS:
+            keys.update(m._input_fields)
+        if type(m) in (L.GatherAtomEmbedding, L.EnergyReduceLayer):
+            keys.update(type(m).get_relevant_input_fields(m, fields.keys()))
+        conflict = fields.keys() & {m._name_mapping.get(k, k) for k in keys}
+        _expect(not conflict, f"Conflicting embedding inputs {sorted(conflict)}.")
+    return fields
+
+
+def _fixed_map(layer, width):
+    """A single channel through the optional residual stack, then one projection."""
+    net = layer.embedding
+    residual = type(layer) is L.ScalarResidualMLPEmbedding
+    if type(net) is not (ResidualMLP if residual else DenseLayer) or not _scalar_maps(net):
+        return False
+    head = net.output if residual else net
+    if type(head) is not DenseLayer:
+        return False
+    for m in net.modules():
+        if type(m) in (ReluLike, TanhLike, ShiftedSoftplus, Swish, nn.SiLU, nn.Sequential, nn.Dropout):
+            continue
+        if type(m) not in (DenseLayer, ResidualLayer, ResidualMLP, ResidualStack):
+            return False
+        n = width if m is net or m is head else 1
+        if (m.dim_feature_in, m.dim_feature_out) != (1, n):
+            return False
+        if type(m) is DenseLayer and (m.shallow_ensemble_size != 1 or m.weight.shape != (n, 1)
+                                      or m.bias is not None and m.bias.shape != (n,)):
+            return False
+        fn = m.activation_fn
+        if fn is not None and type(fn) is not nn.SiLU:
+            if type(fn) not in (ReluLike, TanhLike, ShiftedSoftplus, Swish):
+                return False
+            channels = n if type(m) is DenseLayer else 1
+            if not fn.simple and any(t.shape not in ((1,), (channels,)) for t in (fn.alpha, fn.beta)):
+                return False
+    return True
 
 
 def _embedding_contract(layer):
@@ -587,6 +643,9 @@ class _Pipeline:
         self.product_tables, self.product_bounds = {}, {}
         self.values, self.fields, self.layers = {}, {}, []
         inputs = {k: _port(None, k) for k in _RAW}
+        self.scalars = _fixed_inputs(core)
+        for k, kind in self.scalars.items():
+            inputs[k] = Port("node" if kind == "atom" else "graph", "0e", 1)
         if spec.get("fragments", {}).get("mode") == "precomputed":
             inputs["cluster_ids"] = Port("node", "index", 1)
         if spec.get("roles", {}).get("water"):
@@ -626,6 +685,17 @@ class _Pipeline:
             return
         rule = _layer_rule(layer)
         reads = set(layer._input_fields)
+        if type(layer) in _FIXED_EMBEDDINGS:
+            graph = type(layer) is L.GraphScalarBroadcastEmbedding
+            field = layer.embed_field if graph else layer.input_field
+            output = f"{field}_embedding"
+            _expect(rule == "fixed_embedding" and self.scalars.get(field) == ("graph" if graph else "atom")
+                    and reads == ({field, "batch_seg"} if graph else {field})
+                    and layer.output_field == output and layer._output_fields == {output}
+                    and output not in self.fields and all(layer._name_mapping.get(k) == k for k in reads | {output}),
+                    f"{location} requires a distinct fixed scalar and the original embedding fields.")
+            _expect(_fixed_map(layer, self.spec["channels"]),
+                    f"{location} needs a deterministic scalar map with matching channels.")
         if rule == "packed_embedding":
             from .packed_symmetry import provider
 
@@ -779,6 +849,8 @@ class _Pipeline:
                 issue = ("unknown", ACTIONS, "Force requires the original coordinates.")
             if physical:
                 port = physical_symmetry.output_port(layer, field, ports)
+            elif rule == "fixed_embedding":
+                port = Port("node", "0e", self.spec["channels"])
             elif rule == "embedding_sum":
                 ports = [self.values[key]["port"] for key in inputs.values()]
                 if not ports or any(p != ports[0] or p["irrep"] != "0e" or p["domain"] != "node" for p in ports):
@@ -1381,6 +1453,8 @@ class _Pipeline:
         if "input.cell" in self.values:
             source["periodic"] = dict(cell="row_vectors", boundary="3D", stress=self.stress,
                                       fixed_membership=["real_images", "reciprocal_shell"])
+        if self.scalars:
+            source["embedding_inputs"] = self.scalars
         rules = {**source["rules"], **_RULES}
         source.update(outputs=outputs, core_outputs=features, layers=self.layers,
                       representations=_representations(self.values, self.spec),
@@ -1472,4 +1546,9 @@ def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=Fa
                 "For calibration stress use one scalar energy in one cell. Cell and Cartesian image offsets "
                 "are independent gradient leaves before applying the common deformation."
             )
+    if scalars := report.get("embedding_inputs"):
+        fields = ", ".join(f"{k} ({v})" for k, v in sorted(scalars.items()))
+        assumptions.append(f"Additional inputs: {fields}. Supply one invariant scalar per indicated row. "
+                           "Reindex atom values with the atoms and graph values with the graphs. "
+                           "Hold all these scalars fixed under coordinate and cell changes.")
     return report
