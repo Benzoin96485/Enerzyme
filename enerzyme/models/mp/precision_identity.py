@@ -45,6 +45,12 @@ def backend_controls(device):
         md_kernels=md_kernel_settings(),
         deterministic_warn_only=torch.is_deterministic_algorithms_warn_only_enabled(),
     )
+    # CPU SDPA also honours PyTorch's global Flash/Math switches.
+    sdp = torch.backends.cuda
+    if not sdp.flash_sdp_enabled():
+        common["flash_sdp"] = False
+    if not sdp.math_sdp_enabled():
+        common["math_sdp"] = False
     if device == "cpu":
         # PyTorch's CPU capability does not identify the BLAS or oneDNN
         # path. Keep older profiles valid when no override is present.
@@ -62,6 +68,10 @@ def backend_controls(device):
                     mkldnn=torch.backends.mkldnn.enabled)
     if device != "cuda":
         return common
+    if not sdp.mem_efficient_sdp_enabled():
+        common["mem_efficient_sdp"] = False
+    if hasattr(sdp, "cudnn_sdp_enabled") and not sdp.cudnn_sdp_enabled():
+        common["cudnn_sdp"] = False
     return dict(
         common,
         triton=_version("triton"),

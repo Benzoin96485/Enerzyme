@@ -108,6 +108,11 @@ def test_cuda_cost_needs_matching_library_and_execution_settings(monkeypatch):
     assert here() == "measured saving"
     with md_inference_kernels():
         assert here() == "target mismatch"
+    for name in ("mem_efficient_sdp_enabled", "cudnn_sdp_enabled"):
+        with monkeypatch.context() as context:
+            before = getattr(torch.backends.cuda, name)()
+            context.setattr(torch.backends.cuda, name, lambda: not before)
+            assert here() == "target mismatch"
     with channel_product_kernels("grouped"):
         assert here() == "target mismatch"
     with monkeypatch.context() as context:

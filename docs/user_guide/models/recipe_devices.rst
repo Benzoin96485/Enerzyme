@@ -949,6 +949,13 @@ The weights were identical. A different order of addition is enough
 to invalidate a tight numerical budget. Select precision after
 choosing the execution plan.
 
+Use the same attention backend switches during selection and replay.
+Both CPU and CUDA can change the implementation of scaled dot product
+attention when a backend is disabled. An older performance profile
+does not record these switches. Remeasure if you overrode them.
+The report checks the environment when applying the policy. Reapply
+after a change, including a change made inside a context manager.
+
 Both ``compile_rotation_precision`` and ``apply_rotation_precision``
 keep input fingerprints on the returned Python module. Passing that
 module directly to ``assess`` reports ``precision_policy.source`` as

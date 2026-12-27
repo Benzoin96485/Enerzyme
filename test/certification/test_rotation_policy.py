@@ -421,6 +421,7 @@ def test_precision_replay_binds_fusion_measurements_and_receiver_schedule():
 
 def test_replay_checks_options_and_completed_evidence():
     from copy import deepcopy
+    from torch.nn.attention import SDPBackend, sdpa_kernel
 
     model = Harmonic().eval()
     _, report = compile_rotation_precision(model, DATA, **OPTIONS)
@@ -429,6 +430,8 @@ def test_replay_checks_options_and_completed_evidence():
         apply_rotation_precision(model, dict(report, format="enerzyme.rotation_precision.v1"))
     with pytest.raises(ValueError, match="program"):
         apply_rotation_precision(Harmonic(fragile=True).eval(), report)
+    with sdpa_kernel(SDPBackend.MATH), pytest.raises(ValueError, match="target"):
+        apply_rotation_precision(model, report)
     with model.register_forward_hook(lambda *args: None):
         with pytest.raises(ValueError, match="hooks"):
             apply_rotation_precision(model, report)
