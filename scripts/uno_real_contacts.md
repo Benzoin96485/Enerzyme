@@ -1,14 +1,15 @@
 # 训练后的模型在截断面上发生了什么
 
 **当前结果**见[公开变体与权重复核](../docs/user_guide/models/recipe_public_variants.rst)。
-现在的 110 份配置中，76 份满足一阶局部条件、29 份有风险、5 份条件未知，另有 11 份可选修改建议。
-29 份风险中，19 份能定位到参考实现的同一机制，2 份取决于材料模型变体，8 份属于本地设计。详见[逐项归因](../docs/user_guide/models/recipe_continuity_sources.rst)。
-旧的 EquFlashV2 告警随默认实现对齐消失，新增的 M3GNet MP 和两个 MatterSim v1.0.0 配置均通过。
-原有 MatGL 和混合注意力变体的诊断保持不变。
-按默认层构建后，4 份未声明 RBF 的示例因基函数在截断处非零转为风险，得到 76、33、1。
-最后一份 XPaiNN 依赖输入半径。声明 5 Å 后通过局部边界检查，4.5 或 5.5 Å 均能测到台阶。
-同时要求 E(3)、置换、梯度和适用的编译变换时，默认构建的 110 份模型有 59 份通过，51 份待复核。
-这组计数涵盖 XPaiNN 的可选 XequiNet 嵌入，采样与标签误差另行报告。
+[逐项归因](../docs/user_guide/models/recipe_continuity_sources.rst)区分了原始 YAML 的局部条件、补齐默认层后的诊断和包含对称性、梯度等要求的综合检查。只检查原始 YAML 可能漏掉默认径向基带来的风险。XPaiNN 还需指定实际输入半径。
+
+在仓库根目录运行以下命令，检查当前配置并复核边界。候选修改需要另做对照，静态结果不能代替训练后的精度和轨迹验证。
+
+```bash
+python -m scripts.audits.contacts.audit_topology_catalog results/contacts --suggest
+python -m scripts.audits.contacts.audit_topology_limits results/contacts/limits.json
+python -m scripts.audits.contacts.audit_topology_boundaries results/contacts/boundaries.json
+```
 
 ### 对齐后重新训练的 EquFlashV2
 
@@ -104,30 +105,9 @@ Clebsch–Gordan 收缩复核。最大能量差 $1.08\times10^{-8}$ eV，力分�
 
 ## 旧版基线与 MD17 实验
 
-这一节保留 `308848c` 的诊断、候选修改和试验数据。
-[历史实验的脚本和配置](https://github.com/Benzoin96485/Enerzyme/blob/b2accde7014f95d50ebc1c9ba995e9fba3acb1d9/scripts/uno_real_contacts.md)
-在 `b2accde` 可查。旧模型的权重、台阶和重训结果只适用于当时的实现。
-当前实现已移除这条路径，文末命令会在独立目录训练对齐后的模型。
-
-在 [101 份配置的静态检查](audits/contacts/audit_topology_catalog.py)中，径向投影的偏置和注意力分母都可能破坏连续性。这里分别在有标签的分子构型和公开材料模型的短程 NVE 轨迹上量化影响。所有结论限于列出的权重、几何和轨迹。
-
-- **旧版 Enerzyme EquFlashV2 示例。** 训练后，径向投影仍能在截断处产生有限跳变。四种初态均能复现。投影后乘窗并重训使能量偏移随步长减半约缩至四分之一。留出集力 MAE 从 4.162 升到 4.439 kcal/(mol·Å)。
-- **公开 EquFlashV2-OAM。** 作者的径向网络无偏置。周期硅和 LiF 的 16 个定点复算没有检出超出舍入量级的跳变。MgO 在测试时段内没有切换。
-- **公开 EquiformerV3 MPTrj。** 退出或进入的边确实能改变分段最大值。在 505 次切换上，估计的最大值平移影响很小。20 个定点复算的保留边权重差均小于 3e-16。保留结构警告，报告实际影响时同时给出分数差和分母。
-
-## 历史基线的 28 份告警来源
-
-[逐项核对表](../docs/user_guide/models/recipe_continuity_sources.rst)记录了每份 YAML 的触发路径、参考实现版本和适用边界。基线为 `308848c`，采用默认一阶检查。同一份配置只计一次。静态检查回答的是是否具备局部连续性的充分条件，不能据此判定迁移出错或某个公开检查点存在可测的能量跳变。
-
-| 来源 | 配置数 | 处理方式 |
-| --- | ---: | --- |
-| 在指定上游代码中也能找到相应操作 | 19 | 保留原语义。比较时注明截断半径、邻居上限、径向投影及归一化方式等实际条件。仅核对触发路径，未据此认定整网等价。 |
-| 需要区分本地实现、论文和发布版本 | 3 | 分别记录下列差异。凡涉及原方法的论文结论，先明确比较目标。 |
-| 本地设计 | 6 | AllScAIP 是实验性改写，另外五份是独立算子示例。均不据此评价上游架构。 |
-
-- **EquFlashV2。** 旧版具名模型和 recipe 都用了带偏置的径向网络。[GGNN 两种卷积](https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/convolution.py#L131-L210)均使用 e3nn 的无偏置网络。下文历史基线的 MD17 结果只说明本地变体的行为。给消息额外乘窗和恢复参考径向网络是两种不同实验。
-- **M3GNet。** [原论文](https://doi.org/10.1038/s43588-022-00349-3)与[原版代码](https://github.com/materialyzeai/m3gnet/blob/c00c1be927ea60ab9708ac55c99953a7651d6f27/m3gnet/models/_m3gnet.py#L147-L159)采用平滑的两体基。[MatGL 的默认配置](https://github.com/materialyzeai/matgl/blob/12de876b2a4a557142bc07ffc9e9e95fe24d105b/src/matgl/models/_m3gnet.py#L55-L102)关闭了平滑选项。本地跟随后者，5 Å 处基函数值趋零，导数可以非零。4 Å 的三体窗不改变这个结论。
-- **MatterSim。** 本地配置交错使用 M3GNet 和 Graphormer，论文补充材料 S1.2 和 S1.3 分开描述这两套架构。[公开 M3GNet](https://github.com/microsoft/mattersim/blob/65aab86a76f60bce5802f749ca99d5b0dab81a0c/src/mattersim/forcefield/m3gnet/m3gnet.py#L35-L51)使用平滑两体基。Graphormer 式 (3) 没有指定中心性线性层的偏置，本地启用了偏置。式 (4) 在 softmax 后乘窗，分母是否跳变还取决于参与归一化的键集合。三条告警均不能直接套到公开权重上。
+[101 份配置的原始统计和复算命令](https://github.com/Benzoin96485/Enerzyme/blob/308848c61a58467630f4bb0652a9a0fb175804ae/scripts/uno_real_contacts.md#L1-L23)对应 `308848c`。
+[旧版告警归因和径向层对照](https://github.com/Benzoin96485/Enerzyme/blob/b2accde7014f95d50ebc1c9ba995e9fba3acb1d9/scripts/uno_real_contacts.md#L38-L73)中，28 份风险配置有 19 份在参考实现中也存在相应机制、3 份需要区分版本、6 份是本地设计。
+旧版 EquFlashV2 的带偏置径向网络是本地迁移差异。下文的加窗实验只适用于已删除的旧实现。文末命令在独立目录训练对齐后的模型。
 
 ### 旧版 EquFlashV2 只换径向层的对照
 
@@ -145,12 +125,6 @@ Clebsch–Gordan 收缩复核。最大能量差 $1.08\times10^{-8}$ eV，力分�
 - eSCN 的独立偏置分支在归约前汇合。给最终球谐消息乘窗后，固定种子 2026、两侧位移各 1e-5 Å 的功残差从 1.84e-4 降至 2.56e-20，单位为模型能量。
 - ViSNet-PiMA 的 5 Å 局部消息与 15 Å 多极场共用同一份外部邻居表。用 5 Å 截断整张表会在内边界制造假的场跳变。保留完整列表后，四原子对照在内边界的细探针残差约为 1.12e-15，在外边界仍为 1.63e-5。两种探针尺度都复现了外边界台阶。编译器单列外边界，拒绝只保护短程分支的候选。
 - 这些探针使用固定种子的初始化权重。完整的回归和结构对照见[测试程序](../test/certification/test_continuity_calibration.py)。静态诊断的 `guarded` 范围仅为已识别的局部路径。缺少邻居切换或无法隔离事件时，校准记录会明确给出覆盖状态。
-
-```bash
-python -m scripts.audits.contacts.audit_topology_catalog results/contacts --suggest
-python -m scripts.audits.contacts.audit_topology_limits results/contacts/limits.json
-python -m scripts.audits.contacts.audit_topology_boundaries results/contacts/boundaries.json
-```
 
 ### 逐项复查原来证据不足的 21 份配置
 

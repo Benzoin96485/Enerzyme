@@ -23,7 +23,7 @@ The following directories contain controlled experiments, upstream comparisons a
 
 | Directory | Contents |
 | --- | --- |
-| [audits](audits/) | Minimal reproductions for particular implementations and a fixed roundoff comparison |
+| [audits](audits/) | Reproduce numerical issues, including [periodic image summation order](audits/contacts/check_image_order.py) |
 | [rotation_orbit](rotation_orbit/README.md) | Reproducible inputs, trained ethanol example and controlled changes of grids, masks and tables |
 | [benchmarks/architectures](benchmarks/architectures/) | Architecture-specific comparisons of complete models and submodules |
 | [benchmarks/operators](benchmarks/operators/) | Projections, bases, order-wise products, gates and attention |

@@ -316,38 +316,60 @@ Keep the absolute budget. Check a fixed shape, repeated inputs and higher
 precision before assigning the cause to a cross-molecule interaction.
 
 We ran this two-structure control on the :doc:`111 fixed definitions
-<recipe_continuity_sources>` with seed 105. CPU and V100 runs used
-matching parameter and graph digests at each precision. The maximum
-cross derivative was zero in all 444 checks. The maximum absolute
-force change depended on the backend and precision.
+<recipe_continuity_sources>` with seed 105. Within each software stack,
+the CPU and V100 runs used identical graph and evaluation tensor digests
+at each precision. The maximum cross derivative was zero in all 888
+checks. The table gives the largest absolute force change and the
+number meeting both energy and force limits in each run.
 
 .. list-table::
    :header-rows: 1
 
-   * - Execution
-     - Force change
-     - Largest change on
+   * - PyTorch
+     - Execution
+     - Maximum force change
      - Within both limits
-   * - CPU FP32
+   * - 2.5.1
+     - CPU FP32
+     - 0.355
+     - 109/111
+   * - 2.13.0
+     - CPU FP32
      - 0.354
-     - DimeNet
      - 109/111
-   * - V100 FP32
-     - 0.575
-     - DimeNet
+   * - 2.5.1
+     - V100 FP32
+     - 0.668
+     - 108/111
+   * - 2.13.0
+     - V100 FP32
+     - 0.181
      - 109/111
-   * - CPU FP64
-     - :math:`1.50\times10^{-11}`
-     - DimeNet
+   * - 2.5.1
+     - CPU FP64
+     - :math:`1.89\times10^{-11}`
      - 111/111
-   * - V100 FP64
-     - :math:`8.95\times10^{-9}`
-     - ``focus_attention.yaml``
+   * - 2.13.0
+     - CPU FP64
+     - :math:`1.50\times10^{-11}`
+     - 111/111
+   * - 2.5.1
+     - V100 FP64
+     - :math:`3.76\times10^{-10}`
+     - 111/111
+   * - 2.13.0
+     - V100 FP64
+     - :math:`8.16\times10^{-9}`
      - 111/111
 
 At absolute energy and force limits of :math:`10^{-4}` in FP32,
-DimeNet exceeded both and DimeNet++ exceeded the force limit on both
-devices. Both met :math:`10^{-8}` in FP64. A zero cross derivative
+DimeNet exceeded both and DimeNet++ exceeded the force limit in all
+four environments. GRACE-FS exceeded the force limit on V100 with
+PyTorch 2.5.1 (:math:`1.53\times10^{-4}`). The same FP32 evaluation
+tensors gave :math:`2.89\times10^{-6}` with PyTorch 2.13.0 on V100.
+All FP64 measurements met :math:`10^{-8}`.
+
+A zero cross derivative
 checks local dependence at these two inputs. It does not ensure that
 the model meets a numerical budget when batch size changes. Repeat
 the test with a trained checkpoint, realistic fragment IDs and the
