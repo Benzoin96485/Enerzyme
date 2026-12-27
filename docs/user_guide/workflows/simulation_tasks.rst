@@ -687,43 +687,63 @@ receiver sums alone before calling ``prepare_frozen_products``. Then time
 the prepared model with and without receiver sums. For peak memory and
 startup use a fresh process per path.
 
-The following FP64 comparison includes ASE neighbors and result transfers
-in the V100 environment above. We added an independent repeat of the
-ordinary port and the publisher, giving six processes per checkpoint
-in each launch order. Each time ratio divides publisher time by the
-combined time. The warm column gives the geometric mean over both orders.
-The 24-call column includes calculator loading, table preparation, the
-first frame and 23 subsequent calls at the measured median. It gives the
-worse of the two estimates. This assumes weights are already converted.
-The integrator, interpreter startup and imports are outside the timer.
+Can a short trajectory recover setup?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Measure every call in a new process. Multiplying a warm median by the
+number of frames can miss a later compilation when an edge count crosses
+a size boundary. In the 148-atom catcher the first such events occurred
+at frames 5 and 12 (zero based). In the nanotube one occurred at frame 1.
+
+Each entry below uses 24 consecutive geometries, the public weights
+evaluated in FP64 on V100 and two opposite launch orders. Each process
+serves one system, one model size and one implementation with separate
+CUDA, Triton, Inductor and extension caches. Both calculate energies, forces and
+charges and include ASE neighbor construction and transfers. The
+combined path uses 64-receiver tiles, segmented sums and prepared
+frozen products. Each ratio divides publisher time by combined time
+and takes the lower of the two orders. The first ratio column compares
+medians of calls 2–24. The total includes measured calculator loading,
+preparation and all 24 calls. Both exclude imports, weight conversion
+and the integrator. Peak allocated memory includes resident tensors.
 
 .. list-table:: Public MACE-POLAR-1 on three molecular systems
    :header-rows: 1
 
    * - System
-     - Warm S / M / L
-     - 24 calls S / M / L
+     - Calls 2–24, S / M / L
+     - Total, S / M / L
      - L peak MiB, publisher / combined
    * - Aspirin
-     - 1.456 / 1.070 / 1.151
-     - 0.610 / 0.520 / 0.490
+     - 1.485 / 1.152 / 1.106
+     - 0.563 / 0.601 / 0.601
      - 1,633 / 375
    * - Buckyball catcher
-     - 1.082 / 1.193 / 1.856
-     - 0.607 / 0.682 / 1.041
-     - 8,124 / 652
+     - 1.047 / 1.198 / 1.806
+     - 0.552 / 0.540 / 0.726
+     - 8,147 / 654
    * - Double-walled nanotube
-     - 1.541 / 1.684 / 2.544
-     - 0.996 / 1.133 / 1.619
-     - 20,677 / 1,049
+     - 1.442 / 1.632 / 2.599
+     - 0.661 / 0.730 / 1.188
+     - 20,726 / 1,050
 
-All nine warm comparisons beat the variation between the two ordinary
-runs in both orders. Against receiver sums alone, adding frozen products
-cleared the same test in four cases. The largest component differences
-over the controls were below :math:`3.47\times10^{-13}` eV/atom,
-:math:`1.49\times10^{-11}` eV/Å and :math:`2.02\times10^{-13}` elementary
-charges. For L, product tables retained 35.55 MiB but preparation used
-up to 84.52 additional MiB. A table size limit only bounds stored tables.
+Only L on the nanotube recovered setup within these 24 calls in both
+orders. Across 36 processes and 864 observations the largest component
+differences between implementations were below
+:math:`3.47\times10^{-13}` eV/atom, :math:`9.87\times10^{-12}` eV/Å
+and :math:`1.40\times10^{-13}` elementary charges.
+
+In the segmented kernel, edge and atom counts only bound loops and
+index checks. Reusing code across those sizes reduced total time on
+catcher and tube by factors of 1.13–1.43 relative to the earlier
+combined implementation in two separate runs. The change had no
+clear effect on aspirin. It did not consistently improve warm timing.
+A separate warm ablation with three geometries per system gave
+publisher / combined ratios up to 2.544 (geometric mean across orders).
+Adding frozen products to segmented sums alone beat repeat variation
+in four of nine cases in both orders. For L the tables retained
+35.55 MiB but preparation used up to 84.52 additional MiB. A table
+size limit only bounds stored tables.
 
 One construction can reuse repeated e3nn programs while giving each
 layer independent parameters, buffers and initialization draws. In two

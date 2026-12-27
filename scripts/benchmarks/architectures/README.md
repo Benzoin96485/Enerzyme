@@ -726,6 +726,20 @@ below 1e−8 for every available comparison.
 | MACE, same isolated DHFR system | 607.36 | 181.98 | 166.49 |
 | NequIP-S, periodic water box | 244.86 | 112.91 | 99.67 |
 
+The segmented forward and reverse kernels use atom counts for index
+bounds. The forward also uses the edge count to terminate its loop.
+The JIT now accepts different values of those bounds with the same
+code while retaining pointer, layout, dtype and tile specializations.
+We kept each NequIP-S, NequIP-M and MACE model loaded across eight
+changing graphs in both frozen and training modes. On each V100 stack,
+device cache entries across the six processes fell from 121 to 89.
+Every timed step agreed with both the earlier kernel and the publisher.
+Across 96 real graph cases the median warm ratios were 0.999 and 1.000
+on PyTorch 2.13 and 2.5.1. Five small training regressions cleared the
+repeat screen. This saves specializations with little change to warm
+throughput. See the [measured startup effect on public MACE-POLAR-1
+trajectories](../../../docs/user_guide/workflows/simulation_tasks.rst#can-a-short-trajectory-recover-setup).
+
 The separate 65,536-edge tile comparison used the five largest inputs,
 all three training workloads and frozen NequIP-M, giving 20 cases.
 All tiled runs finished. Eight untiled segmented runs ran out of memory.

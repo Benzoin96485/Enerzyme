@@ -9,7 +9,9 @@ from ..nn.md_kernels import _product_event
 from ..ops.triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, row_input, toolchain_unavailable
 
 
-@triton.jit
+# Runtime graph sizes only bound loops and endpoint checks. Keep one
+# specialization across receiver tiles and changes to the edge count.
+@triton.jit(do_not_specialize=["edges", "n", "nx"])
 def _segment_sum(X, H, W, Endpoint, Source, Paths, Out, edges, n, nx, sx, sh, sw, so,
                  C: tl.constexpr, K: tl.constexpr, D: tl.constexpr, ROWS: tl.constexpr):
     # Coalesce a run of equal destinations in registers. A run may
@@ -46,7 +48,7 @@ def _segment_sum(X, H, W, Endpoint, Source, Paths, Out, edges, n, nx, sx, sh, sw
             pending = tl.full((C, K), 0., X.dtype.element_ty)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["n", "nx"])
 def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
               n, nx, sx, sh, sw, so, sdx, sdw,
               U: tl.constexpr, C: tl.constexpr, K: tl.constexpr, LAST: tl.constexpr):
