@@ -84,7 +84,9 @@ def _seed(name, seed):
 
 def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1, match_basis=False, release=None):
     torch.manual_seed(43 if seed is None else seed)
-    if name in COUPLINGS:
+    if name == "spookynet":
+        ref, models = release.comparison(routes, device, dtype)
+    elif name in COUPLINGS:
         ref, models = _couplings(name, routes, dtype, _seed(name, seed), allegro_lmax, release)
         for net in {ref, *(v[0] for v in models.values())}:
             # The published models keep FP64 species tables and basis frequencies.
@@ -137,7 +139,11 @@ def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=
     if route in ("upstream", "api", *OPTIMIZED):
         if route in OPTIMIZED:
             upstream = models[route][0]
-        if name in COUPLINGS:
+        if name == "spookynet":
+            from . import spookynet_release
+
+            call = spookynet_release.prepare(upstream, batch, upstream.training)
+        elif name in COUPLINGS:
             call = _adapter(name).prepare(upstream, batch, upstream.training)
         else:
             call = prepare(name, upstream, batch, upstream.training, api=route == "api")
@@ -388,7 +394,7 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                 if hasattr(fn, "events"):
                     if route in PRODUCTS:
                         _require_dispatch(route, fn.events, name)
-                    elif tile_schedule in ("bmm", "polynomial"):
+                    elif tile_schedule in ("bmm", "polynomial", "segmented"):
                         _require_dispatch(tile_schedule, fn.events)
                     row["forward_dispatch"] = fn.events
             elif check_repeats:
@@ -477,7 +483,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", nargs="+", type=Path, help="NPZ containing z, R (or r), optional fixed cell")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
-    parser.add_argument("--models", nargs="+", choices=FIXED_GRAPH_MODELS + COUPLINGS, default=NAMES)
+    parser.add_argument("--models", nargs="+", choices=FIXED_GRAPH_MODELS + COUPLINGS + ("spookynet",), default=NAMES)
     parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native",
                                                         *TRIALS, *OPTIMIZED, *PRODUCTS),
                         default=["upstream", "recipe"])
@@ -490,6 +496,8 @@ def main():
                         help="train with complete local energies by receiver, one tile budget per run")
     parser.add_argument("--tile-schedule", choices=CHANNEL_SCHEDULES,
                         help="combine a channel schedule with each receiver tile run")
+    parser.add_argument("--spookynet-release", type=Path,
+                        help="OUnke/SpookyNet public parameters.pth. Supply molecular Q and S in each NPZ")
     parser.add_argument("--allegro-release", type=Path,
                         help="pinned OAM-L (16980200) or OAM-S (23472045) .nequip.zip")
     parser.add_argument("--allegro-fp32-geometry", action="store_true",
@@ -521,6 +529,13 @@ def main():
         args.allegro_lmax = release.lmax
     elif args.allegro_lmax is None:
         args.allegro_lmax = 1
+    if args.spookynet_release is not None or "spookynet" in args.models:
+        if (args.models != ["spookynet"] or args.spookynet_release is None or args.seed is not None
+                or args.tile or args.replay or set(args.routes) - {"upstream", "native", "recipe"}):
+            parser.error("Use --models spookynet --spookynet-release with upstream, native or recipe and no seed.")
+        from . import spookynet_release
+
+        release = spookynet_release.SpookyNetRelease(args.spookynet_release)
     args.routes.extend("tile" + spec for spec in args.tile)
     local = [f"local{n}" for n in args.local_edges]
     if local:
@@ -579,8 +594,13 @@ def main():
                 or incompatible or args.tile_schedule not in (None, "bmm")):
             parser.error("Use bmm with CPU NequIP or MACE and no CUDA schedules.")
     elif args.tile_schedule or set(args.routes).intersection({*PRODUCTS, "oeq"}):
-        if set(args.models) - set(COUPLINGS) or args.device != "cuda" or args.dtype != "float32":
-            parser.error("Use CUDA FP32 and the NequIP or MACE models for product schedules and oeq.")
+        schedules = set(args.routes).intersection({*PRODUCTS, "oeq"})
+        if args.tile_schedule:
+            schedules.add(args.tile_schedule)
+        if set(args.models) - set(COUPLINGS) or args.device != "cuda":
+            parser.error("Use CUDA and the NequIP or MACE models for these product schedules and oeq.")
+        if args.dtype != "float32" and schedules - {"segmented", "oeq"}:
+            parser.error("Use segmented and/or oeq for CUDA FP64 product schedules.")
     device, dtype = torch.device(args.device), getattr(torch, args.dtype)
     for name in args.models:
         nets = _models(name, args.routes, device, dtype, args.train, args.seed, allegro_lmax=args.allegro_lmax,
@@ -590,15 +610,25 @@ def main():
         for path in args.data:
             with np.load(path, allow_pickle=False) as data:
                 z, positions, cell = read_frames(data)
-            if release is not None:
+                if name == "spookynet":
+                    if cell is not None:
+                        parser.error("Use isolated molecular inputs for SpookyNet.")
+                    charges, spins = spookynet_release.electronic_inputs(data, len(positions))
+            if name == "allegro" and release is not None:
                 release.validate(z)
             for frame in args.frames:
                 if cell is not None and name == "gemnet-t":
                     parser.error("Use isolated molecular inputs for the GemNet-T reference.")
-                input_dtype = dtype if release is None else release.geometry
-                batch = graph(z, positions[frame], cell=cell, device=device, dtype=input_dtype,
-                              cutoff=5.0 if release is None else release.cutoff)
-                if release is not None and args.train and not len(batch["idx_i"]):
+                if name == "spookynet":
+                    batch = spookynet_release.molecular_graph(
+                        z, positions[frame], charges[frame], spins[frame], device=device, dtype=dtype,
+                    )
+                    short_edges = spookynet_release.short_pairs(batch, release.config["cutoff"], args.train)
+                else:
+                    input_dtype = dtype if release is None else release.geometry
+                    batch = graph(z, positions[frame], cell=cell, device=device, dtype=input_dtype,
+                                  cutoff=5.0 if release is None else release.cutoff)
+                if name == "allegro" and release is not None and args.train and not len(batch["idx_i"]):
                     parser.error("An edgeless training graph has different unused-gradient conventions "
                                  "in Allegro and Enerzyme. Compare E/F without --train.")
                 if cell is not None and name in COUPLINGS:
@@ -608,6 +638,9 @@ def main():
                            parameters=weights, system=path.stem, frame=frame, atoms=len(z), edges=len(batch["idx_i"]),
                            periodic=cell is not None, image_adapter=cell is not None and name == "equiformer",
                            inputs=tensor_digest((k, v) for k, v in batch.items() if torch.is_tensor(v)))
+                if name == "spookynet":
+                    row.update(seed=None, release=spookynet_release.SHA256, charge=float(charges[frame]),
+                               unpaired=float(spins[frame]), dropout=False, all_pairs=True, short_edges=short_edges)
                 if name == "gemnet-t":
                     from .gemnet_reference import _indices
 

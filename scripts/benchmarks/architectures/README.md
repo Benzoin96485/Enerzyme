@@ -144,6 +144,82 @@ The 23,558 atoms gave 1,194,232 to 1,194,332 directed image pairs. Each entry gi
 
 When the upstream calculation ran out of GPU memory, we checked its outputs separately with tensors saved on the host. There is no timing ratio against an out-of-memory result. The largest absolute force differences for the smaller tile were 4.8e−6, 3.7e−6 and 5.7e−5 in model units in table order. On a separate 2,489-atom protein-only graph with 104,030 pairs, the untiled steps took 20, 38 and 202 ms, with 934, 3,755 and 3,121 MiB incremental peaks. The protein-only graph and solvated box have different densities. These points illustrate resource use, without fitting a scaling exponent.
 
+## SpookyNet with published weights
+
+Use [OUnke/SpookyNet at d57b1fc](https://github.com/OUnke/SpookyNet/tree/d57b1fc02c4f1304a9445b2b9aa55a906818dd1b),
+including its root `parameters.pth`. [The adapter](spookynet_release.py)
+checks the SHA-256 digest before loading the checkpoint. Only the
+upstream comparison imports the publisher package. For example, start
+with [the two neutral methylene states](https://github.com/OUnke/SpookyNet/blob/d57b1fc02c4f1304a9445b2b9aa55a906818dd1b/example.py).
+Here `Q` is total charge and `S` counts unpaired electrons.
+
+```python
+import numpy as np
+
+r = np.array([[0., 0., 0.], [-.865, -.584, 0.], [.865, -.584, 0.]])
+np.savez("carbene.npz", z=[6, 1, 1], R=np.stack([r, r]), Q=0, S=[0, 2])
+```
+
+```bash
+export PYTHONPATH="$PWD:$SPOOKY:$PYTHONPATH"
+python -m scripts.benchmarks.architectures.bench_references carbene.npz \
+    --models spookynet --spookynet-release "$SPOOKY/parameters.pth" \
+    --routes upstream recipe native --device cpu --dtype float64 \
+    --frames 0 1 --warmup 3 --repeats 8 --check-repeats --train --per-atom
+```
+
+For a frozen E/F check omit `--train --per-atom`. The input is an
+isolated molecule in Å with all ordered non-self pairs. A disagreement
+between short-range masks aborts the comparison. A training graph
+without short edges can give zero gradients on one side and missing
+gradients on the other, which changes some optimizer updates. This
+comparison accepts such graphs for frozen evaluation only.
+
+For development without the upstream package, use
+`SpookyNetRelease(path).model("recipe", dtype=torch.float64)` or
+`"native"` from the adapter. The conversion sets the release's radial
+weighting and units, splits the element bias into energy and charge
+columns and fixes the corresponding scales to one. The inverse map
+compares all 498,365 trainable scalar derivatives across 432 publisher
+tensors. The D4 coefficient `_s6` stays fixed. Both models disable
+stochastic module dropping. The comparison uses
+$(E/N)^2 + \operatorname{mean}(F^2)$ without an optimizer step.
+
+An old checkpoint load could leave the D4 table at its initial charge
+scale. For neutral singlet methylene on CPU, rebuilding that table
+reduced the FP64 absolute errors in the native energy from 9.27e−5
+to 5.88e−12 eV, in force components from 4.79e−6 to 3.04e−13 eV/Å and
+in loss gradients from 4.55e−4 to 2.89e−11. See the [reference
+integral and derivative convention](../../../docs/user_guide/models/math/layers.rst#account-for-dispersion).
+
+### What carries over to larger graphs?
+
+We added a displaced charged control and five size probes at 21, 42,
+148, 370 and 545 atoms. These probe execution cost outside the
+checkpoint's intended chemistry. They provide no evidence for chemical
+accuracy there. Across the eight inputs, frozen and training steps,
+FP32 and FP64, CPU and V100 and PyTorch 2.5.1 and 2.13.0, all 128
+comparisons passed the component tolerances (1e−4 or 1e−8). The
+original run counted the upstream short edges. A subsequent check
+confirmed identical masks for all 16 input and dtype combinations
+on CPU. New runs check both masks before timing.
+
+Each entry below gives the median of 20 ratios over the five size
+probes and the number faster in both run orders. A ratio above one
+favors the recipe. CPU used one thread. The two software stacks
+used the same GPU family.
+
+| Publisher time / recipe time | Frozen E/F | Force-loss backward included |
+|---|---:|---:|
+| CPU | 1.342 (16/20) | 1.459 (20/20) |
+| V100 | 0.955 (0/20) | 0.998 (5/20) |
+
+The three small methylene controls were slower on CPU in both modes.
+The native port also wins many of the larger CPU comparisons. In a
+direct recipe vs native comparison on CPU, recipe won both orders
+in only 8/40 size probes. These controls measure the full integration
+with the default recipe plan. No profile selection was requested.
+
 ## Ordered angular sums with GemNet-T
 
 Use a local [TUM-DAML checkout at a0164f7](https://github.com/TUM-DAML/gemnet_pytorch/tree/a0164f74217155232d39c35f0bb2c016bd3f44da) and its PyTorch dependencies for this optional comparison. The adapter reads the upstream configuration and fitted scales. The Enerzyme recipe has no dependency on that checkout.
@@ -570,6 +646,60 @@ with 7,023 waters. At 2,489 atoms the same model took 196.4, 35.6,
 33.3 and 34.4 ms frozen, respectively. For 21 atoms, NequIP-S took
 7.8, 7.9, 7.9 and 6.3 ms. A small system or a different edge order
 can remove the benefit. See the [order control](../../../docs/user_guide/operations/receiver_execution.rst).
+
+### FP64 receiver products
+
+Use an external weight for each edge and preserve the sender gather
+and receiver sum. The segmented schedule reads FP64 banks and accumulates
+in FP64. It falls back for unsupported layouts, deterministic reductions
+or excess workspace. A scheduled benchmark requires actual dispatch.
+Check the `forward_dispatch` record. Generating the plan alone does not
+establish execution.
+
+```bash
+inputs=(aspirin.npz ala.npz catcher.npz hcg.npz shells/dhfr{0,1536,3584,7023,-box}.npz)
+options=(--device cuda --dtype float64 --warmup 4 --repeats 8 --check-repeats)
+python -m scripts.benchmarks.architectures.bench_references "${inputs[@]}" "${options[@]}" \
+    --models nequip-s nequip-m mace --routes upstream oeq segmented
+python -m scripts.benchmarks.architectures.bench_references "${inputs[@]:4}" "${options[@]}" \
+    --models nequip-s nequip-m mace --routes upstream segmented --train --per-atom \
+    --tile 65536 --tile-schedule segmented
+```
+
+Repeat the first command with `--train --per-atom`. Run each model in
+its own process to isolate the publisher's global settings. Replace
+`oeq` by `recipe` for comparison with ordinary recipe execution.
+For a separate untimed correctness check `--offload-reference` can move
+saved tensors to CPU. Large force losses can exhaust host memory too.
+
+On a V100 with PyTorch 2.13.0, e3nn 0.6.0, NequIP 0.19.2,
+MACE 0.3.15 and OpenEquivariance 0.8.3, the untiled segmented
+schedule fit in 47 of 54 cases. Against the ordinary publisher it won
+34/41 direct pairs in both execution orders. Against OEQ it won
+28/47 by median time and 26/47 in both orders. The median OEQ time
+divided by segmented time was 1.014. On PyTorch 2.5.1 the segmented
+schedule won 35/41 direct pairs against the ordinary publisher.
+Both software stacks used the same GPU family. Each arm retained the
+same parameters, ordered graph and force-loss convention. The largest
+pointwise discrepancy scaled by one plus the reference magnitude was
+below 1e−8 for every available comparison.
+
+| Frozen E/F, ms | Ordinary | OEQ | Segmented |
+| --- | ---: | ---: | ---: |
+| NequIP-S, 21-atom aspirin | 7.51 | 6.02 | 7.77 |
+| NequIP-S, 23,558-atom isolated DHFR with water | 211.94 | 98.35 | 88.34 |
+| MACE, same isolated DHFR system | 607.36 | 181.98 | 166.49 |
+| NequIP-S, periodic water box | 244.86 | 112.91 | 99.67 |
+
+The separate 65,536-edge tile comparison used the five largest inputs,
+all three training workloads and frozen NequIP-M, giving 20 cases.
+All tiled runs finished. Eight untiled segmented runs ran out of memory.
+In all 12 cases that fit both ways, the untiled run was faster. On the
+periodic water box NequIP-M training took 3,572 ms with a 15,276 MiB
+incremental peak. CPU publisher evaluations checked ten large cases,
+including all eight recovered runs. Maximum scaled discrepancies were
+2.36e−15 in energy, 1.86e−15 in force and 1.64e−16 in parameter
+gradients. Only paired times on the same GPU enter the speed ratios.
 
 ### Training with limited device memory
 
