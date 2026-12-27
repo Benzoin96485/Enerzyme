@@ -238,6 +238,44 @@ def test_fp64_control_preserves_real_inversion_failures_and_selection():
     assert proper["metrics"]["symmetry_Fa"] < item["observed"] / 100
 
 
+def test_fp64_replay_keeps_the_member_that_exceeded_the_force_limit():
+    def ensemble(_, args, out):
+        x = args[0]["Ra"]
+        forces = x.new_zeros((*x.shape, 2))
+        if torch.allclose(x, -x.new_tensor(WATER["Ra"])):
+            forces[0, 0, 0] = 1.
+            if x.dtype == torch.float32:
+                # Both Euclidean norms round to 1, but only member 1 exceeds it.
+                forces[0, 0, 1], forces[0, 1, 1] = 1., 2.**-27
+        return dict(out, E=out["E"].reshape(1, 1).expand(1, 2), Fa=forces)
+
+    model = load_model(EXAMPLE, init_seed=3, dtype=torch.float32)
+    model.register_forward_hook(ensemble)
+    report = assess(model, dataset=WATER, compare_fp64=True, limits={"symmetry_Fa": 1.})
+    control = report["sample"]["fp64_control"]
+    assert report["exceeded"] == ["symmetry_Fa"]
+    assert control["member"] == 1 and control["observed"] == report["metrics"]["symmetry_Fa"]
+    assert control["promoted"] == 0. and control["execution"] == 1.
+
+
+def test_energy_limit_points_to_its_own_fp64_witness():
+    from enerzyme.diagnostics.assessment import _summary
+
+    def offset(_, args, out):
+        x = args[0]["Ra"]
+        if x.dtype == torch.float32 and x.size(0) == 2:
+            return dict(out, E=out["E"] + 1)
+
+    model = load_model(EXAMPLE, init_seed=5, dtype=torch.float32)
+    model.register_forward_hook(offset)
+    pair = dict(Za=[1, 8], Ra=[[0., 0., 0.], [1., 0., 0.]])
+    report = assess(model, dataset=[WATER, pair], all_frames=True, limits={"fp64_E": .5})
+    text = _summary(report)
+    line = next(s for s in text.splitlines() if s.startswith("Exceeded  fp64_E="))
+    assert "on frame 1" in line and "component 0" in line
+    assert "Original pose vs FP64  force gap" not in text
+
+
 def test_fp64_force_component_belongs_to_the_worst_ensemble_member():
     from enerzyme.diagnostics.assessment import _summary
 
@@ -329,7 +367,8 @@ def test_measured_rotation_limits_do_not_include_inversion_or_other_actions():
                      limits={"rotation_Fa": 1.e-10})
     assert focused["sample"]["symmetry_witnesses"]["symmetry_Fa"]["action"] == "inversion"
     location = focused["sample"]["control_maxima"]["rotation"]["Fa"]["frame"]
-    assert f"rotation_Fa on frame {location}" in _summary(focused)
+    line = next(s for s in _summary(focused).splitlines() if s.startswith("Exceeded  rotation_Fa="))
+    assert f"on frame {location}" in line
 
 
 def test_new_design_keeps_source_obligations_separate_from_contacts(tmp_path):
@@ -1347,6 +1386,32 @@ def test_timed_stream_uses_the_observed_dispatch_on_one_private_model(monkeypatc
         compare_assessments(frozen, regular)
 
 
+@pytest.mark.parametrize("with_data", [False, True])
+def test_frozen_weights_do_not_make_a_smaller_architecture(with_data):
+    from enerzyme.diagnostics import compare_assessments
+    from enerzyme.diagnostics.assessment import _summary
+
+    model = load_model(design(), init_seed=9, dtype=torch.float32)
+    opts = dict(dataset=WATER) if with_data else {}
+    total = sum(p.numel() for p in model.parameters())
+    original = assess(model, **opts)
+    frozen = assess(model.requires_grad_(False), **opts)
+    assert original["total_parameters"] == frozen["total_parameters"] == total
+    assert original["trainable_parameters"] == total > frozen["trainable_parameters"] == 0
+    change = compare_assessments(original, frozen)
+    assert change["parameter_change"] == -total and change["total_parameter_change"] == 0
+    assert change["same_tensors"]["parameters"]
+    text = _summary(dict(frozen, comparison=change))
+    assert "E/F training can use" not in text
+    assert "total parameter change +0" in text and f"trainable parameter change {-total:+,}" in text
+    assert ("source checks only" in text) != with_data
+    legacy = dict(original)
+    del legacy["total_parameters"]
+    assert "total_parameter_change" not in compare_assessments(legacy, frozen)
+    with pytest.raises(ValueError, match="assessment report"):
+        compare_assessments(dict(original, total_parameters=0), frozen)
+
+
 @pytest.mark.parametrize("mode", ["train", "eval"])
 def test_same_program_needs_the_same_trainable_subset(mode):
     from enerzyme.diagnostics import compare_assessments
@@ -1527,7 +1592,7 @@ def test_periodic_assessment_measures_tensor_labels_and_rotates_the_cell(tmp_pat
     with pytest.raises(ValueError, match="observables"):
         certify(model, graph, method="sampled", observables=["stress"])
     monkeypatch.setattr(sys, "argv", ["enerzyme", "assess", str(EXAMPLE), "--json", "--dataset", str(file),
-                                      "--stress", "--dtype", "float32", "--limit", "fp64_stress=1",
+                                      "--stress", "--dtype", "float32", "--limit", "fp64_stress=0",
                                       "--limit", "reimage_stress=1", "--graph-radius", "5.1"])
     assert main() == 0
     data = json.loads(capsys.readouterr().out)
@@ -1537,6 +1602,8 @@ def test_periodic_assessment_measures_tensor_labels_and_rotates_the_cell(tmp_pat
     contact = data["sample"]["fp64_predictions"]["fp64_stress"]
     assert contact["value"] == data["metrics"]["fp64_stress"] > 0
     assert contact["index"] in range(9)
+    line = next(line for line in _summary(data).splitlines() if line.startswith("Exceeded  fp64_stress="))
+    assert f"on frame {contact['frame']}" in line and f"component {contact['index']} changed" in line
 
 
 def test_stress_requires_periodic_images_for_an_atom_readout():
@@ -1681,6 +1748,7 @@ def test_md_kernel_comparison_is_same_device_and_budgeted(monkeypatch):
         sample["timing"]["median_speedup"] = ratio
         text = assessment._summary(report)
         assert "Kernel dispatch was not traced" in text
+        assert "on frame 1" in next(line for line in text.splitlines() if line.startswith("Exceeded  kernel_Fa="))
         assert "disabled/enabled" in text and interpretation in text
     with pytest.raises(ValueError, match="dataset"):
         assess(design(), mode="md")
@@ -2637,6 +2705,10 @@ def test_batch_cross_derivative_detects_exchange_cancelled_by_total_energy(monke
     assert r["status"] == "fail" and r["exceeded"] == ["batch_cross_Fa"]
     assert r["metrics"]["batch_cross_Fa"] == 3.
     assert r["sample"]["batch_check"]["cross_Fa"]["partner"] == 1
+    from enerzyme.diagnostics.assessment import _summary
+
+    line = next(s for s in _summary(r).splitlines() if s.startswith("Exceeded  batch_cross_Fa="))
+    assert "on frame 0 (slot 0) with frame 1" in line
 
 
 @pytest.mark.parametrize("broken", ["shape", "disconnected"])
@@ -2725,6 +2797,8 @@ def test_fp64_prediction_drift_is_local_to_one_frame(monkeypatch, gap):
         assert "fp64_Fa with stable references only" in assessment._summary(r)
         if gap:
             assert r["metrics"]["fp64_Fa"] == pytest.approx(3 * gap, abs=1.e-4)
+            line = next(s for s in assessment._summary(r).splitlines() if s.startswith("Exceeded  fp64_Fa="))
+            assert f"on frame {i}" in line
         else:
             assert "fp64_Fa" in r["missing"] and "fp64_Fa" not in r["metrics"]
         with pytest.raises(ValueError, match="Incomplete reference"):

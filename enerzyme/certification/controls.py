@@ -206,7 +206,7 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
         e, f, *extra = evaluate(label, graph, q)
         if inverse is not None:
             f = f[:, inverse]
-        delta = _gaps(base, (e, f, *extra))
+        members, delta = zip(*_member_gaps(base, (e, f, *extra)))
         if not all(map(math.isfinite, delta)):
             raise ValueError(f"Non-finite difference in {label} control.")
         if witness is not None and label in _ACTIONS:
@@ -216,7 +216,7 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
             rank = (delta[1], -_ACTIONS.index(label))
             if not witness or rank > witness["rank"]:
                 witness.update(rank=rank, base=data, transformed=graph, q=q,
-                               inverse=inverse, residual=f - base[1], action=label)
+                               inverse=inverse, residual=f - base[1], action=label, member=members[1])
         results[label] = {k: v for k, v in zip(("E", "Fa", "stress"), delta) if k in fields}
         return e, f, *extra
 

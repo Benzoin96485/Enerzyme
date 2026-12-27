@@ -222,7 +222,8 @@ def _explain_force(model, high, witness, scale):
     observed = witness["residual"]
     if observed.shape != unrounded.shape or observed.shape != rounded.shape:
         raise ValueError("The FP64 control changed the force layout.")
-    member = int(observed.flatten(1).norm(dim=1).argmax())
+    # Rounded norms can tie even when the budget distinguished two members.
+    member = witness["member"]
 
     def norm(v):
         value = float(v[member].norm()) * scale
@@ -230,7 +231,7 @@ def _explain_force(model, high, witness, scale):
             raise ValueError("Nonfinite value in FP64 force replay.")
         return value
 
-    return dict(frame=witness["frame"], action=witness["action"], member=member, observed=norm(observed),
+    return dict(frame=witness["frame"], action=witness["action"], member=member, observed=witness["rank"][0] * scale,
                 promoted=norm(unrounded), input_rounding=norm(rounded - unrounded),
                 execution=norm(observed - rounded),
                 scope="One force pair with stored coefficients. Vector contributions can cancel.")
@@ -1018,9 +1019,16 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     # Two Python-built models can have the same name, parameter shapes
     # and even checkpoint tensors but use different message equations.
     proof.metadata.update(program_sha256=program_signature(model), options_sha256=options_digest(model))
-    params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    # Count the supplied parameters before the execution probe makes its
+    # own frozen copy. Tied parameters occur once in model.parameters().
+    total = trainable = 0
+    for p in model.parameters():
+        total += p.numel()
+        if p.requires_grad:
+            trainable += p.numel()
     weights_source = proof.metadata.setdefault("weights", "caller supplied")
-    report = dict(schema=1, model=proof.metadata, trainable_parameters=params, symmetry=symmetry,
+    report = dict(schema=1, model=proof.metadata, total_parameters=total, trainable_parameters=trainable,
+                  symmetry=symmetry,
                   max_neighbors=max_neighbors, graph_radius=graph_radius,
                   contracts=proof.checks, scope="source rules and requested observations only",
                   assumptions=proof.assumptions,
@@ -1230,7 +1238,10 @@ def compare_assessments(baseline, candidate):
     """
     for r in (baseline, candidate):
         if (not isinstance(r, dict) or r.get("schema") != 1 or r.get("status") not in ("pass", "review", "fail")
-                or type(r.get("trainable_parameters")) is not int or "symmetry" not in r
+                or type(r.get("trainable_parameters")) is not int or r["trainable_parameters"] < 0
+                or ("total_parameters" in r and (type(r["total_parameters"]) is not int
+                                                 or r["total_parameters"] < r["trainable_parameters"]))
+                or "symmetry" not in r
                 or not all(isinstance(r.get(name), dict) for name in ("limits", "metrics", "contracts", "continuity"))
                 or any(not isinstance(v, dict) or "status" not in v for v in (*r["contracts"].values(), r["continuity"]))
                 or any(not isinstance(r.get(name, {}), dict) for name in ("model", "sample", "contacts", "swaps"))
@@ -1369,6 +1380,8 @@ def compare_assessments(baseline, candidate):
                if left.get(k) != right.get(k)}
     result = dict(baseline=baseline["status"], candidate=candidate["status"], candidate_minus_baseline=delta,
                   changed_checks=changes, parameter_change=candidate["trainable_parameters"] - baseline["trainable_parameters"])
+    if "total_parameters" in baseline and "total_parameters" in candidate:
+        result["total_parameter_change"] = candidate["total_parameters"] - baseline["total_parameters"]
     # Equal counts or a shared seed do not imply equal parameters. Older
     # schema-1 reports only identify their combined evaluation tensors.
     if all(a.get(k) and b.get(k) for k in ("parameters_sha256", "buffers_sha256")):
@@ -1458,11 +1471,49 @@ def _unused_normalization(report, metrics):
     return unused
 
 
+def _fp64_location(row):
+    member = f"member {row['member']}  " if "member" in row else ""
+    return (f"on frame {row['frame']}  call {row['repetition'] + 1}  {member}"
+            f"component {row['index']} changed by {row['difference']:.5g}")
+
+
+def _failure_location(sample, key):
+    """Identify the measurement that crossed this limit, including a stable subset."""
+    if row := sample.get("label_witnesses", {}).get(_LABEL_METRICS.get(key)):
+        parts = [f"worst residual {row['error']:+.5g} on frame {row['frame']}"]
+        if "atom" in row:
+            parts.append(f"atom {row['atom']} {row['axis']}")
+        if "component" in row:
+            parts.append(f"component {row['component']}")
+        return "  ".join(parts)
+    if key in sample.get("fp64_predictions", {}):
+        row = sample.get("partial_references", {}).get(key, sample["fp64_predictions"][key])
+        return _fp64_location(row) if row else ""
+    group, _, field = key.partition("_")
+    if group == "batch" and (row := sample.get("batch_check", {}).get(field)):
+        return f"on frame {row['frame']} (slot {row['slot']}) with frame {row['partner']}"
+    if group in ("device", "kernel") and key in sample.get(group + "_witnesses", {}):
+        return f"on frame {sample[group + '_witnesses'][key]}"
+    prefix, _, field = key.rpartition("_")
+    action = sample.get("symmetry_witnesses", {}).get(key, {}).get("action", prefix)
+    if row := sample.get("control_maxima", {}).get(action, {}).get(field):
+        location = f"on frame {row['frame']}"
+        if action == "reimage":
+            return (f"{location}  shift atom {row['atom']} by {row['shift']}  "
+                    f"{row['incident_rows']} incident directed edges")
+        return location + (f"  {action}" if action != prefix else "")
+    return ""
+
+
 def _summary(report):
     model, boundary = report["model"], report["continuity"]
+    trainable = report["trainable_parameters"]
+    counts = f"{trainable:,} trainable parameters"
+    if report.get("total_parameters", trainable) != trainable:
+        counts += f" of {report['total_parameters']:,} total"
+    scope = "" if report.get("sample") else "  source checks only"
     lines = [
-        f"{report['status'].upper()}  {model['architecture']} ({model['weights']})  "
-        f"{report['trainable_parameters']:,} trainable parameters",
+        f"{report['status'].upper()}{scope}  {model['architecture']} ({model['weights']})  {counts}",
         "  ".join(f"{k}={v['status']}" for k, v in report["contracts"].items()),
     ]
     if overlap := model.get("fit", {}).get("train_valid_overlap"):
@@ -1470,7 +1521,7 @@ def _summary(report):
     if "molecular_pairs_in_cell" in report.get("review", ()):
         outputs = ", ".join(boundary["molecular_pair_outputs"])
         lines.append(f"  Molecular interactions in {outputs} ignore periodic images.")
-    if tiles := report.get("local_energy_tiles"):
+    if trainable and (tiles := report.get("local_energy_tiles")):
         if tiles["eligible"]:
             lines.append("  E/F training can use local_energy_forces with whole receiver neighborhoods.")
         elif "aggregated sender" in tiles["reason"]:
@@ -1569,15 +1620,6 @@ def _summary(report):
             worst = data["control_maxima"][action]["Fa"]
             lines.append(f"Symmetry  frame {worst['frame']}  {action} on {worst['atoms']} atoms  "
                          f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
-            for key in report["exceeded"]:
-                prefix, _, field = key.rpartition("_")
-                source = data["symmetry_witnesses"].get(key, {}).get("action", prefix)
-                row = data["control_maxima"].get(source, {}).get(field)
-                if row and row is not worst:
-                    lines.append(f"  {key} on frame {row['frame']}" + (f"  {source}" if source != prefix else ""))
-                    if source == "reimage":
-                        lines.append(f"    Shift atom {row['atom']} by {row['shift']}  "
-                                     f"{row['incident_rows']} incident directed edges")
         if "reimage_frames" in data:
             lines.append(f"  Lattice shift of one atom on {data['reimage_frames']}/{data['checked_frames']} controls")
         for action, count in data.get("skipped_permutations", {}).items():
@@ -1649,11 +1691,10 @@ def _summary(report):
             for key, row in data.get("loss_signals", {}).items():
                 signal = f"{row['parameter']} (peak {row['peak']:.5g})" if row["active"] else row["reason"]
                 lines.append(f"  {key} loss gradient on {location(row)}  {signal}")
-        if "fp64_predictions" in data:
-            row = data["fp64_predictions"]["fp64_Fa"]
-            member = f"member {row['member']}  " if "member" in row else ""
-            lines.append(f"  Original pose vs FP64  force gap {row['value']:.5g} on frame {row['frame']}  "
-                         f"call {row['repetition'] + 1}  {member}component {row['index']} changed by {row['difference']:.5g}")
+        gaps = data.get("fp64_predictions", {})
+        if gaps and gaps.keys().isdisjoint(report["exceeded"]) and "fp64_Fa" not in data.get("partial_references", {}):
+            row = gaps["fp64_Fa"]
+            lines.append(f"  Original pose vs FP64  force gap {row['value']:.5g} {_fp64_location(row)}")
         for key, stable in data.get("partial_references", {}).items():
             if stable is None:
                 lines.append(f"  No stable reference for {key}")
@@ -1662,7 +1703,9 @@ def _summary(report):
                 lines.append(f"  {key} with stable references only  {_comparison_gap(stable):.5g} on {where}")
         if "fp64_control" in data:
             split = data["fp64_control"]
-            lines.append(f"  FP64 residual {split['promoted']:.5g}  input rounding {split['input_rounding']:.5g}  "
+            member = f"member {split['member']}  " if "member" in gaps.get("fp64_Fa", {}) else ""
+            lines.append(f"  Force replay on frame {split['frame']}  {split['action']}  {member}"
+                         f"FP64 residual {split['promoted']:.5g}  input rounding {split['input_rounding']:.5g}  "
                          f"execution {split['execution']:.5g}  (vector contributions can cancel)")
         if "zero_force_controls" in report["review"]:
             lines.append("All tested poses have zero force. Check an off-equilibrium input and the output head.")
@@ -1679,7 +1722,10 @@ def _summary(report):
         lines.append(f"Comparison skipped  {report['comparison_skipped']}")
     if "comparison" in report:
         diff = report["comparison"]
-        lines.append(f"Baseline {diff['baseline']}  change in parameter count {diff['parameter_change']:+,}")
+        change = f"trainable parameter change {diff['parameter_change']:+,}"
+        if diff.get("total_parameter_change", diff["parameter_change"]) != diff["parameter_change"]:
+            change += f"  total parameter change {diff['total_parameter_change']:+,}"
+        lines.append(f"Baseline {diff['baseline']}  {change}")
         if "same_tensors" in diff:
             lines.append("Tensor comparison  " + "  ".join(
                 f"{k}={'same' if same else 'changed'}" for k, same in diff["same_tensors"].items()))
@@ -1689,15 +1735,11 @@ def _summary(report):
             lines.append(f"  Check {side} units before using the change. Unused " + ", ".join(pending))
         if diff["candidate_minus_baseline"]:
             lines.append("Change  " + "  ".join(f"{k}={v:+.5g}" for k, v in diff["candidate_minus_baseline"].items()))
-    labels = report.get("sample", {}).get("label_witnesses", {})
+    sample = report.get("sample", {})
     for key in report["exceeded"]:
         line = f"Exceeded  {key}={report['metrics'][key]} > {report['limits'][key]}"
-        if row := labels.get(_LABEL_METRICS.get(key)):
-            line += f"  worst residual {row['error']:+.5g} on frame {row['frame']}"
-            if "atom" in row:
-                line += f"  atom {row['atom']} {row['axis']}"
-            if "component" in row:
-                line += f"  component {row['component']}"
+        if where := _failure_location(sample, key):
+            line += "  " + where
         lines.append(line)
     for key in ("invalid", "missing", "review"):
         if report.get(key):

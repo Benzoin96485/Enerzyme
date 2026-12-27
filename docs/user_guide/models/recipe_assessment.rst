@@ -24,10 +24,17 @@ Copy a small vector network you can edit and compare it with SchNet.
    enerzyme assess schnet --block-backend recipe --output baseline.json
    enerzyme assess my_model.yaml --baseline baseline.json --output design.json
 
-Read ``comparison.parameter_change`` in ``design.json``. These checks need
-no data, so ``comparison.candidate_minus_baseline`` is empty. Both models
-use seed 105 and have different untrained weights. For a first test of
-the candidate on three water geometries, run
+The first two reports cover source checks only. Without data,
+``comparison.candidate_minus_baseline`` is empty. Read
+``comparison.total_parameter_change`` for the difference in model size
+in parameters. The older ``comparison.parameter_change`` field counts
+only parameters marked trainable on input. Freezing part of a model
+can change that count while keeping every weight. Each tied parameter
+is counted once. Reports saved before the total was recorded omit
+the size comparison.
+
+Both models use seed 105 and have different untrained weights. For a
+first test of the candidate on three water geometries, run
 
 .. code-block:: bash
 
@@ -39,6 +46,13 @@ tested transformations. A pass here says nothing about accuracy, speed
 or MD stability. See `Use the result in a workflow`_ for the verdicts.
 Run ``enerzyme assess --help`` for the budget names. A requested
 measurement that is missing prevents a pass.
+
+Read the ``Exceeded`` lines first. A limit on the discrepancy from
+FP64 energy can point to a different frame than the worst force
+residual. The report keeps both. For an ensemble, replay the member
+selected by the failed check. Two norms that print identically can
+lie on opposite sides of a strict bound. See
+:doc:`recipe_devices` for comparisons with a drifting reference.
 
 The report checks the output symmetry, permutation behavior, the force
 path through the energy, static recipe rewrites where applicable and
