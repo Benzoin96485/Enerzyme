@@ -82,20 +82,13 @@ def assert_tensor_allclose(t1, t2, **kwargs):
 
 
 def initialize():
-    global DEFAULT_BUILD_PARAMS
     from ..fixtures.spookynet.modules.d4_dispersion_energy import D4DispersionEnergy
     d4 = D4DispersionEnergy()
-    DEFAULT_BUILD_PARAMS.update({
-        "Bohr_in_R": 1 / d4.convert2Bohr,
-        "Hartree_in_E": d4.convert2eV * 2,
-    })
+    # Keep unit conversions local. Other tests build the default Hartree preset.
+    params = dict(DEFAULT_BUILD_PARAMS, Bohr_in_R=1 / d4.convert2Bohr, Hartree_in_E=d4.convert2eV * 2)
     from enerzyme.models.ff import build_model
     from ..fixtures.spookynet.spookynet import SpookyNet as F2
-    f1: ComposableCore = build_model(
-        "SpookyNet", 
-        DEFAULT_LAYER_PARAMS, 
-        DEFAULT_BUILD_PARAMS
-    ).type(dtype)
+    f1: ComposableCore = build_model("SpookyNet", DEFAULT_LAYER_PARAMS, params).type(dtype)
     f2 = F2(use_zbl_repulsion=True, use_electrostatics=True, use_d4_dispersion=True).type(dtype)
     return f1, f2
 

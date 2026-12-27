@@ -913,9 +913,6 @@ class _Pipeline:
                           info["operation"], rule, issue, literal)
             if rule and type(layer) in (L.DPA3RadialLayer, L.DPA4RadialLayer, L.DPA4CRadialLayer):
                 self.values[key]["layout_inputs"] = [inputs["atom_embedding"]]
-            if rule and type(layer) is L.GrimmeD4EnergyLayer:
-                literal = dict(cutoff_bohr=layer.cutoff, cuton_bohr=layer.cuton, bohr_in_R=layer.Bohr_in_R,
-                               hartree_in_E=layer.Hartree_in_E, coordination_floor=1.e-8, charge_floor=1.e-8)
             if rule and type(layer) is L.EdgeEnergyReduceLayer:
                 self.values[key]["layout_inputs"] = [inputs["Za"]]
             role = {"Dij": "Dij_lr", "vij": "vij_lr"}.get(field, field)

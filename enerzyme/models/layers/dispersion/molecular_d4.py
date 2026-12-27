@@ -211,7 +211,7 @@ def molecular_d4_energy(layer, positions, numbers, charges, parameters):
     species = torch.unique(numbers)
     ntypes = len(species)
     width = ntypes * zeta.size(-1)
-    table = layer.refc6[species[:, None], species].transpose(1, 2).reshape(width, width)
+    table = layer._refresh_refc6()[species[:, None], species].transpose(1, 2).reshape(width, width)
     same_element = numbers[:, None] == species
     basis = (zeta[:, :, None, :] * same_element[:, None, :, None]).reshape(len(numbers), -1, width)
     projected = _matmul(basis, table)

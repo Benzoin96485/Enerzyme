@@ -332,6 +332,48 @@ D3 interpolates the reference coefficients from coordination numbers.
 D4 also uses charge-dependent weights. The selected cutoff modifies the
 pair kernel. Use the layer's unit conversion for the tabulated constants.
 
+For D4 let :math:`a,b` label atomic reference environments and
+:math:`s=\operatorname{softplus}(\theta)` with parameter
+``_scaleq``. The normalized coordination weights :math:`g_{ia}`
+come from sums of Gaussians. A reference charge :math:`q^0_{ia}`,
+predicted charge :math:`q_i` and effective nuclear charge :math:`Z_i^*`
+give the interpolation weights
+
+.. math::
+
+   u_i &= Z_i^* + q_i,\qquad v_{ia} = Z_i^* + s q^0_{ia},\\
+   \zeta_{ia} &= g_{ia}
+       \begin{cases}
+          \exp\left(g_a\left[1-\exp(\gamma_i g_c(1-v_{ia}/u_i))\right]\right)
+               & u_i > 10^{-8},\\
+          \exp(g_a) & \text{otherwise}.
+       \end{cases}
+
+Write :math:`A_{Za,k}(s)` for the corrected reference polarizability
+at frequency :math:`k` and :math:`w_k` for its quadrature weight.
+The table and the pair coefficient are
+
+.. math::
+
+   T_{Za,Z'b}(s) &= \frac{3}{\pi}\sum_{k=1}^{23}
+                        w_k A_{Za,k}(s) A_{Z'b,k}(s),\\
+   C_{6,ij} &= \sum_{a,b}\zeta_{ia}\,
+         \operatorname{stopgrad}(T_{Z_i a,Z_j b}(s))\,\zeta_{jb}.
+
+The layer forms the symmetric weighted Gram matrix in FP64 on CPU and
+CUDA and stores it in the reference data type. Loading a checkpoint or
+changing the scale or reference data invalidates this derived table.
+Following SpookyNet, the gradient with respect to :math:`\theta` flows
+through the explicit charge weights. A finite difference that rebuilds
+the table also measures its dependence on the scale. It therefore
+answers a different question. Coordinate and cell derivatives at a
+fixed scale use the same table.
+
+``max_Za`` is inclusive. D4 supports atomic numbers through 86. The
+old table length 87 is accepted for compatibility. When loading an
+older checkpoint with a complete set of tables missing the last row,
+the loader appends the corresponding original reference row.
+
 ``TSQDODispersionEnergy`` scales free-atom polarizability and dispersion by
 the positive volume ratio :math:`h_i`, then mixes pairs.
 
