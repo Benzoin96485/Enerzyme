@@ -1287,6 +1287,62 @@ Across all 44 poses the ratio of the two mean step times was 1.37–1.49
 at eight atoms and 1.62–2.07 at 64. These fixed-pose timings exclude
 setup. A deployment decision should use the measured trajectory totals.
 
+What if the pilot trajectory must be generated?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+We charged the planner for **165 additional evaluations** on each system.
+A new trajectory supplied a count screen on poses 0–128, two veto poses
+and three test poses, all before deployment. Each model then ran from two
+other starts at 300 K with fresh velocities. Each start used 3,000 force
+evaluations on each route. The table pools the two starts, charging
+preparation **once** per route, including the plain calculator used to
+generate the pilot. The hardware, step size and precision match the
+preceding experiment. The counts are sampled decisions on 61 poses per
+start. A sample can fall outside the calibrated range and use the ordinary
+contraction. All retries contribute to the total.
+
+.. list-table:: Ordinary time divided by planned time over 6,000 production calls
+   :header-rows: 1
+
+   * - Cell
+     - Selected samples out of 122
+     - 2.13.0
+     - 2.5.1
+   * - Si, 8 atoms
+     - 122
+     - 1.363
+     - 1.308
+   * - LiF, 8 atoms
+     - 108
+     - 1.327
+     - 1.248
+   * - MgO, 8 atoms
+     - 80
+     - 1.047
+     - 1.033
+   * - LiF, 64 atoms
+     - 72
+     - 1.274
+     - 1.164
+   * - MgO, 64 atoms
+     - 51
+     - 0.953
+     - 0.972
+
+At eight atoms MgO saved 15.5–17.2 s in total. Charging each 3,000-call
+start the full setup cost eliminated the saving for both starts on both
+stacks. At 64 atoms MgO ran faster during integration alone
+(1.039–1.050), yet lost 71–88 s including setup. LiF at that size
+saved 431–528 s overall, with one of two starts saving time when
+charged independently. The starts and launch order varied together.
+
+In all 1,220 sampled comparisons the maximum scaled energy or force
+component difference against FP64 was below :math:`6.95\times10^{-6}`.
+The largest absolute total-energy departure from the initial value on the
+fresh trajectories was 0.101 meV/atom or less. These short runs do not
+establish long-term stability. Budget for the number of calls for which
+one plan will actually be reused.
+
 Choose settings on the deployment target
 ----------------------------------------
 
