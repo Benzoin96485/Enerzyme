@@ -446,7 +446,8 @@ def calibrate_layers(
     endpoints. With this opt-in, losing algebraic graphs may stop early.
     Always finish controls and required confirmations.
     With keep_recipe=True the no-selection control uses the model's
-    existing block code. Additional layer fusions still need measurements.
+    existing blocks and their eligible static radial projections, subject
+    to both the static and requested workspace limits.
     This choice is stored in the profile and applies on every fallback.
     """
     if type(repeats) is not int or repeats < 3:
@@ -543,8 +544,9 @@ def _unselected(model, policy):
 
     if supports_recipe_search(model, algebra=policy.algebra):
         control = FusionPolicy(max_variants=policy.max_variants, algebra=policy.algebra,
-                               search_strategy=policy.search_strategy)
+                               search_strategy=policy.search_strategy, workspace_bytes=policy.workspace_bytes)
         control.keep_recipe = policy.keep_recipe
+        control.keep_projections = policy.keep_projections
         return compile_layers(model, policy=control)
     return compile_layers(model, enabled=False)
 
@@ -554,7 +556,9 @@ def _trial_plan(model, policy, *, keep_recipe):
     if type(keep_recipe) is not bool:
         raise ValueError("keep_recipe must be boolean")
     compile_layers(model, policy=policy)
-    policy.keep_recipe = keep_recipe and model.layer_plan.recipe_search is not None
+    plan = model.layer_plan
+    policy.keep_recipe = keep_recipe and plan.recipe_search is not None
+    policy.keep_projections = policy.keep_recipe and bool(plan.projections) and not plan.boundary_projection
 
 
 def _measure(model, batch, repeats, device, budget, tolerance, reference, max_variants, stress, algebra,
@@ -581,8 +585,7 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         report["training_loss"] = dict(mean_square=loss_weights)
     if model.layer_plan.recipe_search is not None:
         report["search"] = model.layer_plan.recipe_search.describe()
-        if policy.keep_recipe:
-            report["keep_recipe"] = True
+        report.update(policy.fallback_settings())
         if any(c.get("indexed_padding") for c in report["search"]["candidates"]):
             report["indexed_padding"] = True
     # Keep the initial comparison and check the warmed graphs independently.

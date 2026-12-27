@@ -313,6 +313,7 @@ def diagnose(
         workload=key,
         search_strategy=policy.search_strategy,
         keep_recipe=policy.keep_recipe,
+        keep_projections=policy.keep_projections,
         max_variants=max_variants,
         workspace_mib=workspace_mib,
         sites=key.get("sites"),

@@ -676,13 +676,25 @@ a measured policy can change the code that runs even when no rule wins.
 For example, an unoptimized recipe might materialize every neighbor feature
 before a weighted sum. The installed block can gather only during the sum.
 
-When the input YAML requests ``fuse_layers: true`` and the model supports
-recipe search, ``calibrate`` now records ``keep_recipe: true``. On a miss
-the existing blocks run with their static optimizations. Cross-layer
-plans such as grouping several radial projections still need a measured
-win. In Python use ``calibrate_layers(model, batch, keep_recipe=True)``.
-Profiles without the flag retain their original control expressions.
-Refit to change this setting. Workload keys distinguish the two controls.
+With ``fuse_layers: true`` in the input YAML, ``calibrate`` records
+``keep_recipe: true`` for models with recipe search. On a miss the
+installed blocks run. When those blocks have eligible grouped radial
+projections, ``keep_projections: true`` also retains them. This can
+matter even with no selected rules. For example, an ET block stack
+can share one radial projection across twelve layers.
+
+The static group must still pass the live hook and precision checks.
+Its output must fit the static cap (8 MiB on CPU, 32 MiB on CUDA).
+Packed parameters, the current output and earlier cached groups must
+also fit the requested workspace. A larger batch can therefore run
+the individual projections. The static group earns no measured win.
+Check the comparison with the original configuration, especially
+when lowering the budget.
+
+In Python use ``calibrate_layers(model, batch, keep_recipe=True)``.
+Old profiles retain exactly the controls they recorded. An absent
+flag is false. Refit to change the control. Workload keys include both
+flags when set.
 
 For example, a 32 MiB workspace budget allowed an extra 541 MiB of peak
 allocation during frozen PhysNet inference and 1,382 MiB during training

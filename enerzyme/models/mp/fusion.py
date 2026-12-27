@@ -507,6 +507,8 @@ class LayerPlan:
             # On a miss leave the original block callable in place. This
             # includes static rewrites performed at model construction.
             if execution is search.reference and self.policy.keep_recipe:
+                if self.policy.keep_projections:
+                    self._prepare_projections(model, ctx, static_budget=self.policy.workspace_bytes)
                 return
             if execution.atomic_products:
                 ctx.cache["_atomic_products"] = True
@@ -532,14 +534,21 @@ class LayerPlan:
             return
         elif self.policy is not None and not self.policy.considering("radial_projection"):
             return
+        self._prepare_projections(model, ctx)
+
+    def _prepare_projections(self, model, ctx, *, static_budget=None):
         if self.boundary_projection or not self.projections or not can_inline(model) or not can_inline(model.embed):
             return
         for source, modules in _radial_groups(model):
             x = _basis_input(ctx, source)
             if x is None:
                 continue
-            outputs = self._project(model, source, x, ctx.num_nodes, modules, ctx=ctx)
+            outputs = self._project(model, source, x, ctx.num_nodes, modules, ctx=ctx, static_budget=static_budget)
             if outputs is not None:
+                if static_budget is not None:
+                    # Earlier outputs stay live in the cache. The temporary
+                    # packed parameter matrix can be reused for the next group.
+                    static_budget -= sum(o.numel() * o.element_size() for o in outputs)
                 ctx.cache["_projection_group"] = True
                 for m, output in zip(modules, outputs):
                     ctx.cache[projection_key(m, source)] = output
@@ -570,31 +579,34 @@ class LayerPlan:
         self.prepare(model, fresh, reference=True)
         return model._run_core(inputs, fresh)
 
-    def _project(self, model, source, x, nodes, modules, *, ctx=None):
-        if self.policy is not None and not self.policy.considering("radial_projection", exact_input=x):
+    def _project(self, model, source, x, nodes, modules, *, ctx=None, static_budget=None):
+        # On a recipe miss apply the same hooks, FP32 sensitivity rules
+        # and output cap as the statically configured model.
+        policy = None if static_budget is not None else self.policy
+        if policy is not None and not policy.considering("radial_projection", exact_input=x):
             return None
         # In sensitive stacks a different GEMM shape can perturb forces
         # even with deterministic reductions. Keep the measured policy
         # path available on every device, including during calibration.
-        if self.policy is None and x.dtype == torch.float32 and getattr(model, "_calibrate_fp32_projections", False):
+        if policy is None and x.dtype == torch.float32 and getattr(model, "_calibrate_fp32_projections", False):
             return None
         biases = tuple(m.bias for m in modules) if modules[0].bias is not None else None
         weights = tuple(m.weight for m in modules)
         reciprocal = None
-        if self.policy is not None:
+        if policy is not None:
             widths = [len(w) for w in weights]
             packed = sum(w.numel() for w in (*weights, *(biases or ())))
             workspace = (len(x) * sum(widths) + packed) * x.element_size()
             variants = [("full", {}, workspace)]
             if (
-                self.policy.algebra and ctx is not None and x.device.type == "cpu"
+                policy.algebra and ctx is not None and x.device.type == "cpu"
                 and x.ndim == 2 and x.dtype in (torch.float32, torch.float64)
                 and 0 < len(x) == ctx.num_edges and len(x) % 2 == 0 and ctx.sender is not None
             ):
                 # Pair construction and validation belong to the measured path.
                 size = reciprocal_projection_bytes(x, sum(widths), bias=biases is not None)
                 variants.append(("reciprocal", {"reciprocal": True}, size))
-            choice = self.policy.select(
+            choice = policy.select(
                 model,
                 "radial_projection",
                 x,
@@ -615,24 +627,29 @@ class LayerPlan:
             # Avoid walking every module for a group that cannot fit. Explicit
             # policies have their own workspace and must still report refusals.
             width = sum(w.shape[0] for w in weights if w.ndim == 2)
-            if x.shape[0] * width * x.element_size() > projection_budget(x):
+            elements = x.shape[0] * width
+            if elements * x.element_size() > projection_budget(x):
                 return None
+            if static_budget is not None:
+                packed = sum(w.numel() for w in (*weights, *(biases or ())))
+                if (elements + packed) * x.element_size() > static_budget:
+                    return None
         # Recheck only on the selected path, including hooks added after planning.
         roots = (model.pre_sequence[-1], model.embed) if self.boundary_projection else (
             model.embed, model.blocks, model.head
         )
         if _projection_barrier(*roots):
-            if self.policy is not None:
+            if policy is not None:
                 declined("radial_projection")
             return None
         outputs = project_radial_group(
             x,
             weights,
             biases=biases,
-            max_output_bytes=self.policy.workspace_bytes if self.policy else None,
+            max_output_bytes=policy.workspace_bytes if policy else None,
             **({"reciprocal": reciprocal} if reciprocal is not None else {}),
         )
-        if outputs is None and self.policy is not None:
+        if outputs is None and policy is not None:
             declined("radial_projection")
         return outputs
 

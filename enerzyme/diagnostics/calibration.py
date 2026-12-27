@@ -715,8 +715,9 @@ def _run(parser, args):
             keep_recipe=report.get("static_layer_control", False),
         )
         search_seconds = _search_clock(batch["Ra"].device) - start
-        if result.get("keep_recipe"):
-            report["keep_recipe"] = True
+        for key in ("keep_recipe", "keep_projections"):
+            if result.get(key):
+                report[key] = True
         report.update(max_variants=result["max_variants"], algebra=result["algebra"],
                       search_strategy=result["search_strategy"])
         if "search" in result:

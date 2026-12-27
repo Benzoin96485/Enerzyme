@@ -73,7 +73,7 @@ def test_independent_test_preserves_the_plan_before_holdout(monkeypatch, tmp_pat
     assert test["median_speedup"] == trial["configured_ms"] / trial["auto_ms"]
 
 
-def test_recipe_fallback_retains_installed_blocks_without_approving_a_grouped_projection(tmp_path, monkeypatch):
+def test_recipe_fallback_keeps_static_blocks_and_respects_the_current_budget(tmp_path, monkeypatch):
     from enerzyme.diagnostics.harness import build, make_batch, random_molecules
     from enerzyme.models.mp.fusion import LayerPlan, compile_layers
     from enerzyme.models.mp.fusion_cost import trace_fusions
@@ -90,9 +90,15 @@ def test_recipe_fallback_retains_installed_blocks_without_approving_a_grouped_pr
                       "--out", str(profile)])
     report = json.loads(profile.read_text())
     assert report["keep_recipe"] is True and report["static_layer_control"]
+    assert report["keep_projections"] is True
     for row in [*report["records"], *report["skipped"]]:
         assert row["workload"]["keep_recipe"] is True
+        assert row["workload"]["keep_projections"] is True
     with pytest.raises(ValueError, match="fallback differs from the measured workload"):
+        FusionPolicy(dict(report, keep_recipe=False, keep_projections=False))
+    with pytest.raises(ValueError, match="fallback differs from the measured workload"):
+        FusionPolicy(dict(report, keep_projections=False))
+    with pytest.raises(ValueError, match="keep_projections"):
         FusionPolicy(dict(report, keep_recipe=False))
     with pytest.raises(ValueError, match="fallback differs from the independent test"):
         FusionPolicy(dict(report, independent_test={"status": "pass", "settings": {}}))
@@ -117,11 +123,66 @@ def test_recipe_fallback_retains_installed_blocks_without_approving_a_grouped_pr
     # A historical profile must still execute its own unselected reference.
     legacy = FusionPolicy(algebra=True, max_variants=1, workspace_bytes=1)
     del legacy.keep_recipe  # Instance state from a serialized pre-flag plan.
+    del legacy.keep_projections
     with trace_fusions() as controls:
         compile_layers(model, policy=legacy)({**data, "Ra": data["Ra"].detach().requires_grad_()})
     assert prepared[-1]
     assert all("keep_recipe" in e["workload"] for e in events)
     assert all("keep_recipe" not in e["workload"] for e in controls)
+
+
+@pytest.mark.parametrize("name", ["schnet", "et"])
+def test_static_radial_fallback_matches_configured_forces_and_training_gradients(name, monkeypatch):
+    from enerzyme.diagnostics.harness import build, make_batch, random_molecules
+    from enerzyme.models.mp import fusion
+    from enerzyme.models.mp.calibration import _step_timer, _trial_plan, _unselected
+    from enerzyme.models.mp.fusion_cost import trace_fusions
+    from enerzyme.models.presets import default_params
+
+    params, layers = default_params(name)
+    model = build(name, layers, dict(params, block_backend="recipe")).float().train()
+    step = _step_timer(make_batch(random_molecules(17, [6]), torch.float32), False)
+    grouped = []
+    original = fusion.project_radial_group
+
+    def observe(x, weights, *, biases=None, **kwargs):
+        outputs = original(x, weights, biases=biases, **kwargs)
+        if outputs is not None:
+            packed = sum(t.numel() for t in (*weights, *(biases or ())))
+            grouped.append((packed + sum(t.numel() for t in outputs)) * x.element_size())
+        return outputs
+
+    monkeypatch.setattr(fusion, "project_radial_group", observe)
+    reference = step(fusion.compile_layers(model))[2]
+    budget, = grouped
+    assert reference[1]  # Exercise the complete force loss.
+    grouped.clear()
+    for delta in (-1, 0):
+        policy = FusionPolicy(algebra=True, workspace_bytes=budget + delta, max_variants=3)
+        _trial_plan(model, policy, keep_recipe=True)
+        assert policy.keep_projections
+        with trace_fusions() as events:
+            outputs = step(model)[2]
+        assert events and not any(e["selected"] for e in events)
+        control = step(_unselected(model, policy))[2]
+        torch.testing.assert_close(control, outputs, atol=0, rtol=0)
+        assert grouped == ([] if delta else [budget] * 2)
+        grouped.clear()
+    torch.testing.assert_close(reference, outputs, atol=0, rtol=0)
+
+    # Hooks registered after loading and the FP32 sensitivity switch
+    # still disable the static projection. Old profiles retain no group.
+    calls = []
+    first = model.get_submodule(model.layer_plan.projections[0][0])
+    with first.register_forward_hook(lambda *unused: calls.append(True)):
+        step(model)
+    assert calls and not grouped
+    model._calibrate_fp32_projections = True
+    step(model)
+    model._calibrate_fp32_projections = False
+    legacy = FusionPolicy(dict(format=1, records=[], keep_recipe=True, algebra=True))
+    step(fusion.compile_layers(model, policy=legacy))
+    assert not grouped
 
 
 @pytest.mark.parametrize("setting", [True, {"profile": "absent.json"}])

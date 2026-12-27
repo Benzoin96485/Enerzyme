@@ -63,8 +63,10 @@ Use the same ``--ff`` for a Modelhub entry. For a named model set
 ``--block-backend`` on both commands. Use ``--loss frozen`` in the
 diagnostic to match calibration with ``--mode frozen``. With a static
 ``fuse_layers: true`` configuration, ``keep_recipe`` records whether
-both controls retain the installed recipe blocks. This also applies to
-the promoted control. A previously deployed mapping is ignored.
+both controls retain the installed recipe blocks. ``keep_projections``
+tracks whether these blocks can also reuse the static radial groups.
+Both settings apply to the promoted control, subject to its own dtype
+and byte limits. A previously deployed mapping is ignored.
 ``--conditioning`` separately measures the unfused directional response.
 
 For one periodic cell, pass the same ``--graph-radius`` and ``--stress``.
@@ -104,7 +106,8 @@ fallbacks. For Python, pass ``graph_id=key["graph_id"]`` to
   ``--tolerance`` when reproducing a calibration. The diagnostic searches
   with algebra enabled. A schedule that requires two edge endpoints
   to be built can be absent from this single-batch search.
-* Compare the full ``workload`` and ``keep_recipe`` (absent means false).
+* Compare the full ``workload``, ``keep_recipe`` and ``keep_projections``
+  (absent means false).
   The ID names the alternative. It does not identify the weights,
   device, input batch or control graph. With static fusion on, replacing
   the installed block with a single-operation candidate can also remove

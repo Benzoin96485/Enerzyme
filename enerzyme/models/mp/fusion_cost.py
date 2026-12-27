@@ -434,6 +434,7 @@ class FusionPolicy:
 
     # Restoring a serialized pre-flag layer plan bypasses __init__.
     keep_recipe = False
+    keep_projections = False
 
     def __init__(
         self, profile=None, *, expected_calls=1, workspace_bytes=32 * 1024**2, max_variants=None,
@@ -473,6 +474,9 @@ class FusionPolicy:
         self.keep_recipe = profile.get("keep_recipe", False)
         if type(self.keep_recipe) is not bool:
             raise ValueError("keep_recipe must be boolean")
+        self.keep_projections = profile.get("keep_projections", False)
+        if type(self.keep_projections) is not bool or (self.keep_projections and not self.keep_recipe):
+            raise ValueError("keep_projections requires a boolean and a retained recipe.")
         self.interpolate_edges = self.algebra and profile.get("interpolate_edges") is True
         self.indexed_padding = self.interpolate_edges and profile.get("indexed_padding") is True
         self.search_strategy = resolve_search_strategy(search_strategy, self.algebra)
@@ -484,7 +488,7 @@ class FusionPolicy:
             tested = test.get("settings", profile)
             if not isinstance(tested, dict):
                 raise ValueError("Invalid independent test settings.")
-            if tested.get("keep_recipe", False) is not self.keep_recipe:
+            if not self._same_fallback(tested):
                 raise ValueError("Recipe fallback differs from the independent test.")
             changed = [k for k, v in self.replay_settings().items() if k in tested and tested[k] != v]
             if changed:
@@ -529,7 +533,7 @@ class FusionPolicy:
         # A profile cannot change its unselected graph after fitting, even
         # when all of its attempted rewrites were declined.
         for rows in (self.records, self.rejections):
-            if any(key.get("keep_recipe", False) is not self.keep_recipe for _, key, *_ in rows):
+            if any(not self._same_fallback(key) for _, key, *_ in rows):
                 raise ValueError("Recipe fallback differs from the measured workload.")
         if any(_incomplete_key(key) for _, key, *_ in self.records):
             warnings.warn("Fusion records lack the input precision, structure count or parameter gradient mask. "
@@ -557,12 +561,19 @@ class FusionPolicy:
                 self._graph_rejections.setdefault(graph, []).append(row)
         self._trial = None
 
+    def _same_fallback(self, key):
+        return (key.get("keep_recipe", False) is self.keep_recipe
+                and key.get("keep_projections", False) is self.keep_projections)
+
+    def fallback_settings(self):
+        return {k: True for k in ("keep_recipe", "keep_projections") if getattr(self, k)}
+
     def replay_settings(self):
         """Dispatch settings that can change which rewrites run on the same test inputs."""
         return dict(expected_calls=self.expected_calls, workspace_bytes=self.workspace_bytes,
                     max_variants=self.max_variants, algebra=self.algebra, search_strategy=self.search_strategy,
                     interpolate_edges=self.interpolate_edges, indexed_padding=self.indexed_padding,
-                    **({"keep_recipe": True} if self.keep_recipe else {}))
+                    **self.fallback_settings())
 
     def recorded_operations(self, signature):
         """Keep every old measured graph reachable at its original search cap."""
@@ -720,6 +731,8 @@ class FusionPolicy:
         # operations. Never transfer those timings between the two controls.
         if self.keep_recipe:
             features["keep_recipe"] = True
+        if self.keep_projections:
+            features["keep_projections"] = True
         # Presets such as E2Former and V2 can share a factory and runtime
         # architecture. Keep their calibration records with their own search.
         preset = getattr(model, "block_recipe", {}).get("preset")
