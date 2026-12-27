@@ -103,6 +103,20 @@ def test_runner_uses_each_molecule_size():
     torch.testing.assert_close(net.energy.grad, torch.tensor([[.5], [.25]]))
 
 
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_release_has_an_ordinary_checked_energy_head(backend):
+    from enerzyme.models.mp.recipe import analyze_symmetry, require_symmetry
+    from enerzyme.models.layers import EnergyReduceLayer
+
+    net = vector.build("et", backend, release={"atomic_scale": 2.5, "molecular_shift": -1.}).float()
+    assert len(net.post_sequence) == 3 and type(net.post_sequence[1]) is EnergyReduceLayer
+    assert net.post_sequence[1].atomic_scale.item() == 2.5
+    assert net.post_sequence[1].molecular_shift.item() == -1.
+    assert sum(v.numel() for v in net.parameters() if v.requires_grad) == 1289986
+    if backend == "recipe":
+        require_symmetry(analyze_symmetry(net), "rotation", output="Fa")
+
+
 def test_release_rejects_unknown_bytes_before_reading(tmp_path, monkeypatch):
     from scripts.benchmarks.architectures.et_release import AspirinRelease
     monkeypatch.setattr(torch, "load", lambda *a, **kw: pytest.fail("attempted deserialization"))

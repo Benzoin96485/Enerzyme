@@ -92,6 +92,11 @@ E_b = m+\sum_{i\in b} s\,e_i,\qquad
 s=5.807830333709717,\quad m=-406737.53125.
 $$
 
+Use the standard [energy reduction](../../../docs/user_guide/models/layer_stack.rst)
+with `atomic_scale` and `molecular_shift`. For `--center-energy` use the
+same scale and set the shift to zero. All 105 trainable tensors remain
+in the same order and neither constant is an optimizer variable.
+
 The [training step](https://github.com/torchmd/torchmd-net/blob/5230294661b2dabb04131e4d69c1bf41507b8038/torchmdnet/module.py#L52-L119)
 mixes a detached history into the energy loss. For the current parameter
 gradient use

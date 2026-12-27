@@ -55,6 +55,50 @@ def _affine(delta, field="Ea"):
     ).float()
 
 
+@pytest.mark.parametrize("precision", ["native", "float64"])
+def test_reduction_calibrates_each_head_and_preserves_physical_terms(precision):
+    layer = EnergyReduceLayer(precision, atomic_scale=2.5, molecular_shift=-3.0)
+    assert set(layer.state_dict()) == {"atomic_scale", "molecular_shift"}
+    assert not list(layer.parameters())
+    x = torch.arange(6, dtype=torch.float32).reshape(3, 2).requires_grad_()
+    v = torch.tensor([1., 4., 2.], dtype=x.dtype, requires_grad=True)
+    out = layer(dict(Ea=x, E_pair_a=v, N=[2, 1], batch_seg=torch.tensor([0, 0, 1])))
+    atoms = 2.5 * x + v[:, None]
+    torch.testing.assert_close(out["Ea"], atoms)
+    torch.testing.assert_close(out["E"], torch.stack((atoms[:2].sum(0), atoms[2])) - 3)
+    gx, gv = torch.autograd.grad(out["E"].sum(), (x, v))
+    torch.testing.assert_close(gx, torch.full_like(x, 2.5))
+    torch.testing.assert_close(gv, torch.full_like(v, 2.))
+    plain = EnergyReduceLayer()
+    plain.load_state_dict({}, strict=True)
+    assert not plain.state_dict()
+
+
+def test_energy_program_identity_tracks_operations_separately_from_constants():
+    from enerzyme.models.mp.fusion_cost import program_signature
+
+    def signature(**params):
+        return program_signature(nn.Sequential(EnergyReduceLayer(**params)))
+
+    assert len({signature(), signature(atomic_scale=2.), signature(molecular_shift=2.),
+                signature(atomic_scale=2., molecular_shift=2.)}) == 4
+    assert signature(atomic_scale=2.) == signature(atomic_scale=3.)
+
+
+def test_reduction_rounds_after_the_shift():
+    fields = dict(Ea=torch.tensor([2**24, 1.], dtype=torch.float32), N=[2], batch_seg=None)
+    params = dict(molecular_shift=-(2**24))
+    assert EnergyReduceLayer(**params).get_output(**fields)["E"].item() == 0.
+    energy = EnergyReduceLayer("float64", **params).get_output(**fields)["E"]
+    assert energy.dtype == torch.float32 and energy.item() == 1.
+    precise = EnergyReduceLayer(atomic_scale=1.0000000001).double()
+    assert precise.atomic_scale.item() == 1.0000000001
+    for key in ("atomic_scale", "molecular_shift"):
+        for invalid in (False, [1.], float("nan"), float("inf"), "1"):
+            with pytest.raises(ValueError, match=key):
+                EnergyReduceLayer(**{key: invalid})
+
+
 def test_atomic_affine_computes_heads_in_stable_order():
     layer = AtomicAffineLayer(1)
     data = _batch()

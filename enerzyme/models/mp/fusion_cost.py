@@ -226,6 +226,12 @@ def program_signature(model):
                  if getattr(layer, "include_affines", 0)]
         if spans:
             signature["include_affines"] = spans
+    # Adding a pre-sum scale or post-sum shift changes the program even
+    # though the layer types, parameter shapes and schedule are identical.
+    calibration = [path for path, _ in model.named_buffers()
+                   if path.rsplit(".", 1)[-1] in ("atomic_scale", "molecular_shift")]
+    if calibration:
+        signature["energy_calibration"] = calibration
     stages = getattr(model, "block_recipe", {}).get("stages")
     if stages:
         # A graph can run on different native owners or use different slices

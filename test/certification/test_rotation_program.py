@@ -254,6 +254,11 @@ def test_reject_bad_chart_external_fields_and_unsupported_inputs(monkeypatch):
         with pytest.raises(ValueError, match="external"):
             evaluate(model, dict(data, edge_rot_mat=torch.eye(3)))
         with monkeypatch.context() as patch:
+            # The orbit interpreter assumes an unscaled sum.
+            patch.setattr(model.post_sequence[-2], "atomic_scale", torch.tensor(2., dtype=torch.double))
+            with pytest.raises(ValueError, match="plain atom sum"):
+                evaluate(model, data)
+        with monkeypatch.context() as patch:
             from enerzyme.certification._orbit.inputs import Graph
 
             patch.setitem(model.recipe_spec["sphere"], "edge_sign", 1)

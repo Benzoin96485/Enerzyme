@@ -159,6 +159,43 @@ Layer ordering matters
 7. Optional ensemble statistics
 8. Analytic forces via autograd (:code:`Force`)
 
+Predicting an energy with a fixed reference
+---------------------------------------------
+
+``EnergyReduce`` accepts two optional constants. For a learned atomic
+output :math:`e_i` (``Ea``), other atomic contributions :math:`u_{ki}`
+(fields such as ``E_zbl_a``), and a structure :math:`b`, it returns
+
+.. math::
+
+   \tilde e_i = s e_i + \sum_k u_{ki},\qquad
+   E_b = m + \sum_{i\in b}\tilde e_i,\qquad
+   F_j = -\nabla_{R_j} E_b.
+
+The returned ``Ea`` contains :math:`\tilde e_i`. The scale :math:`s`
+(``atomic_scale``) applies only to the incoming ``Ea``. The offset
+:math:`m` (``molecular_shift``) is added once per structure and output
+channel. It leaves forces unchanged. A nonzero offset breaks additivity
+when two independent structures are represented as one. Reserve it for
+weights fitted with that convention. Use ``AtomicAffine`` for reference
+energies per element.
+
+.. code-block:: yaml
+
+   - name: EnergyReduce
+     params:
+         atomic_scale: 5.807830333709717
+         molecular_shift: -406737.53125
+   - name: Force
+
+These constants reproduce the published TorchMD-ET aspirin convention.
+Omitting both preserves the original sum and checkpoint layout. Explicit
+constants are fixed scalar buffers. With ``accumulation_precision: float64``
+the reduction also evaluates the scaling and shift in double precision
+before casting the result. A large offset can still hide a small residual
+on the final cast. If the layer already produces the target units, leave
+the assessment scale and shift at their defaults.
+
 Shared :code:`build_params`
 ---------------------------
 

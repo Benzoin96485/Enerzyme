@@ -9,17 +9,34 @@ from ..mp.ops.scatter import validate_accumulation_precision
 from ..mp.precision_regions import bind_affines
 
 
+def _fixed_scalar(name, value):
+    if value is None:
+        return None
+    if type(value) not in (float, int) or not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite real scalar.")
+    # Preserve YAML precision until the model is cast. A zero-dimensional
+    # tensor follows the dtype of the energy rows in ordinary arithmetic.
+    return torch.tensor(value, dtype=torch.float64)
+
+
 class EnergyReduceLayer(BaseFFLayer):
-    """Sum atomic terms and structures, optionally accumulating both in FP64."""
+    """Scale Ea, add physical terms, sum by structure and add a fixed offset.
+
+    Optional FP64 accumulation includes both constants before the final cast.
+    The molecular offset is never distributed over atoms.
+    """
 
     accumulation_precision = "native"
     include_affines = 0
 
     def __init__(self, accumulation_precision: str = "native", include_affines: int = 0,
-                 built_layers=None) -> None:
+                 built_layers=None, *, atomic_scale: float | None = None,
+                 molecular_shift: float | None = None) -> None:
         super().__init__(input_fields={"Ea", "batch_seg", "Za", "N"}, output_fields={"E", "Ea"})
         self.accumulation_precision = validate_accumulation_precision(accumulation_precision)
         bind_affines(built_layers, self, "Ea", include_affines)
+        self.register_buffer("atomic_scale", _fixed_scalar("atomic_scale", atomic_scale))
+        self.register_buffer("molecular_shift", _fixed_scalar("molecular_shift", molecular_shift))
 
     def get_relevant_input_fields(self, net_input_fields: Set[str]) -> Set[str]:
         relevant_input_fields = set()
@@ -34,6 +51,10 @@ class EnergyReduceLayer(BaseFFLayer):
         dtype = self._public_dtype.dtype if hasattr(self, "_public_dtype") else Ea.dtype
         if promote:
             Ea = Ea.double()
+        # Older serialized modules predate the two optional buffers.
+        scale = getattr(self, "atomic_scale", None)
+        if scale is not None:
+            Ea = Ea * scale
         # Field discovery uses sets. Sum additional physical terms in
         # lexical order so hash randomization cannot change the rounding.
         for k in sorted(relevant_input):
@@ -49,8 +70,11 @@ class EnergyReduceLayer(BaseFFLayer):
                 Ea = Ea + v
         size = batch_size_from_counts(relevant_input.get("N"))
         total = structure_sum(Ea, relevant_input["batch_seg"], size)
+        shift = getattr(self, "molecular_shift", None)
+        if shift is not None:
+            total = total + shift
         if promote:
-            # Round only after summing all atoms, including physical terms.
+            # Round after the molecular shift, including all physical terms.
             return {"E": total.to(dtype), "Ea": Ea.to(dtype)}
         return {"E": total, "Ea": Ea}
 

@@ -40,17 +40,19 @@ def gated_head(l2):
     return dict(name="EquivariantScalar", params={"include_l2": l2, "keep_terminal_gate": True})
 
 
-def build(name, backend="recipe", *, release=False):
+def build(name, backend="recipe", *, release=None):
     if name not in ("et", "visnet"):
         raise ValueError(name)
     params, layers = default_params(name)
     params["block_backend"] = backend
     if name == "visnet":
         params["max_Za"] = 99  # upstream max_z is a table length
-    elif release:
+    elif release is not None:
         params["max_Za"] = 99
         core, = (x for x in layers if x["name"] == "Core")
         core["params"].update(neighbor_embedding=False, vector_cutoff=False)
+        reducer, = (x for x in layers if x["name"] == "EnergyReduce")
+        reducer["params"] = release
     head, = (i for i, layer in enumerate(layers) if layer["name"] == "SimpleReadout")
     layers[head] = gated_head(name == "visnet")
     return build_model(name, layers, params, verbose=0)
@@ -80,6 +82,8 @@ def reference(name):
 def _group(name, k):
     if k.startswith("pre_sequence.2."):
         return ("0.distance_expansion." + k.split(".")[-1],)
+    if k in ("post_sequence.1.atomic_scale", "post_sequence.1.molecular_shift"):
+        return (k.split(".")[-1],)
     if k.startswith("post_sequence."):
         _, _, _, layer, module, *tail = k.split(".")
         stem = f"1.output_network.{layer}."

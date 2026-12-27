@@ -256,6 +256,22 @@ class _AxisTerm(L.BaseFFLayer):
         return {next(iter(self._output_fields)): Ra[:, 0]}
 
 
+def test_structure_calibration_accepts_only_fixed_scalar_buffers():
+    model = _model()
+    reduce = L.EnergyReduceLayer(atomic_scale=-0.125, molecular_shift=-2.)
+    model.post_sequence[-2] = reduce
+    for action in ("rotation", "permutation", "translation"):
+        require_symmetry(analyze_symmetry(model), action)
+    # A value per atom could distinguish permutations in a fixed size batch.
+    reduce.atomic_scale = torch.tensor([1., 2.])
+    with pytest.raises(ValueError, match="EnergyReduce"):
+        require_symmetry(analyze_symmetry(model), "permutation")
+    reduce.atomic_scale = torch.tensor(1.)
+    reduce.molecular_shift = torch.tensor(float("inf"))
+    with pytest.raises(ValueError, match="EnergyReduce"):
+        require_symmetry(analyze_symmetry(model), "rotation")
+
+
 def test_first_call_dynamic_energy_inputs_and_mode_guards():
     model = _model()
     term = _AxisTerm("E_lab_a")

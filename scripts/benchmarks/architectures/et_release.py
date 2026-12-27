@@ -9,7 +9,6 @@ import torch
 from torch import nn
 import yaml
 
-from enerzyme.models.layers._base_layer import BaseFFLayer
 from . import references, vector_reference as vector
 
 ZIP_SHA256 = "2d1ef3f2783bca05b6281ea3524736a3f6d76b26ba1fcc8c416bbfabddb83ee5"
@@ -50,18 +49,6 @@ def extract(archive):
     return data["hyper_parameters"], data["state_dict"]
 
 
-class _Affine(BaseFFLayer):
-    """The publisher scales Ea before reduction, then shifts each E once."""
-    def __init__(self, key, constant):
-        super().__init__(input_fields={key}, output_fields={key})
-        self.key = key
-        self.register_buffer("constant", constant.detach().clone())
-
-    def get_output(self, **values):
-        y = values[self.key]
-        return {self.key: y * self.constant if self.key == "Ea" else y + self.constant}
-
-
 class AspirinRelease:
     """Reproduce the publisher's scale before reduction and its offset afterwards."""
 
@@ -96,11 +83,12 @@ class AspirinRelease:
 
     @staticmethod
     def convert(ref, backend):
-        net = vector.build("et", backend, release=True).to(ref.mean)
+        constants = {"atomic_scale": ref.std.reshape(()), "molecular_shift": ref.mean.reshape(())}
+        net = vector.build("et", backend, release={k: float(v) for k, v in constants.items()}).to(ref.mean)
         pair = nn.ModuleList([ref.representation_model, ref.output_model])
+        for k, v in constants.items():
+            pair.register_buffer(k, v)
         convert_gradients = vector.transfer("et", pair, net)
-        net.post_sequence.insert(1, _Affine("Ea", ref.std))
-        net.post_sequence.insert(3, _Affine("E", ref.mean))
 
         def pullback(grads):
             labels = ("representation_model", "output_model")

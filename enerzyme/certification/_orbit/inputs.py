@@ -87,6 +87,7 @@ def _layers(model, *, coordinates=False):
             and (readout.feature_irreps is None or
                  Irreps(readout.feature_irreps).simplify() == Irreps(f"{readout.head.weight.shape[1]}x0e"))
             and readout.head.shallow_ensemble_size == 1 and not reduce.include_affines
+            and getattr(reduce, "atomic_scale", None) is None and getattr(reduce, "molecular_shift", None) is None
             and reduce.accumulation_precision == "native", "Expected one affine readout and plain atom sum.")
     return basis, atoms, readout.head
 

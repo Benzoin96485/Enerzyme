@@ -97,7 +97,7 @@ _RULES = {
     "stress": "Differentiate the final energy under a common right deformation of positions, lattice and "
               "image vectors. Divide by absolute volume. The derivative transforms by conjugation.",
     "dispersion": "Scalar pair kernels of distances, species and optional scalar charges or volumes reindex.",
-    "energy": "Add all active atomic energy terms, then sum over each molecule by reindexing.",
+    "energy": "A scalar scale on Ea, the sum of atomic energy terms by molecule and a scalar offset preserve invariance.",
     "force": "The negative coordinate gradient of invariant energy transforms by the orthogonal action and atom permutation.",
 }
 
@@ -588,6 +588,13 @@ def _layer_rule(layer):
         return None
     if rule == "affine" and not layer._output_fields <= {"Ea", "Qa"}:
         return None
+    if rule == "energy":
+        for key in ("atomic_scale", "molecular_shift"):
+            value = getattr(layer, key, None)
+            if value is not None and (type(value) is not torch.Tensor or value.ndim != 0
+                                      or value.requires_grad or not value.is_floating_point()
+                                      or not torch.isfinite(value).item()):
+                return None
     if rule == "force" and layer._input_fields != {"E", "Ra"}:
         return None
     if rule == "ewald" and any(k in vars(layer) for k in ("_lattices", "_sites_and_modes", "_reciprocal_graph")):
