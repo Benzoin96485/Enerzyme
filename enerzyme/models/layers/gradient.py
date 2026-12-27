@@ -10,6 +10,7 @@ def _terminal_force(model, trailing=0):
     from ..mp.nn.guards import can_inline
 
     if (not isinstance(model, BaseFFCore) or not can_inline(model)
+            or type(model).__call__ is not BaseFFCore.__call__
             or getattr(model.forward, "__func__", None) is not BaseFFCore.forward
             or getattr(model._run_layers, "__func__", None) is not BaseFFCore._run_layers
             or getattr(model._execute_layers, "__func__", None) is not BaseFFCore._execute_layers
@@ -24,6 +25,37 @@ def _terminal_force(model, trailing=0):
                                              "_coordinate_vjp", "reduce_mean_force"))):
         return None
     return layer
+
+
+def single_force_output(model, net_input):
+    """Consume a terminal energy derivative for inference with no later backward.
+
+    A regular model call keeps the energy graph for later differentiation.
+    Here the last force computation may release saved activations as it
+    traverses the graph. Call the model again for any further derivatives.
+    """
+    if (torch.compiler.is_compiling() or model.training or not torch.is_grad_enabled()
+            or type(net_input) is not dict):
+        return model(net_input)
+    from .compiled_grad import has_module_hooks
+
+    force = _terminal_force(model)
+    # Observers of earlier layers may keep an energy for another derivative.
+    if force is None or has_module_hooks(model):
+        return model(net_input)
+
+    def finish(data):
+        # A custom Core can change the output mapping or append another head.
+        if model.training or _terminal_force(model) is not force:
+            return NotImplemented
+        energy, positions = data["E"], data["Ra"]
+        if (energy.ndim > 1 or not energy.requires_grad
+                or torch.is_autocast_enabled(positions.device.type)):
+            return force(data)
+        forces = force._coordinate_vjp(energy.sum(), positions, retain_graph=False)
+        return dict(data, E=energy.detach(), Fa=forces)
+
+    return model(net_input, _readout=(force, len(model.post_sequence) - 1, finish))
 
 
 def molecular_dynamics_output(model, net_input, *, mean_forces):
@@ -43,7 +75,7 @@ def molecular_dynamics_output(model, net_input, *, mean_forces):
         return model(net_input)
     force = _terminal_force(model, trailing=1)
     if force is None:
-        return model(net_input)
+        return single_force_output(model, net_input)
     from ..mp.nn.guards import can_inline
 
     reduce = model.post_sequence[-1]
@@ -95,11 +127,11 @@ class ForceLayer(BaseFFLayer):
                 return self._coordinate_vjp(energy, Ra)
         return self._coordinate_vjp(energy, Ra)
 
-    def _coordinate_vjp(self, energy: Tensor, Ra: Tensor) -> Tensor:
+    def _coordinate_vjp(self, energy: Tensor, Ra: Tensor, retain_graph: bool = True) -> Tensor:
         coordinate_grad = grad(
             energy,
             Ra,
-            retain_graph=True,
+            retain_graph=retain_graph,
             create_graph=self.training,
             allow_unused=True,
         )[0]

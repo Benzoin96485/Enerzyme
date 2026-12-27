@@ -363,10 +363,14 @@ class RadiusGraphReplay(_RadiusReplay):
     """
 
     def _capture(self, batch):
-        self._record(lambda: self._model(dict(batch)))
+        from ..layers.gradient import single_force_output
+
+        self._record(lambda: single_force_output(self._model, dict(batch)))
 
     def _fallback(self, batch):
-        out = self._model(batch)
+        from ..layers.gradient import single_force_output
+
+        out = single_force_output(self._model, batch)
         return out["E"].detach(), out["Fa"].detach()
 
     def __call__(self, positions, idx_i, idx_j, offsets=None):

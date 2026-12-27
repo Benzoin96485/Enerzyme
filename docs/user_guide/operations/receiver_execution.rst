@@ -352,6 +352,15 @@ same length unit as positions, and a consistent device and dtype.
                                batch.get("offsets"))
    print(replay.hits, replay.misses)
 
+In an energy-and-force evaluation the last scalar force readout can
+free saved activations during the coordinate derivative. Ordinary
+model calls still allow another backward through the energy. The ASE
+and radius replay paths can consume a single derivative when the
+model is in evaluation mode and there are no observing hooks.
+Additional heads, ensemble energies, custom force layers and autocast
+retain their original readout behavior. A joint stress request uses
+its own derivative path.
+
 This records a private frozen snapshot. Changing the original weights
 requires a new capture. Keep the species, order, number of atoms, image
 convention and arithmetic settings fixed. Serialize calls on one stream

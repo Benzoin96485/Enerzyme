@@ -355,7 +355,9 @@ class BaseFFCore(BaseFFModule):
                 # An explicitly requested readout can combine a terminal
                 # derivative with its consumers (ensemble mean or stress).
                 if _readout is not None and layer is _readout[0] and position == _readout[1]:
-                    return _readout[2](net_output)
+                    result = _readout[2](net_output)
+                    if result is not NotImplemented:
+                        return result
                 net_output = plan.invoke(self, layer, net_output) if adaptive else layer(net_output)
         return net_output
     
