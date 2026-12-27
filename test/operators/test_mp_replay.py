@@ -18,6 +18,64 @@ class _Quadratic(EnergyForceReplay):
         return {"E": energy, "Fa": force}
 
 
+def test_shared_weight_snapshot_isolated_bindings_and_live_versions():
+    from enerzyme.models.mp.replay import _shared_snapshot
+
+    model = torch.nn.Linear(3, 3).requires_grad_(False).eval()
+    model.other = model.weight
+    model.register_buffer("scale", torch.ones(1))
+    copy, verify = _shared_snapshot(model)
+    assert copy.weight is copy.other and copy.weight is not model.weight
+    assert copy.weight.data_ptr() == model.weight.data_ptr()
+    assert copy.scale.data_ptr() != model.scale.data_ptr()
+    original = copy.weight.clone()
+    model.weight = torch.nn.Parameter(torch.randn(3, 3))
+    model.scale.zero_()
+    verify()
+    torch.testing.assert_close(copy.weight, original)
+    assert copy.scale.item() == 1
+    model.other.detach().add_(1)
+    with pytest.raises(ValueError, match="Shared frozen weights"):
+        verify()
+
+
+@pytest.mark.parametrize("embedding", (torch.nn.Embedding, torch.nn.EmbeddingBag))
+def test_read_only_snapshot_rejects_renormalizing_lookup_before_warmup(embedding):
+    from enerzyme.models.mp.replay import _shared_snapshot
+
+    model = embedding(8, 4, max_norm=1.).eval().requires_grad_(False)
+    model.weight.fill_(2.)
+    with pytest.raises(ValueError, match="max_norm"):
+        _shared_snapshot(model)
+    assert (model.weight == 2.).all()
+
+
+def test_shared_snapshot_cannot_conflate_a_buffer_with_a_parameter():
+    from enerzyme.models.mp.replay import _shared_snapshot
+
+    model = torch.nn.Linear(2, 3).eval().requires_grad_(False)
+    model.register_buffer("cache", model.weight)
+    with pytest.raises(ValueError, match="registered as buffers"):
+        _shared_snapshot(model)
+
+
+def test_shared_snapshot_checks_even_changes_to_underlying_allocation():
+    from enerzyme.models.mp.replay import _shared_snapshot
+
+    model = torch.nn.Linear(3, 2)
+    with pytest.raises(ValueError, match="frozen parameters"):
+        _shared_snapshot(model)
+    with torch.inference_mode():
+        unversioned = torch.nn.Linear(3, 2).requires_grad_(False)
+    with pytest.raises(ValueError, match="version counters"):
+        _shared_snapshot(unversioned)
+    _, check = _shared_snapshot(model.requires_grad_(False))
+    storage = model.weight.untyped_storage()
+    storage.resize_(storage.nbytes() * 2)
+    with pytest.raises(ValueError, match="Shared frozen weights"):
+        check()
+
+
 def test_replay_rejects_cpu_positions():
     with pytest.raises(ValueError, match="CUDA positions"):
         _Quadratic(torch.zeros(2, 3))

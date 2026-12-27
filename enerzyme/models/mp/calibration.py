@@ -16,12 +16,15 @@ from .fusion_cost import (
 )
 
 
-def _copy_model(model):
+def _copy_model(model, *, parameters=None):
     # Scripted functions (e.g. e3nn's spherical harmonics) are stateless,
-    # like Python functions, but reject pickling. Modules, parameters and
-    # buffers must still be copied for isolated FP64 and timing runs.
+    # like Python functions, but reject pickling. Only an explicitly
+    # shared frozen replay supplies replacement parameter slots. All
+    # calibration, training and reference copies remain isolated.
     functions = {id(value): value for layer in model.modules() for value in vars(layer).values()
                  if isinstance(value, torch.jit.ScriptFunction)}
+    if parameters is not None:
+        functions.update(parameters)
     return copy.deepcopy(model, functions)
 
 

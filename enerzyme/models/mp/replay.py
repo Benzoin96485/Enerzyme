@@ -132,12 +132,47 @@ def _check_parameter_hooks(params):
         raise ValueError("Remove parameter gradient hooks before training replay.")
 
 
+def _shared_snapshot(model):
+    """Own module state and buffers but borrow versioned, read-only weight storage."""
+    from .calibration import _copy_model
+
+    params = tuple(model.parameters())
+    if not params or any(type(t) is not torch.nn.Parameter or t.requires_grad or t.is_inference()
+                         or t.layout != torch.strided or t.is_meta for t in params):
+        raise ValueError("Sharing requires ordinary frozen parameters with version counters.")
+    # max_norm renormalizes weights even in eval mode. Reject it before
+    # warmup can change the source. A parameter registered as a buffer would
+    # also bypass the private buffer copy through deepcopy's memo.
+    if any(isinstance(layer, (torch.nn.Embedding, torch.nn.EmbeddingBag)) and layer.max_norm is not None
+           for layer in model.modules()):
+        raise ValueError("Embedding max_norm writes to shared weights during forward.")
+    # A detached alias has its own metadata. Replacing a source parameter
+    # cannot redirect the pointers already embedded in the CUDA graph.
+    aliases = {id(t): torch.nn.Parameter(t.detach(), requires_grad=False) for t in params}
+    if any(id(t) in aliases for t in model.buffers()):
+        raise ValueError("Shared parameters cannot also be registered as buffers.")
+    bindings = tuple((t, t._version, t.data_ptr(), t.untyped_storage().nbytes()) for t in aliases.values())
+    snapshot = _copy_model(model, parameters=aliases)
+    if tuple(map(id, snapshot.parameters())) != tuple(map(id, aliases.values())):
+        raise ValueError("Cannot verify shared parameter bindings on the copy.")
+
+    def check():
+        # A packed projection or a basis table may outlive the value from
+        # which it was derived. Check even when this frame will retry eagerly.
+        for t, version, ptr, size in bindings:
+            if t._version != version or t.untyped_storage().nbytes() != size or t.data_ptr() != ptr:
+                raise ValueError("Shared frozen weights changed. Capture a new graph.")
+
+    check()
+    return snapshot, check
+
+
 class _RadiusReplay(EnergyForceReplay):
     """Guard the geometry and keep capture and eager retries on the same model."""
 
     _training = False
 
-    def __init__(self, model, batch, *, edge_capacity=None):
+    def __init__(self, model, batch, *, edge_capacity=None, share_frozen_weights=False):
         from ..layers.geometry import RangeSeparationLayer
         from ..layers.gradient import ForceLayer
         from .calibration import _copy_model
@@ -175,7 +210,13 @@ class _RadiusReplay(EnergyForceReplay):
             raise ValueError("Supply contiguous batch segments consistent with N.")
         if self._training:
             _check_parameter_hooks(model.parameters())
-        self._model = _copy_model(model)
+        self._check_weights = None
+        if type(share_frozen_weights) is not bool or (share_frozen_weights and self._training):
+            raise ValueError("Weight sharing is an explicit frozen inference option.")
+        if share_frozen_weights:
+            self._model, self._check_weights = _shared_snapshot(model)
+        else:
+            self._model = _copy_model(model)
         if not self._training:
             self._model.requires_grad_(False)
         original = getattr(self._model, "layer_plan", None)
@@ -237,6 +278,8 @@ class _RadiusReplay(EnergyForceReplay):
         try:
             with _fixed_execution((pos.device, pos.dtype), models=(self._model,)):
                 self._capture(dict(self._static, Ra=pos, **self._buffers))
+            if self._check_weights is not None:
+                self._check_weights()
             if self._variable and schedule.calls != schedule.expected:
                 raise ValueError("A block bypassed the checked receiver schedule.")
         finally:
@@ -274,6 +317,8 @@ class _RadiusReplay(EnergyForceReplay):
 
     def _dispatch(self, positions, idx_i, idx_j, offsets):
         self._check(positions)
+        if self._check_weights is not None:
+            self._check_weights()
         if (self._settings() != self._precision
                 or torch.is_inference_mode_enabled() or torch.is_autocast_enabled("cuda")):
             raise ValueError("Use the captured arithmetic without inference mode or autocast.")
@@ -288,7 +333,10 @@ class _RadiusReplay(EnergyForceReplay):
         self.misses += 1
         with torch.enable_grad():
             x = positions.detach().requires_grad_()
-            return self._fallback(dict(self._static, Ra=x, **pairs))
+            result = self._fallback(dict(self._static, Ra=x, **pairs))
+        if self._check_weights is not None:
+            self._check_weights()
+        return result
 
 
 class RadiusGraphReplay(_RadiusReplay):
@@ -301,6 +349,14 @@ class RadiusGraphReplay(_RadiusReplay):
     the same snapshot. Supply `edge_capacity` for a checked receiver program
     to redirect inactive rows into a separate receiver. This keeps every
     physical attention denominator and mean unchanged.
+
+    By default the snapshot owns all its weights. Set share_frozen_weights
+    only for a read-only source with requires_grad disabled. Its parameter
+    storage must stay immutable, including between calls. In-place version
+    changes require recapture. Never write through .data, foreign memory or
+    an alias without a shared version counter. All operators, including
+    custom forwards and hooks, must leave parameters untouched during
+    capture and execution. The guard detects changes but cannot undo them.
 
     Only capture-safe, deterministic-in-eval operators are supported. Run
     outside inference mode and autocast. Serialize calls on the same stream.
@@ -325,10 +381,11 @@ class PeriodicStressReplay(_RadiusReplay):
     edge_capacity, changing the edge count or cutoff mask retries eagerly.
     With a capacity, the verified receiver schedule isolates padding from
     all physical sums, including derivatives through image displacements.
-    Serialize calls on a single stream as for RadiusGraphReplay.
+    The read-only share_frozen_weights option and single-stream contract
+    are the same as for RadiusGraphReplay.
     """
 
-    def __init__(self, model, batch, *, edge_capacity=None):
+    def __init__(self, model, batch, *, edge_capacity=None, share_frozen_weights=False):
         from .stress import _validate_stress_batch
 
         _validate_stress_batch(batch)
@@ -336,7 +393,7 @@ class PeriodicStressReplay(_RadiusReplay):
         self._cell = fields.pop("cell").detach().clone().requires_grad_()
         pbc = fields.pop("pbc", None)
         self._periodic = {} if pbc is None else {"pbc": torch.as_tensor(pbc, device=self._cell.device).clone()}
-        super().__init__(model, fields, edge_capacity=edge_capacity)
+        super().__init__(model, fields, edge_capacity=edge_capacity, share_frozen_weights=share_frozen_weights)
 
     def _capture(self, batch):
         from .stress import _stress_output

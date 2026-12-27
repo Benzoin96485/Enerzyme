@@ -309,6 +309,29 @@ def test_periodic_capacity_survives_image_changes_and_retries(name):
         check(dict(first, Ra=first["Ra"] * .94, cell=first["cell"] * .94, offsets=first["offsets"] * .94), True)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA")
+def test_periodic_readonly_sharing_guards_both_hits_and_retries():
+    from enerzyme.models.mp.replay import PeriodicStressReplay
+
+    model = _periodic_recipe("painn", "cuda", torch.double)
+    fields = batch("cuda")
+    shared = PeriodicStressReplay(model, fields, share_frozen_weights=True)
+    private = PeriodicStressReplay(model, fields)
+    args = tuple(fields[k] for k in ("Ra", "idx_i", "idx_j", "offsets", "cell"))
+    value = private(*args)
+    torch.testing.assert_close(shared(*args), value)
+    short = (args[0], *(x[:4] for x in args[1:4]), args[-1])
+    torch.testing.assert_close(shared(*short), private(*short))
+    assert (shared.hits, shared.misses) == (1, 1)
+
+    next(model.parameters()).zero_()
+    for query in (args, short):
+        with pytest.raises(ValueError, match="Shared frozen weights"):
+            shared(*query)
+    assert (shared.hits, shared.misses) == (1, 1)
+    torch.testing.assert_close(private(*args), value)
+
+
 @pytest.mark.parametrize("device", DEVICES)
 def test_calibration_differentiates_supervised_stress_in_model_units(device):
     from enerzyme.models.mp.calibration import _step_timer
