@@ -30,6 +30,7 @@ _REPEATED = {
     **{f"fp64_{k}": (f"fp64_repeat_{k}", f"unstable_fp64_{k}") for k in ("E", "Fa", "stress")},
 }
 _POSE_LIMITS = tuple(prefix + field for prefix in ("fp64_", "fp64_repeat_") for field in ("E", "Fa", "stress"))
+_WARMUP = 3
 _LABEL_METRICS = {"energy_mae_per_atom": "E", "force_mae": "Fa", "stress_mae": "stress"}
 _LIMITS = {
     "Labels": tuple(_LABEL_METRICS),
@@ -750,13 +751,16 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 rows = {}
                 for enabled in ((False, True) if checked % 2 else (True, False)):
                     with md_inference_kernels(enabled):
-                        rows[enabled] = _measure(model, graph, "frozen", repeats, compact=True, stress=stress)
+                        rows[enabled] = _measure(
+                            model, graph, "frozen", repeats, _WARMUP, compact=True, stress=stress
+                        )
                 timings.append(dict(frame=index, **rows[True], disabled=rows[False]))
             else:
                 net = _benchmark_copy(model, mode) if mode == "train" else model
                 try:
-                    timings.append(dict(**ids, **_measure(net, inputs_step, mode, repeats, compact=True,
-                                                        terms=terms, stress=stress)))
+                    measured = _measure(net, inputs_step, mode, repeats, _WARMUP, compact=True,
+                                        terms=terms, stress=stress)
+                    timings.append(dict(**ids, **measured))
                 except NonfiniteTraining as exc:
                     gradient_issue = dict(**ids, failure=dict(exc.witness, phase="timing"))
                     timings.clear()
@@ -847,7 +851,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     if train_batch_size > 1:
         result["train_batch_size"] = train_batch_size
     if timings and len(timings) * train_batch_size == checked:
-        result["timing"] = dict(mode=mode, repeats=repeats, graphs=timings)
+        result["timing"] = dict(mode=mode, warmup=_WARMUP, repeats=repeats, graphs=timings)
         if mode == "md":
             ratios = (row["disabled"]["median_ms"] / row["median_ms"] for row in timings)
             result["timing"]["median_speedup"] = median(ratios)
@@ -932,6 +936,59 @@ def _check_limits(limits):
             raise ValueError(f"Unknown metric or invalid upper limit for {key}.")
 
 
+def _timed_frames(sample):
+    return [row.get("frames", [row.get("frame")]) for row in sample.get("timing", {}).get("graphs", ())]
+
+
+def _timing_metrics(sample):
+    """Replay graph medians, including the paired disabled run for MD."""
+    timing = sample["timing"]
+    rows, repeats = timing["graphs"], timing["repeats"]
+    size = sample.get("train_batch_size", 1)
+    if (type(repeats) is not int or repeats < 1 or type(size) is not int or size < 1
+            or not rows or len(rows) * size != sample["checked_frames"]
+            or (size > 1 and timing["mode"] != "train")):
+        raise ValueError("Incomplete timing coverage. Check train_batch_size and controls.")
+    # Older reports saved medians alone and always used three warmups.
+    warmup = timing.get("warmup", 3)
+    if timing["mode"] != sample.get("mode") or type(warmup) is not int or warmup != _WARMUP:
+        raise ValueError("Inconsistent timing mode or warmup.")
+    frames = []
+    md = timing["mode"] == "md"
+    if not isinstance(sample.get("target"), dict) or not sample["target"].get("device"):
+        raise ValueError("Missing timing target.")
+    cuda = sample["target"]["device"] == "cuda"
+    for row, batch in zip(rows, _timed_frames(sample)):
+        if (not isinstance(batch, list) or len(batch) != size or ("frame" in row) != (size == 1)
+                or ("frames" in row) != (size > 1) or any(type(i) is not int or i < 0 for i in batch)):
+            raise ValueError("Invalid timing frame or batch.")
+        frames.extend(batch)
+        if ("disabled" in row) != md:
+            raise ValueError("MD timing needs a disabled control for every frame.")
+        trials = (row, row["disabled"]) if md else (row,)
+        for result in trials:
+            ms, peak = result["median_ms"], result.get("incremental_peak_mib")
+            if (not _finite_number(ms) or ms <= 0 or (peak is not None) != cuda
+                    or cuda and (not _finite_number(peak) or peak < 0)):
+                raise ValueError("Invalid timing or memory observation.")
+            if "warmup" in timing or "samples_ms" in result:
+                times = result.get("samples_ms")
+                if (not isinstance(times, list) or len(times) != repeats
+                        or any(not _finite_number(t) or t <= 0 for t in times) or median(times) != ms):
+                    raise ValueError("Incomplete timing samples or stale median_ms.")
+    selected = sample.get("control_indices")
+    complete = len(frames) == sample["frames"] if selected is None else frames == selected
+    if not complete or frames != sorted(set(frames)):
+        raise ValueError("Timing frames must cover the controls once in dataset order.")
+    if md and (not _finite_number(timing.get("median_speedup"))
+               or timing["median_speedup"] != median(t["disabled"]["median_ms"] / t["median_ms"] for t in rows)):
+        raise ValueError("Stale MD median_speedup.")
+    metrics = dict(median_ms=median(t["median_ms"] for t in rows))
+    if cuda:
+        metrics["incremental_peak_mib"] = max(t["incremental_peak_mib"] for t in rows)
+    return metrics
+
+
 def _verdict(report):
     """Derive the same metrics, coverage and decision from live or archived observations."""
     limits, model = report["limits"], report.get("model", {})
@@ -1013,12 +1070,8 @@ def _verdict(report):
             report.get("graph_radius") is None and boundary.get("input_pair_consumers")
             and "first_noncomplete_graph" in sample):
         missing.append("input_pair_coverage")
-    if timings := sample.get("timing", {}).get("graphs"):
-        if len(timings) * sample.get("train_batch_size", 1) != sample["checked_frames"]:
-            raise ValueError("Incomplete timing coverage. Check train_batch_size and controls.")
-        metrics["median_ms"] = median(t["median_ms"] for t in timings)
-        if timings[0].get("incremental_peak_mib") is not None:
-            metrics["incremental_peak_mib"] = max(t["incremental_peak_mib"] for t in timings)
+    if "timing" in sample:
+        metrics.update(_timing_metrics(sample))
 
     for key, row in sample.get("partial_references", {}).items():
         review.append(_REPEATED[key][1])
@@ -1506,6 +1559,8 @@ def compare_assessments(baseline, candidate):
             raise ValueError("Use the same neighbor swap probes, input cap and target.")
     for r in (baseline, candidate):
         _check_saved_verdict(r)
+    if a.get("timing") and b.get("timing") and _timed_frames(a) != _timed_frames(b):
+        raise ValueError("Use the same timed frames and batch boundaries.")
     if baseline["metrics"].keys() != candidate["metrics"].keys():
         raise ValueError("Missing comparison evidence. Check weights, labels and timing options.")
     # Distinct fits can need distinct conversions. Changing the units of

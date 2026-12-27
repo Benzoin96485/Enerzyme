@@ -521,7 +521,7 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
         elif not all(torch.isfinite(x).all() for x in (energy, forces, *extra, *grads.values())):
             raise ValueError("Non-finite benchmark outputs or gradients.")
         if compact:
-            return dict(median_ms=median, **memory, **evidence)
+            return dict(median_ms=median, samples_ms=samples, **memory, **evidence)
         result = dict(metadata=meta, target=numerical_target(device), mode=mode, seed=seed, warmup=warmup,
                       repeats=repeats, median_ms=median, samples_ms=samples, process_peak_mib=peak, **memory, **evidence,
                       gradients=len(grads), last_energy=energy.flatten().tolist(),

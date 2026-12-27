@@ -1053,6 +1053,17 @@ requires reassessment. Match training effort, units and data provenance
 independently. A speedup on a V100 needs a fresh measurement on another
 GPU. An out-of-memory result is a capacity limit.
 
+For ``--repeats N``, ``sample.timing.graphs`` lists one row per control
+frame or training batch, in dataset order. Each row stores ``samples_ms``
+after three warmups. The reported ``median_ms`` is the median of the
+per-row medians. The comparison rechecks the samples and rejects duplicate
+batches, unmatched frames and stale medians. Earlier files without raw
+timings can still be compared at the level of their saved medians.
+In MD mode, ``disabled`` holds the second measurement on the same frame.
+``median_speedup`` is the median of the paired disabled/enabled ratios.
+Check the spread before interpreting a small difference. Repeated calls
+on the same graph cannot establish performance on unseen inputs.
+
 When the timed model has a fusion policy, compare the selection on
 each graph as well as the elapsed time. The summary counts the final
 warmups on which the policy chose a measured alternative. An empty

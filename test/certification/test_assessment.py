@@ -755,6 +755,56 @@ def test_compare_prevents_cross_target_or_label_rankings():
         compare_assessments(first, new)
 
 
+def test_timing_medians_cover_each_requested_batch_once():
+    from statistics import median
+
+    report = assess(EXAMPLE, dataset=[WATER] * 5, all_frames=True, control_indices=[4, 0, 1, 3],
+                    mode="train", train_batch_size=2, repeats=2)
+    timing = report["sample"]["timing"]
+    assert timing["warmup"] == 3
+    assert [t["frames"] for t in timing["graphs"]] == [[0, 1], [3, 4]]
+    for t in timing["graphs"]:
+        assert len(t["samples_ms"]) == 2 and median(t["samples_ms"]) == t["median_ms"]
+
+    stale = deepcopy(report)
+    rows = stale["sample"]["timing"]["graphs"]
+    fast = min(rows, key=lambda r: r["median_ms"])
+    rows[:] = [fast, fast]
+    stale["metrics"]["median_ms"] = fast["median_ms"]
+    with pytest.raises(ValueError, match="Timing frames"):
+        compare_assessments(report, stale)
+    rows[:] = deepcopy(timing["graphs"])
+    rows[1]["samples_ms"].pop()
+    with pytest.raises(ValueError, match="timing samples"):
+        compare_assessments(report, stale)
+    rows[1]["samples_ms"] = [rows[1]["median_ms"] * 2] * 2
+    with pytest.raises(ValueError, match="stale median_ms"):
+        compare_assessments(stale, stale)
+
+    old = deepcopy(report)
+    earlier = old["sample"]["timing"]
+    del earlier["warmup"]
+    for row in earlier["graphs"]:
+        del row["samples_ms"]
+    assert compare_assessments(old, report)["candidate_minus_baseline"]["median_ms"] == 0.
+    earlier["graphs"][1]["frames"] = [2, 3]
+    with pytest.raises(ValueError, match="Timing frames"):
+        compare_assessments(old, old)
+
+
+def test_timing_compares_ids_even_when_all_frames_are_measured():
+    report = assess(EXAMPLE, dataset=[WATER] * 4, indices=[1, 3], repeats=1)
+    stale = deepcopy(report)
+    stale["sample"]["timing"]["graphs"][1]["frame"] = 2
+    with pytest.raises(ValueError, match="same timed frames"):
+        compare_assessments(report, stale)
+    for value in (1., -1., float("nan"), False):
+        stale = deepcopy(report)
+        stale["sample"]["timing"]["graphs"][1]["incremental_peak_mib"] = value
+        with pytest.raises(ValueError, match="memory observation"):
+            compare_assessments(stale, stale)
+
+
 def test_saved_comparisons_recheck_verdict_and_match_real_inputs():
     report = assess(EXAMPLE, dataset=dict(WATER, E=.1), dtype=torch.float32, reference_device="cpu", repeats=1,
                     limits={"symmetry_Fa": 1.})
@@ -1946,6 +1996,14 @@ def test_md_kernel_comparison_is_same_device_and_budgeted(monkeypatch):
     assert row["frame"] == 1 and row["disabled"]["median_ms"] > 0
     assert sample["timing"]["median_speedup"] == row["disabled"]["median_ms"] / row["median_ms"]
     assert sample["kernel_dispatch"] == "untraced"
+    stale = deepcopy(report)
+    stale["sample"]["timing"]["median_speedup"] *= 2
+    with pytest.raises(ValueError, match="median_speedup"):
+        compare_assessments(report, stale)
+    stale = deepcopy(report)
+    stale["sample"]["timing"]["graphs"][0]["disabled"]["samples_ms"] = []
+    with pytest.raises(ValueError, match="timing samples"):
+        compare_assessments(report, stale)
     for ratio, interpretation in ((.8, "enabled slower"), (1., "tie"), (1.2, "enabled faster")):
         sample["timing"]["median_speedup"] = ratio
         text = assessment._summary(report)
