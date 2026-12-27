@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 
 from ._smooth_cuda import derivatives, smooth, supported
-from .triton_support import LAUNCH_ERRORS, resolve_neg, row_input, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, row_input, toolchain_unavailable
 
 
 @triton.jit
@@ -51,6 +51,8 @@ _failed = set()
 
 
 def _launch(mode, x, w, slope, g=None, a=None, b=None):
+    if mode and is_batched(g, a, b):
+        return None
     n, heads, dim = x.shape
     key = x.device, x.dtype, heads, dim, slope
     if key in _failed:

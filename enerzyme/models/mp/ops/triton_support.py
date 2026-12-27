@@ -1,6 +1,8 @@
 """Tensor storage and launch guards for optional Triton kernels."""
 import subprocess
 
+import torch
+
 from ..nn.md_kernels import compiler_unavailable
 
 try:
@@ -12,6 +14,16 @@ else:
 
 _BUILD_ERRORS = (subprocess.CalledProcessError, FileNotFoundError, ImportError)
 LAUNCH_ERRORS = TRITON_ERRORS + _BUILD_ERRORS + (AssertionError, RuntimeError)
+
+
+def is_batched(*values):
+    """Legacy batched VJPs can arrive after an ordinary unbatched forward.
+
+    A vmap wrapper has no storage for the raw CUDA kernel to read.
+    """
+    return torch._C._are_functorch_transforms_active() or any(
+        torch._C._functorch.is_legacy_batchedtensor(t) for t in values if t is not None
+    )
 
 
 def resolve_neg(*values, contiguous=False):

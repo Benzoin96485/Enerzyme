@@ -11,7 +11,7 @@ import torch
 import triton
 import triton.language as tl
 
-from .triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, toolchain_unavailable
 
 
 @triton.jit
@@ -66,11 +66,20 @@ def _grad(z, b, g, bias):
     return dz
 
 
-def _native_vjp(z, b, g):
+def _halves(z, b):
     a, r = z.chunk(2, dim=-1)
-    a = torch.cat((a[:1] + b, a[1:]))
+    return torch.cat((a[:1] + b, a[1:])), r
+
+
+def _native_vjp(z, b, g):
+    a, r = _halves(z, b)
     scales = torch.cat([v.expand(2 * ell + 1, -1, -1) for ell, v in enumerate(g.chunk(3, -1))])
     return torch.cat((r * scales, a * scales), -1)
+
+
+def _native_db(z, g):
+    h = z.shape[-1] // 2
+    return (z[:1, :, h:] * g[:, :h]).sum(1, keepdim=True)
 
 
 def _db(dz):
@@ -81,29 +90,41 @@ class _DegreeVJP(torch.autograd.Function):
     @staticmethod
     def forward(ctx, z, b, g):
         ctx.save_for_backward(z, b, g)
+        ctx.set_materialize_grads(False)
         try:
-            return _grad(z, b, g, True)
+            dz = _grad(z, b, g, True)
         except LAUNCH_ERRORS as error:
             if not toolchain_unavailable(error):
                 raise
-            return _native_vjp(z, b, g)
+            dz = _native_vjp(z, b, g)
+        db = _db(dz)
+        if not z.requires_grad and not g.requires_grad:
+            ctx.mark_non_differentiable(db)
+        return dz, db
 
     @staticmethod
-    def backward(ctx, u):
+    def backward(ctx, u, v):
         z, b, g = ctx.saved_tensors
-        # For third and higher derivatives, rebuild the differentiable VJP.
-        if torch.is_grad_enabled():
-            args = tuple(x.view_as(x).requires_grad_() for x in (z, b, g))
-            return torch.autograd.grad(_native_vjp(*args), args, u, create_graph=True)
-        try:
-            dz = _grad(u, b, g, False)
-            return dz, _db(dz), _contract(z, b, u)
-        except LAUNCH_ERRORS as error:
-            if not toolchain_unavailable(error):
-                raise
-            with torch.enable_grad():
-                args = tuple(x.detach().requires_grad_() for x in (z, b, g))
-                return torch.autograd.grad(_native_vjp(*args), args, u)
+        h = b.numel()
+        # db = sum_n g_0 * R_0 has no path back to b.
+        if u is None:
+            pad = torch.nn.functional.pad
+            return pad(v * g[:, :h], (h, 0, 0, 0, 0, 8)), None, pad(v[0] * z[0, :, h:], (0, 2 * h))
+        if not torch.is_grad_enabled() and not is_batched(u, v):
+            # Add the bias probe to degree zero only. Force loss uses u alone.
+            probe = u if v is None else torch.cat((u[:1] + torch.nn.functional.pad(v, (0, h)), u[1:]))
+            try:
+                dz = _grad(probe, b, g, False)
+                return dz, _db(dz), _contract(z, b, probe)
+            except LAUNCH_ERRORS as error:
+                if not toolchain_unavailable(error):
+                    raise
+        # Native transpose and JVP share the same bilinear formulas.
+        v = 0.0 if v is None else v
+        a, r = _halves(z, b)
+        da, dr = _halves(u, v)
+        blocks = (a * dr + r * da).split((1, 3, 5))
+        return _native_vjp(u, v, g), _native_db(u, g), torch.cat([part.sum(0) for part in blocks], -1)
 
 
 class _DegreeDot(torch.autograd.Function):
@@ -115,8 +136,9 @@ class _DegreeDot(torch.autograd.Function):
     @staticmethod
     def backward(ctx, g):
         z, b = ctx.saved_tensors
-        dz = _DegreeVJP.apply(z, b, g)
-        return dz, _db(dz)
+        if is_batched(g):
+            return _native_vjp(z, b, g), _native_db(z, g)
+        return _DegreeVJP.apply(z, b, g)
 
 
 _unavailable = set()
@@ -132,7 +154,7 @@ def fused_degree_dot(z, b):
         or z.shape[0] != 9
         or not z.shape[1]
         or z.shape[2] != 2 * b.numel()
-        or b.numel() < 64
+        or not 64 <= b.numel() <= 64 * 65535
         or b.numel() % 64
         or b.device != z.device
         or b.dtype != z.dtype
@@ -140,7 +162,7 @@ def fused_degree_dot(z, b):
         or not z.is_contiguous()
         or torch.is_autocast_enabled()
         or torch.are_deterministic_algorithms_enabled()
-        or torch._C._are_functorch_transforms_active()
+        or is_batched(z, b)
         or torch.autograd.forward_ad._current_level >= 0
     ):
         return None

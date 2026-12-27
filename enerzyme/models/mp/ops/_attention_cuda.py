@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 
 from .attention import _coo
-from .triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, toolchain_unavailable
 
 
 @triton.jit
@@ -55,6 +55,21 @@ def _dot(left, right, receiver, sender, out, n_edges, n_left, n_right,
     tl.store(out + pairs, tl.sum(x * y, axis=1), edges < n_edges)
 
 
+def _batched_coo(first, second, receiver, sender, size, *, dot):
+    # Legacy batched VJPs cannot expose storage or use flatten/unflatten.
+    # The fused forward already checked for nonempty feature rows.
+    right = second if sender is None else second.index_select(0, sender)
+    heads = size if dot else first.shape[1]
+    shape = (right.shape[0], -1, heads, right.shape[-1] // heads)
+    if dot:
+        left = first if receiver is None else first.index_select(0, receiver)
+        return (left * right).reshape(shape).sum((1, -1))
+    messages = (right.reshape(shape) * first.reshape(len(first), 1, heads, 1)).reshape_as(right)
+    if receiver is None:
+        return messages
+    return messages.new_zeros((size, *messages.shape[1:])).index_add(0, receiver, messages)
+
+
 class _SparseContraction(torch.autograd.Function):
     @staticmethod
     def forward(ctx, first, second, receiver, sender, size, dot):
@@ -91,6 +106,7 @@ class _SparseContraction(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad):
         first, second, receiver, sender = ctx.saved_tensors
+        coo = _batched_coo if is_batched(grad) else _coo
         grad = grad.contiguous()
         dx = dy = None
         # dQ and dK are weighted sums on opposite graphs. The derivative with
@@ -98,10 +114,10 @@ class _SparseContraction(torch.autograd.Function):
         # Calling the differentiable operations also records mixed derivatives.
         if ctx.needs_input_grad[0]:
             size = first.shape[0] if ctx.dot else first.shape[1]
-            dx = _coo(grad, second, receiver, sender, size, dot=not ctx.dot, optimize=True)
+            dx = coo(grad, second, receiver, sender, size, dot=not ctx.dot)
         if ctx.needs_input_grad[1]:
             weights, values = (grad, first) if ctx.dot else (first, grad)
-            dy = _coo(weights, values, sender, receiver, second.shape[0], dot=False, optimize=True)
+            dy = coo(weights, values, sender, receiver, second.shape[0], dot=False)
         return dx, dy, None, None, None, None
 
 
@@ -117,7 +133,7 @@ def _packed(x):
 def fused(first, second, receiver, sender, size, dot):
     if (first.dtype not in (torch.float32, torch.float64) or first.dtype != second.dtype
             or first.device != second.device or torch.version.cuda is None or torch.is_autocast_enabled()
-            or torch.are_deterministic_algorithms_enabled() or torch._C._are_functorch_transforms_active()
+            or torch.are_deterministic_algorithms_enabled() or is_batched(first, second, receiver, sender)
             or getattr(torch.autograd.forward_ad, "_current_level", 0) >= 0):
         return None
     if first.ndim < 2 or second.ndim < 2 or not first.numel() or not second.numel() or size <= 0:

@@ -180,7 +180,7 @@ def _cuda_backend():
 
 
 def _coo(first: Tensor, second: Tensor, receiver: Tensor | None, sender: Tensor | None,
-         size: int, *, dot: bool, optimize: bool) -> Tensor:
+         size: int, *, dot: bool, optimize: bool = True) -> Tensor:
     # A missing index means that the corresponding operand is already on
     # edges. The two contractions are also each other's backward operations.
     if (optimize and first.is_cuda and not torch.jit.is_scripting() and not torch.compiler.is_compiling()):

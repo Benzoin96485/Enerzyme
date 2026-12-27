@@ -6,7 +6,7 @@ import torch
 import triton
 import triton.language as tl
 
-from .triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, is_batched, toolchain_unavailable
 
 
 @triton.jit
@@ -101,9 +101,7 @@ def _derivative(basis, weights, grad=None):
     # The primal may already have been returned when compilation of
     # the reverse kernel fails. Retain a differentiable tensor path.
     try:
-        if not torch._C._are_functorch_transforms_active() and not any(
-            torch._C._functorch.is_legacy_batchedtensor(t) for t in (basis, weights, grad) if t is not None
-        ):
+        if not is_batched(basis, weights, grad):
             if grad is None:
                 return Lift.apply(basis, weights)
             return _Pullback.apply(basis, weights, grad)

@@ -4,7 +4,8 @@ import torch
 import triton
 import triton.language as tl
 
-from ...ops.triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
+from ...ops.rotated_sum import _gated_rotation_vjp
+from ...ops.triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, toolchain_unavailable
 
 
 @triton.jit
@@ -42,8 +43,11 @@ def _radial(
         node = tl.where(tl.program_id(2) == 0, node, tl.load(Second + e))
     valid = (node >= 0) & (node < nodes)
     tl.device_assert(valid, "Spherical gather index outside the node bank")
-    r = tl.arange(0, 16)
-    k = tl.arange(0, 16)
+    # Rectangular rotations can keep only a subset of the local orders.
+    ROWS: tl.constexpr = 16 if R <= 16 else 32
+    ORDERS: tl.constexpr = 16 if K <= 16 else 32
+    r = tl.arange(0, ROWS)
+    k = tl.arange(0, ORDERS)
     degree = tl.load(Degree + r, r < R, 0)
     ok = (degree >= 0) & (degree < L)
     tl.device_assert(ok, "Degree index outside the gate bank")
@@ -60,9 +64,9 @@ def _radial(
     z = x * g
 
     if TANGENT:
-        tx = tl.full((16, BLOCK), 0.0, tl.float32)
-        tg = tl.full((16, BLOCK), 0.0, tl.float32)
-        ta = tl.full((16, 16), 0.0, tl.float32)
+        tx = tl.full((ROWS, BLOCK), 0.0, tl.float32)
+        tg = tl.full((ROWS, BLOCK), 0.0, tl.float32)
+        ta = tl.full((ORDERS, ROWS), 0.0, tl.float32)
         if TX is not None:
             tx = tl.load(TX + ix, valid_x, 0.0)
         if TG is not None:
@@ -98,7 +102,9 @@ def _radial(
                 tl.atomic_add(DX + ix, dx, valid_x, sem="relaxed")
             if DG is not None:
                 for ell in tl.static_range(L):
-                    part = tl.sum(tl.where(degree[:, None] == ell, dg, 0.0), axis=0)
+                    # Padded rows need not be finite for a non-finite cotangent.
+                    rows = (r < R) & (degree == ell)
+                    part = tl.sum(tl.where(rows[:, None], dg, 0.0), axis=0)
                     tl.store(DG + (e * L + ell) * WIDTH + offset + c, part, c < C)
 
 
@@ -113,7 +119,10 @@ def _launch(inputs, grad=None, needs=(False, False, False), tangent=None, output
     dg = torch.empty_like(g) if needs[1] else None
     da = torch.zeros_like(a) if needs[2] else None
     vectors = (None, None, None) if tangent is None else resolve_neg(*tangent, contiguous=True)
-    block = 64 if channels % 64 == 0 else 32
+    # A wide pullback holds both transposed products and the gate reduction.
+    # Limit the live tile for first and mixed derivatives on all targets.
+    wide_grad = full > 16 and grad is not None
+    block = 64 if channels % 64 == 0 and not wide_grad else 32
     with torch.cuda.device(x.device):
         _radial[(edges, triton.cdiv(channels, block), 2 if second is not None else 1)](
             *inputs,
@@ -131,31 +140,31 @@ def _launch(inputs, grad=None, needs=(False, False, False), tangent=None, output
             g.shape[2],
             block,
             tangent is not None,
-            num_warps=1,
+            num_warps=4 if full > 16 else 1,
             debug=True,
         )
     return y, dx, dg, da
 
 
-def _differentiable_second(grad, fields, probes):
-    """Use differentiable contractions when a third derivative may follow."""
+def _differentiable(grad, fields, probes=None):
+    """Tensor path for higher derivatives and storage-less batched cotangents."""
     x, gates, a, degree, first, second = fields
-    tx, tg, ta = (torch.zeros_like(v) if p is None else p for v, p in zip(fields, probes))
     indices = (first,) if second is None else (first, second)
 
     def gather(values):
         return torch.cat([values.index_select(0, ids) for ids in indices], dim=-1)
 
-    values, dv = gather(x), gather(tx)
-    weights, dw = (v.index_select(1, degree) for v in (gates, tg))
-    dz = dv * weights + values * dw
-    u, du = (torch.bmm(v.transpose(1, 2), grad) for v in (a, ta))
-    dx = torch.zeros_like(x)
-    for ids, part in zip(indices, (u * dw + du * weights).chunk(len(indices), dim=-1)):
-        dx = dx.index_add(0, ids, part)
-    dg = torch.zeros_like(gates).index_add(1, degree, u * dv + du * values)
-    da = torch.bmm(grad, dz.transpose(1, 2))
-    dgrad = torch.bmm(ta, values * weights) + torch.bmm(a, dz)
+    if probes is not None:
+        tx, tg, ta = probes
+        probes = (None if tx is None else gather(tx),
+                  None if tg is None else tg.index_select(1, degree), ta)
+    dgrad, dv, dw, da = _gated_rotation_vjp(gather(x), gates.index_select(1, degree), a, grad, probes)
+    dx = None
+    if dv is not None:
+        dx = torch.zeros_like(x)
+        for ids, part in zip(indices, dv.chunk(len(indices), dim=-1)):
+            dx = dx.index_add(0, ids, part)
+    dg = None if dw is None else torch.zeros_like(gates).index_add(1, degree, dw)
     return dgrad, dx, dg, da
 
 
@@ -165,7 +174,11 @@ class _Pullback(torch.autograd.Function):
         fields = (x, gates, a, degree, first, second)
         ctx.save_for_backward(grad, *fields)
         ctx.set_materialize_grads(False)
-        return _launch(fields, grad, needs)[1:]
+        result = _launch(fields, grad, needs)[1:]
+        # With one trainable field and a fixed cotangent the VJP is constant.
+        if not grad.requires_grad and sum(needs) == 1:
+            ctx.mark_non_differentiable(next(t for t in result if t is not None))
+        return result
 
     @staticmethod
     def backward(ctx, tx, tg, ta):
@@ -173,10 +186,16 @@ class _Pullback(torch.autograd.Function):
         # (tx, tg, ta). Hessian symmetry gives its transpose. The derivative
         # for the incoming gradient is the primal JVP in the same direction.
         grad, *fields = ctx.saved_tensors
-        if torch.is_grad_enabled():
-            result = _differentiable_second(grad, fields, (tx, tg, ta))
+        if torch.is_grad_enabled() or is_batched(tx, tg, ta):
+            result = _differentiable(grad, fields, (tx, tg, ta))
         else:
-            result = _launch(fields, grad, ctx.needs_input_grad[1:4], (tx, tg, ta), ctx.needs_input_grad[0])
+            # The Hessian has no diagonal blocks. A spurious zero grad would
+            # still let AdamW decay a parameter absent from the loss.
+            x, g, a = ctx.needs_input_grad[1:4]
+            needs = (x and (tg is not None or ta is not None),
+                     g and (tx is not None or ta is not None),
+                     a and (tx is not None or tg is not None))
+            result = _launch(fields, grad, needs, (tx, tg, ta), ctx.needs_input_grad[0])
         return (*result, None, None, None, None)
 
 
@@ -189,7 +208,10 @@ class _GatherRotate(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
-        result = _Pullback.apply(grad.contiguous(), *ctx.saved_tensors, ctx.needs_input_grad[:3])
+        if is_batched(grad):
+            result = _differentiable(grad, ctx.saved_tensors)[1:]
+        else:
+            result = _Pullback.apply(grad.contiguous(), *ctx.saved_tensors, ctx.needs_input_grad[:3])
         return (*result, None, None, None)
 
 

@@ -141,6 +141,56 @@ def test_cpu_compiled_attention_and_mixed_derivatives():
     assert torch.autograd.gradgradcheck(run, args, fast_mode=True)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_coo_batched_vjps(device, monkeypatch):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    pytest.importorskip("triton")
+    from enerzyme.models.mp.ops import _attention_cuda as cuda
+
+    # Exercise the actual pullback on CPU with only the raw forward replaced.
+    if device == "cpu":
+        def forward(ctx, x, y, i, j, size, dot):
+            ctx.save_for_backward(x, y, i, j)
+            ctx.dot = dot
+            return attention._coo(x, y, i, j, size, dot=dot, optimize=False)
+
+        def apply(x, y, i, j, size, *, dot, optimize=True):
+            return cuda._SparseContraction.apply(x, y, i, j, size, dot)
+
+        monkeypatch.setattr(cuda._SparseContraction, "forward", staticmethod(forward))
+        monkeypatch.setattr(cuda, "_coo", apply)
+    monkeypatch.setattr(attention, "MIN_COO_BYTES", 0)
+    edges, heads, channels = (11, 3, 6) if device == "cpu" else (1025, 3, 66)
+    torch.manual_seed(17)
+    i = torch.randint(17, (edges,), device=device)
+    j = torch.randint(21, (edges,), device=device)
+
+    def rand(*shape):
+        return torch.randn(*shape, dtype=torch.double, device=device, requires_grad=True)
+
+    def check(outputs, inputs):
+        dirs = tuple(rand(2, *t.shape) for t in outputs)
+        both = torch.autograd.grad(outputs, inputs, dirs, is_grads_batched=True, retain_graph=True)
+        single = [torch.autograd.grad(outputs, inputs, v, retain_graph=True) for v in zip(*dirs)]
+        torch.testing.assert_close(both, tuple(torch.stack(row) for row in zip(*single)), atol=1e-10, rtol=1e-10)
+
+    for dot in (True, False):
+        if dot:
+            x, y, size = rand(18, channels), rand(22, channels), heads
+        else:
+            x, y, size = rand(edges, heads), rand(22, 3, channels), 18
+        if device == "cpu":
+            z = apply(x, y, i, j, size, dot=dot)
+        else:
+            z = (sparse_head_dot if dot else sparse_weighted_sum)(x, y, i, j, size)
+        assert type(z.grad_fn).__name__ == "_SparseContractionBackward"
+        check((z,), (x, y))
+        g = rand(*z.shape)
+        first = torch.autograd.grad(z, (x, y), g, create_graph=True)
+        check(first, (x, y, g))
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("edge_values", [False, True])

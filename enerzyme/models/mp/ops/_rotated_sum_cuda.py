@@ -4,16 +4,17 @@ import torch
 import triton
 import triton.language as tl
 
-from .attention import head_mul
-from .scatter import scatter_sum
+from .rotated_sum import _gated_rotation_vjp
 from ..backend_precision import full_precision_matmul
-from .triton_support import LAUNCH_ERRORS, resolve_neg, row_input, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, row_input, toolchain_unavailable
 
 
 @triton.jit
 def _rotate(W, X, A, Receiver, Y, n, sw, sx, sk, sa, sr, st,
             R: tl.constexpr, K: tl.constexpr, C: tl.constexpr, D: tl.constexpr):
+    # Padded lanes compute stride products before the masked loads.
     e = tl.program_id(0).to(tl.int64)
+    sk, sr, st = tl.cast(sk, tl.int64), tl.cast(sr, tl.int64), tl.cast(st, tl.int64)
     i = tl.load(Receiver + e).to(tl.int64)
     ok = (i >= 0) & (i < n)
     tl.device_assert(ok, "Receiver outside node bank")
@@ -34,6 +35,7 @@ def _pullback(W, X, A, Receiver, G, PW, PX, PA, DW, DX, DA, DG, n, sw, sx, sk, s
               R: tl.constexpr, K: tl.constexpr, C: tl.constexpr, D: tl.constexpr,
               TK: tl.constexpr, SECOND: tl.constexpr):
     e = tl.program_id(0).to(tl.int64)
+    sk, sr, st = tl.cast(sk, tl.int64), tl.cast(sr, tl.int64), tl.cast(st, tl.int64)
     i = tl.load(Receiver + e).to(tl.int64)
     ok = (i >= 0) & (i < n)
     tl.device_assert(ok, "Receiver outside node bank")
@@ -41,13 +43,14 @@ def _pullback(W, X, A, Receiver, G, PW, PX, PA, DW, DX, DA, DG, n, sw, sx, sk, s
     c = tl.arange(0, C)
     w = tl.load(W + e * sw + c // D)
     x = tl.load(X + e * sx + k[:, None] * sk + c[None, :], k[:, None] < K, 0.)
-    u = x * w[None, :]
+    # Mask the products themselves. A padded zero times Inf is NaN.
+    u = tl.where(k[:, None] < K, x * w[None, :], 0.)
     t = tl.zeros((TK, C), tl.float32)
     xoff = (e * K + k[:, None]) * C + c[None, :]
     if SECOND:
         pw = tl.load(PW + e * (C // D) + c // D)
         px = tl.load(PX + xoff, k[:, None] < K, 0.)
-        du = px * w[None, :] + x * pw[None, :]
+        du = tl.where(k[:, None] < K, px * w[None, :] + x * pw[None, :], 0.)
         dt = tl.zeros((TK, C), tl.float32)
     # U=X*w and T=A^T G. A simultaneous perturbation of (w,X,A) gives
     # dU, dT and dY, including the derivative w.r.t. the upstream gradient.
@@ -68,10 +71,11 @@ def _pullback(W, X, A, Receiver, G, PW, PX, PA, DW, DX, DA, DG, n, sw, sx, sk, s
         tl.store(DA + aoff, da, k < K)
     if SECOND:
         dx = t * pw[None, :] + dt * w[None, :]
-        channels = tl.sum(t * px + dt * x, axis=0)
+        products = t * px + dt * x
     else:
         dx = t * w[None, :]
-        channels = tl.sum(t * x, axis=0)
+        products = t * x
+    channels = tl.sum(tl.where(k[:, None] < K, products, 0.), axis=0)
     tl.store(DX + xoff, dx, k[:, None] < K)
     dw = tl.sum(tl.reshape(channels, (C // D, D)), axis=1)
     tl.store(DW + e * (C // D) + tl.arange(0, C // D), dw)
@@ -101,28 +105,41 @@ def _vjp(w, x, a, i, g, probes=None):
     return (*outputs, dg)
 
 
+def _tensor_vjp(w, x, a, i, g, probes=None):
+    e, k, c = x.shape
+    heads = w.shape[1]
+
+    def expand(t):
+        return t[:, :, None].expand(e, heads, c // heads).reshape(e, 1, c)
+
+    if probes is not None:
+        pw, px, pa = probes
+        probes = (px, None if pw is None else expand(pw), pa)
+    dg, dx, dw, da = _gated_rotation_vjp(x, expand(w), a, g.index_select(0, i), probes)
+    if dw is not None:
+        dw = dw.reshape(e, k, heads, c // heads).sum((1, 3))
+    if dg is not None:
+        dg = torch.zeros_like(g).index_add(0, i, dg)
+    return dw, dx, da, dg
+
+
 class _Pullback(torch.autograd.Function):
     @staticmethod
     def forward(ctx, w, x, a, i, g):
         ctx.save_for_backward(w, x, a, i, g)
-        return _vjp(w, x, a, i, g)[:3]
+        ctx.set_materialize_grads(False)
+        result = _vjp(w, x, a, i, g)[:3]
+        if not g.requires_grad and sum(ctx.needs_input_grad[:3]) == 1:
+            ctx.mark_non_differentiable(*result)
+        return result
 
     @staticmethod
     def backward(ctx, pw, px, pa):
-        if torch.is_grad_enabled():
-            # Preserve a graph if the caller requests derivatives beyond two.
-            w, x, a, i, g = ctx.saved_tensors
-            edge_grad = g.index_select(0, i)
-            t = torch.bmm(a.transpose(1, 2), edge_grad)
-            dt = torch.bmm(pa.transpose(1, 2), edge_grad)
-            u = head_mul(w, x)
-            du = head_mul(w, px) + head_mul(pw, x)
-            dw = (px * t + x * dt).unflatten(-1, (w.shape[1], -1)).sum((1, 3))
-            dx = head_mul(w, dt) + head_mul(pw, t)
-            da = torch.bmm(edge_grad, du.transpose(1, 2))
-            dg = scatter_sum(torch.bmm(pa, u) + torch.bmm(a, du), i, g.shape[0])
+        probes = (pw, px, pa)
+        if torch.is_grad_enabled() or is_batched(*probes) or any(p is None for p in probes):
+            dw, dx, da, dg = _tensor_vjp(*ctx.saved_tensors, probes)
         else:
-            dw, dx, da, dg = _vjp(*ctx.saved_tensors, probes=(pw, px, pa))
+            dw, dx, da, dg = _vjp(*ctx.saved_tensors, probes)
         return dw, dx, da, None, dg
 
 
@@ -138,6 +155,8 @@ class _RotatedSum(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
+        if is_batched(grad):
+            return (*_tensor_vjp(*ctx.saved_tensors, grad)[:3], None, None)
         return (*_Pullback.apply(*ctx.saved_tensors, grad), None, None)
 
 
@@ -147,10 +166,11 @@ _failed = set()
 def fused(w, x, a, i, n):
     if (w.dtype != torch.float32 or x.dtype != w.dtype or a.dtype != w.dtype
             or torch.version.cuda is None or torch.is_autocast_enabled() or not full_precision_matmul()
-            or torch.are_deterministic_algorithms_enabled() or torch._C._are_functorch_transforms_active()
+            or torch.are_deterministic_algorithms_enabled() or is_batched(w, x, a, i)
             or getattr(torch.autograd.forward_ad, "_current_level", 0) >= 0):
         return None
-    if (not x.numel() or n <= 0 or not i.is_contiguous() or x.stride(-1) != 1 or w.stride(-1) != 1
+    if (a.layout != torch.strided or x.layout != torch.strided or w.layout != torch.strided
+            or not 0 < x.shape[0] < 2**31 or n <= 0 or not i.is_contiguous() or x.stride(-1) != 1 or w.stride(-1) != 1
             or x.shape[2] != 64 or w.shape[1] != 4 or a.shape[1] != 9 or x.shape[1] not in (3, 7, 9)):
         return None
     key = (x.device, x.shape[1])

@@ -63,6 +63,9 @@ def test_gather_fallback(edges):
         (2, 9, 64, True, (True, True, True)),
         (2, 7, 33, False, (True, True, True)),
         (3, 10, 32, False, (True, True, True)),
+        (4, 19, 128, True, (True, True, True)),
+        (4, 13, 53, False, (True, True, True)),
+        (4, 25, 64, True, (False, True, True)),
         (2, 9, 64, True, (False, True, True)),
         (2, 9, 64, True, (True, False, False)),
         (2, 9, 64, True, (True, True, False)),
@@ -127,6 +130,78 @@ def test_gather_third_derivative():
         return torch.autograd.grad(second, fields, probes)
 
     torch.testing.assert_close(evaluate(True), evaluate(False), atol=1e-5, rtol=1e-5)
+
+
+@CUDA
+def test_gather_degree_reduction_ignores_padding():
+    pytest.importorskip("triton")
+    # There are no degree-0 coefficients. A non-finite cotangent must not
+    # propagate through padded rows and into that unused gate.
+    x = torch.ones(8, 25, 8, device="cuda")
+    g = torch.ones(512, 5, 8, device="cuda", requires_grad=True)
+    a = torch.ones(512, 19, 25, device="cuda")
+    degree = torch.arange(25, device="cuda") % 4 + 1
+    first = torch.arange(512, device="cuda") % 8
+
+    def gradient(fast):
+        y = gather_degree_rotate(x, g, a, degree, first, optimize=fast)
+        assert ("GatherRotate" in type(y.grad_fn).__name__) == fast
+        v = torch.ones_like(y)
+        v[0, 0, 0] = torch.inf
+        return torch.autograd.grad(y, g, v)[0]
+
+    torch.testing.assert_close(gradient(True), gradient(False))
+
+
+@CUDA
+def test_gather_batched_cotangents():
+    pytest.importorskip("triton")
+    torch.manual_seed(23)
+    fields = tuple(
+        (torch.randn(*shape, device="cuda") / 8).requires_grad_()
+        for shape in ((37, 32, 8), (512, 5, 16), (512, 32, 32))
+    )
+    degree = torch.arange(32, device="cuda") % 5
+    ids = torch.randint(37, (2, 512), device="cuda")
+    v = torch.randn(2, 512, 32, 16, device="cuda").requires_grad_()
+    probes = tuple(torch.randn(2, *x.shape, device="cuda") / 8 for x in fields)
+
+    def run(fast):
+        y = gather_degree_rotate(*fields, degree, *ids, optimize=fast)
+        assert ("GatherRotate" in type(y.grad_fn).__name__) == fast
+        batch = torch.autograd.grad(y, fields, v, is_grads_batched=True, retain_graph=True)
+        first = torch.autograd.grad(y, fields, v[0], create_graph=True)
+        mixed = torch.autograd.grad(first, (*fields, v), probes, is_grads_batched=True)
+        return batch, mixed
+
+    torch.testing.assert_close(run(True), run(False), atol=3e-5, rtol=3e-5)
+
+
+@CUDA
+def test_gather_no_false_gradient_for_a_linear_argument():
+    pytest.importorskip("triton")
+    torch.manual_seed(584)
+    x, g, a = fields = tuple(
+        (torch.randn(*shape, device="cuda") / 8).requires_grad_()
+        for shape in ((43, 25, 8), (512, 5, 8), (512, 19, 25))
+    )
+    degree = torch.arange(25, device="cuda") % 5
+    ids = torch.arange(512, device="cuda") % len(x)
+    v = torch.randn(512, 19, 8, device="cuda")
+
+    # The force-like derivative in x can update g and A but not x itself.
+    # Materializing a zero on this absent path would still apply AdamW decay.
+    for higher in (False, True):
+        y = gather_degree_rotate(*fields, degree, ids)
+        assert "GatherRotate" in type(y.grad_fn).__name__
+        dx = torch.autograd.grad(y, x, v, create_graph=True)[0]
+        xx, xg, xa = torch.autograd.grad(dx.sum(), fields, create_graph=higher, allow_unused=True)
+        assert xx is None and xg is not None and xa is not None
+        if higher:
+            xgx, xgg, xga = torch.autograd.grad(xg.sum(), fields, allow_unused=True)
+            assert xgx is None and xgg is None and xga is not None
+    y = gather_degree_rotate(x, g.detach(), a.detach(), degree, ids)
+    assert not torch.autograd.grad(y, x, v, create_graph=True)[0].requires_grad
 
 
 @CUDA
