@@ -7,7 +7,7 @@ import torch
 
 from enerzyme.models.mp.recipe import load_recipe
 from enerzyme.diagnostics.harness import make_batch, random_molecules
-from enerzyme.diagnostics.numerics import _select, compare, diagnose
+from enerzyme.diagnostics.numerics import _select, compare, conditioning, diagnose
 from ..recipes.test_recipe import HERE, full_model
 
 
@@ -23,10 +23,13 @@ def test_cpu_observation_owns_the_preceding_values():
     assert values["E"].eq(1).all() and grads["bias"].eq(1).all()
 
 
-def test_training_control_keeps_rebuilt_tables_at_the_stored_values():
+def test_training_control_keeps_rebuilt_tables_at_the_stored_values(channel_mixing):
     from enerzyme.models.mp.precision_tables import _control_double
 
     class Rebuilding(torch.nn.Linear):
+        def forward(self, batch):
+            return dict(E=self.table, Fa=batch["Ra"])
+
         def _apply(self, fn, recurse=True):
             super()._apply(fn, recurse)
             self.table = torch.tensor([1. / 3], dtype=self.weight.dtype)
@@ -38,6 +41,11 @@ def test_training_control_keeps_rebuilt_tables_at_the_stored_values():
     assert restored == ["table"]
     assert high.table.item() == net.table.item() != 1. / 3
     assert high.training and high.weight.dtype == high.table.dtype == torch.double
+    model, batch = channel_mixing
+    model.add_module("extra", net)
+    result = diagnose(model, batch, "project_uvw", fp64_anchor=True)
+    assert "extra.table" in result["float64_controls"]["restored"]
+    assert conditioning(net.eval(), batch)["outputs"]["E"]["norm"] == net.table.item()
 
 
 def test_locate_small_gradient_hidden_by_tensor_peak():
@@ -82,7 +90,8 @@ def test_isolated_rule():
     )
 
 
-def test_recipe_diagnostics_preserve_model_batch_and_rng():
+@pytest.fixture
+def channel_mixing():
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(42)
         model = (
@@ -90,6 +99,11 @@ def test_recipe_diagnostics_preserve_model_batch_and_rng():
         )
     batch = make_batch(random_molecules(31, [4, 3, 1]), torch.float32)
     batch["Ra"] = batch["Ra"].detach()
+    return model, batch
+
+
+def test_recipe_diagnostics_preserve_model_batch_and_rng(channel_mixing):
+    model, batch = channel_mixing
     plan = getattr(model, "layer_plan", None)
     params = list(model.parameters())
     params[0].grad = torch.ones_like(params[0])
@@ -100,7 +114,9 @@ def test_recipe_diagnostics_preserve_model_batch_and_rng():
     for arm in ("reference", "candidate"):
         assert result[arm + "_repeats"][0]["verified"]
         assert arm in result["first_to_warm"]
+        assert result["warm_repeat"][arm]["verified"]
         assert result["against_fp64"][arm]["verified"]
+    assert result["float64_controls"]["verified"]
     assert result["paired_repeats"][0]["verified"]
     assert result["loss"] == "joint"
     json.dumps(result, allow_nan=False)
@@ -109,6 +125,56 @@ def test_recipe_diagnostics_preserve_model_batch_and_rng():
     assert model.training and getattr(model, "layer_plan", None) is plan
     assert torch.equal(params[0].grad, torch.ones_like(params[0]))
     assert all(p.grad is None for p in params[1:])
+
+
+def test_energy_bias_cannot_validate_force_training_or_a_nonfinite_loss(channel_mixing):
+    model, batch = channel_mixing
+    model.requires_grad_(False)
+    bias = model.post_sequence[0].head[1].bias.requires_grad_(True)
+    joint = diagnose(model, batch, "project_uvw")
+    assert joint["comparison"]["verified"]
+    assert "Combined loss only" in joint["gradient_scope"]
+    for loss, reason in (("forces", "no parameter gradients"), ("energy", "nonfinite")):
+        if loss == "energy":
+            # The squared loss overflows while its bias gradient is representable.
+            with torch.no_grad():
+                bias.fill_(1e20)
+        result = diagnose(model, batch, "project_uvw", loss=loss, fp64_anchor=True)
+        for check in (result["comparison"], result["paired_repeats"][0],
+                      *result["against_fp64"].values()):
+            assert not check["verified"] and reason in check["errors"]["reason"]
+        json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("drifting_call", [1, 3])
+def test_fp64_anchor_requires_stable_repeats_without_extra_passes(
+    monkeypatch, channel_mixing, drifting_call
+):
+    from enerzyme.diagnostics import numerics
+
+    model, batch = channel_mixing
+    model.eval().requires_grad_(False)
+    snapshot = numerics._snapshot
+    calls = 0
+
+    def drift(net, out):
+        nonlocal calls
+        if out["E"].dtype == torch.double:
+            calls += 1
+            if calls == drifting_call:
+                out = dict(out, E=out["E"] + 5e-7 * (1 + out["E"].abs()))
+        return snapshot(net, out)
+
+    monkeypatch.setattr(numerics, "_snapshot", drift)
+    result = diagnose(model, batch, "project_uvw", fp64_anchor=True)
+    assert calls == 3 and result["comparison"]["verified"]
+    controls = result["float64_controls"]
+    assert not controls["verified"] and controls["tolerance"] == 1e-8
+    assert controls["first_to_warm"]["verified"] == (drifting_call != 1)
+    assert controls["warm_repeat"]["verified"] == (drifting_call != 3)
+    for check in result["against_fp64"].values():
+        assert not check["verified"] and check["outputs"]["outside"] == 0
+        assert check["errors"]["reason"] == "unstable float64 reference"
 
 
 @pytest.mark.parametrize(
@@ -160,7 +226,6 @@ def test_unstable_repeats_reject_an_initially_matching_trial(monkeypatch, arm, r
 
 def test_coordinate_response_isolated_and_reproducible():
     from enerzyme.diagnostics.harness import build
-    from enerzyme.diagnostics.numerics import conditioning
 
     batch = make_batch(random_molecules(25, [6]), torch.float32)
     with torch.random.fork_rng(devices=[]):
@@ -172,6 +237,7 @@ def test_coordinate_response_isolated_and_reproducible():
     assert 0 < report["input_relative_l2"] < 2e-7
     assert len(report["blocks"]) == len(model.schedule)
     assert report["outputs"]["Fa"]["amplification"] > 0
+    assert "_training_loss" not in report["outputs"]
     assert (
         report["gradients"]["relative_l2"] > report["repeat_gradients"]["relative_l2"]
     )

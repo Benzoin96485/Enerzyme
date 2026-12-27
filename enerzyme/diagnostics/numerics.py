@@ -5,7 +5,6 @@ For a trained model use diagnose(model, batch, operation) on a real batch.
 """
 
 import argparse
-import copy
 import json
 import math
 from pathlib import Path
@@ -15,8 +14,12 @@ import numpy as np
 import torch
 
 from enerzyme.models.mp.calibration import (
+    DisconnectedLoss,
     _copy_model,
+    _double_snapshot,
+    _loss_terms,
     _snapshot,
+    _step_fields,
     _stress,
     _validate_stress_batch,
     compare_snapshots as compare,
@@ -24,9 +27,9 @@ from enerzyme.models.mp.calibration import (
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
 from enerzyme.models.mp.precision_identity import numerical_target
+from enerzyme.models.mp.precision_tables import _control_double
 from enerzyme.diagnostics.harness import (
     build,
-    clone_batch,
     make_batch,
     random_molecules,
     role_probe_inputs,
@@ -59,20 +62,22 @@ def _select(events, operation):
     return keys[0]
 
 
-def _evaluate(model, batch, loss, stress, *, promote=False):
-    fields = (
-        clone_batch(batch, torch.float64)
-        if promote
-        else {
-            k: t.detach().clone() if torch.is_tensor(t) else copy.deepcopy(t)
-            for k, t in batch.items()
-        }
-    )
-    fields["Ra"].requires_grad_()
+_TERMS = {"energy": "E", "forces": "Fa", "stress": "stress"}
+
+
+def _objective(model, batch, loss, stress):
+    if (loss != "joint" and loss not in _TERMS) or (loss == "stress" and not stress):
+        raise ValueError("choose an available loss component")
     if stress:
-        for name in ("cell", "offsets"):
-            if name in fields:
-                fields[name].requires_grad_()
+        _validate_stress_batch(batch)
+    info = dict(loss=loss if model.training else None)
+    if info["loss"] == "joint":
+        info["gradient_scope"] = "Combined loss only. Check individual terms separately."
+    return info
+
+
+def _evaluate(model, batch, loss, stress, *, promote=False):
+    fields = _step_fields(batch, stress, promote=promote)
     model.zero_grad(set_to_none=True)
     out = model(fields)
     if not {"E", "Fa"}.issubset(out):
@@ -80,13 +85,12 @@ def _evaluate(model, batch, loss, stress, *, promote=False):
     if stress:
         out = dict(out, stress=_stress(fields, out, model.training))
     if model.training:
-        parts = {
-            "energy": out["E"].square().mean(),
-            "forces": out["Fa"].square().mean(),
-        }
-        if stress:
-            parts["stress"] = out["stress"].square().sum()
-        (sum(parts.values()) if loss == "joint" else parts[loss]).backward()
+        parts = _loss_terms(out, stress, "mean", None)
+        objective = sum(parts.values()) if loss == "joint" else parts[_TERMS[loss]]
+        if not objective.requires_grad:
+            raise DisconnectedLoss(objective)
+        objective.backward()
+        out = dict(out, _training_loss=objective.detach())
     return _snapshot(model, out)
 
 
@@ -118,14 +122,10 @@ def conditioning(model, batch, *, direction_seed=0, loss="joint", stress=False):
     The result is specific to this direction, geometry, origin and loss.
     """
     from enerzyme.models.mp.block import BlockState
+    from enerzyme.diagnostics.benchmark import _check_training_values
     from torch.utils._pytree import tree_flatten
 
-    if loss not in ("energy", "forces", "joint", "stress") or (
-        loss == "stress" and not stress
-    ):
-        raise ValueError("choose an available loss component")
-    if stress:
-        _validate_stress_batch(batch)
+    objective = _objective(model, batch, loss, stress)
     x = batch["Ra"].detach()
     if x.dtype != torch.float32 or not torch.isfinite(x).all():
         raise ValueError("conditioning requires finite FP32 coordinates")
@@ -140,7 +140,7 @@ def conditioning(model, batch, *, direction_seed=0, loss="joint", stress=False):
             "conditioning needs nonzero coordinates and a finite perturbation"
         )
     rho = change / scale
-    net = compile_layers(_copy_model(model).double(), enabled=False)
+    net = compile_layers(_control_double(model)[0], enabled=False)
     states, topology = [], []
 
     def capture(module, args, out):
@@ -163,24 +163,27 @@ def conditioning(model, batch, *, direction_seed=0, loss="joint", stress=False):
             )
         )
 
-    def run(positions):
+    def run(positions, repetition):
         states.clear()
         topology.clear()
         with torch.random.fork_rng(devices=[x.device] if x.is_cuda else []):
             snapshot = _evaluate(
                 net, dict(batch, Ra=positions), loss, stress, promote=True
             )
+        if net.training:
+            _check_training_values(*snapshot, repetition)
+            snapshot[0].pop("_training_loss")
         return snapshot, list(states), list(topology)
 
-    run(x)
-    run(x)
+    for i in range(2):
+        run(x, i)
     handles = [
         block.register_forward_hook(capture) for block in getattr(net, "blocks", ())
     ]
     try:
-        (outputs, grads), a, edges = run(x)
-        (again, grads_again), _, repeat_edges = run(x)
-        (moved, grads_moved), b, moved_edges = run(shifted)
+        (outputs, grads), a, edges = run(x, 2)
+        (again, grads_again), _, repeat_edges = run(x, 3)
+        (moved, grads_moved), b, moved_edges = run(shifted, 4)
     finally:
         for handle in handles:
             handle.remove()
@@ -197,7 +200,7 @@ def conditioning(model, batch, *, direction_seed=0, loss="joint", stress=False):
     return dict(
         direction_seed=direction_seed,
         input_relative_l2=rho,
-        loss=loss if net.training else None,
+        **objective,
         edges=[int(t[0].numel()) if t else None for t in edges],
         blocks=[_response(left, right, rho) for left, right in zip(a, b)],
         outputs=compare_outputs(moved),
@@ -228,12 +231,7 @@ def diagnose(
         raise ValueError("energy and force diagnostics need autograd enabled")
     if type(repeats) is not int or repeats < 2:
         raise ValueError("need at least two evaluations per graph")
-    if loss not in ("joint", "energy", "forces", "stress") or (
-        loss == "stress" and not stress
-    ):
-        raise ValueError("choose an available loss component")
-    if stress:
-        _validate_stress_batch(batch)
+    objective = _objective(model, batch, loss, stress)
     x = batch["Ra"]
     if x.dtype not in (torch.float32, torch.float64):
         raise ValueError("expected FP32 or FP64 coordinates")
@@ -270,8 +268,8 @@ def diagnose(
     first_ref, events = run(None)
     key = _select(events, operation)
     first_trial, _ = run(key)
-    run(None)
-    run(key)
+    warm_ref, _ = run(None)
+    warm_trial, _ = run(key)
     ref, _ = run(None)
     trial, _ = run(key)
     report = dict(
@@ -281,7 +279,7 @@ def diagnose(
         sites=key.get("sites"),
         layout=key.get("layout"),
         training=net.training,
-        loss=loss if net.training else None,
+        **objective,
         stress=stress,
         repeats=repeats,
         dtype=str(x.dtype),
@@ -291,12 +289,16 @@ def diagnose(
             reference=_check(first_ref, ref, tolerance),
             candidate=_check(first_trial, trial, tolerance),
         ),
+        warm_repeat=dict(
+            reference=_check(warm_ref, ref, tolerance),
+            candidate=_check(warm_trial, trial, tolerance),
+        ),
         comparison=compare(ref, trial, tolerance),
         reference_repeats=[],
         candidate_repeats=[],
         paired_repeats=[],
     )
-    del first_ref, first_trial
+    del first_ref, first_trial, warm_ref, warm_trial
     for _ in range(repeats - 1):
         a, _ = run(None)
         b, _ = run(key)
@@ -305,20 +307,29 @@ def diagnose(
         report["paired_repeats"].append(_check(a, b, tolerance))
         del a, b
     if fp64_anchor:
-        # Promote this exact batch and initialization. Rebuilding at a different
-        # dtype would also change random values, positions and possibly topology.
         del net
-        high = _copy_model(model).double()
+        high, restored, lookups = _control_double(model)
         compile_layers(high, policy=FusionPolicy(**options))
-        for _ in range(3):
+
+        def wide():
             with torch.random.fork_rng(devices=devices):
-                anchor = _evaluate(high, batch, loss, stress, promote=True)
+                return _evaluate(high, batch, loss, stress, promote=True)
+
+        first, warm, anchor = wide(), wide(), wide()
+        startup = _check(first, warm, 1e-8)
+        repeat = _check(warm, anchor, 1e-8)
+        stable = startup["verified"] and repeat["verified"]
+        report["float64_controls"] = dict(
+            tolerance=1e-8, first_to_warm=startup, warm_repeat=repeat, verified=stable,
+            restored=restored, fixed_lookups=lookups,
+        )
         report["against_fp64"] = {}
         for label, snapshot in (("reference", ref), ("candidate", trial)):
-            promoted = tuple(
-                {k: v.double() for k, v in part.items()} for part in snapshot
-            )
-            report["against_fp64"][label] = compare(anchor, promoted, tolerance)
+            check = compare(anchor, _double_snapshot(snapshot), tolerance)
+            if not stable:
+                check["verified"] = False
+                check["errors"].setdefault("reason", "unstable float64 reference")
+            report["against_fp64"][label] = check
     return report
 
 
@@ -360,6 +371,7 @@ def main(argv=None):
         "--loss",
         default="joint",
         choices=("joint", "energy", "forces", "stress", "frozen"),
+        help="joint checks only the combined backward. Use forces to isolate the force loss.",
     )
     deterministic_argument(parser)
     parser.add_argument(

@@ -31,14 +31,17 @@ batch, with autograd enabled and the model in its intended mode.
    from enerzyme.diagnostics.numerics import diagnose
 
    report = diagnose(model, batch, "project_uvu", repeats=4, fp64_anchor=True)
-   print(report["comparison"]["gradients"])
+   pair = report["comparison"]
+   print(pair.get("gradients", pair["errors"]))
+   print(report["float64_controls"]["verified"])
    print(report["against_fp64"]["reference"]["errors"])
 
 Read the results in this order.
 
 #. **Check the control.** Compare the original graph with itself and the
    candidate with itself. Each run resets the Torch RNG on a private model
-   copy. Two warmup pairs keep startup effects visible in ``first_to_warm``.
+   copy. ``first_to_warm`` and ``warm_repeat`` compare the first and second
+   warmup pairs, respectively, with the first measured pair.
    Check ``reference_repeats``, ``candidate_repeats`` and ``paired_repeats``
    for later variation. Stateful layers, stochastic forwards and different
    reduction schedules can complicate these comparisons.
@@ -51,14 +54,22 @@ Read the results in this order.
    the relative L2 difference over the concatenated section. A small L2
    difference alone cannot certify small components. It is undefined for
    a zero reference norm.
-#. **Check precision separately.** ``--fp64-anchor`` promotes the same FP32
-   inputs and weights and runs the original graph in double precision.
-   Compare both arms to this control. It still uses the model's cutoffs,
+#. **Check precision separately.** ``--fp64-anchor`` promotes the same
+   inputs, weights, stored tables and evaluation lookups. Inspect
+   ``float64_controls`` first. Each consecutive pair of the three FP64
+   runs must agree within ``1e-8``. An unstable control disqualifies both
+   ``against_fp64`` comparisons, even if their measured errors relative to
+   the final run meet the budget. Older reports leave reference stability
+   unknown. This control still uses the model's cutoffs,
    regularization and discretization. It cannot validate these modeling
    choices or recover information already lost when storing the inputs.
 #. **Separate loss terms.** For training use ``--loss energy``, ``forces``
    or, on the mesh, ``stress``. The joint loss adds mean squared energy,
    mean squared force and, where enabled, squared Frobenius stress.
+   Training comparisons require a finite loss and at least one parameter
+   gradient. A joint backward can reach just an energy bias. Check
+   ``--loss forces`` separately before drawing conclusions about force
+   training. A zero gradient may still need a different input.
    Frozen inference still computes forces. Compare several geometries
    with the same edge count, then exercise changed neighbor lists.
 
@@ -121,6 +132,9 @@ runs both sides in double precision. For example, run
 The probe rounds the input coordinates to FP32 once, moves each component
 to an adjacent FP32 number in a seeded random direction, then promotes
 both coordinate sets to FP64. Parameters and other inputs stay fixed.
+Both probes use the same stored tables and evaluation lookups.
+Training mode checks the objective before reporting physical responses.
+Use ``--loss frozen`` to probe a model without parameter gradients.
 Block hooks compare sender and receiver indices where available and
 reject a changed observed neighbor list. ``blocks`` tracks scalar and
 equivariant node states in execution order. The response for a quantity
