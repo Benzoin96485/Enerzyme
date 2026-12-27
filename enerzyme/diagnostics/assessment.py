@@ -1616,6 +1616,11 @@ def _summary(report):
                     ratio = "outside FP64 range" if g["relative_l2"] is None else f"{g['relative_l2']:.5g}"
                     detail = f"{worst['name']}[{worst['index']}]  relative L2 {ratio}"
                 lines.append(f"  Training gradient {key}  {location(g)}  {detail}")
+                if split := g.get("split"):
+                    lines.append(f"    Signed error  loss signal {split['loss_signal']:+.5g}  "
+                                 f"model response {split['model_response']:+.5g}")
+                if reason := g.get("split_unavailable"):
+                    lines.append(f"    Gradient split unavailable  {reason}")
                 samples = g.get("samples", ())
                 if key in report["limits"] and samples:
                     counts = ", ".join(str(s["outside"]) for s in samples)

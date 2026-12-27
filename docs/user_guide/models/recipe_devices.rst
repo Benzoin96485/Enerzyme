@@ -170,6 +170,42 @@ excludes that step from the ``fp64_dL`` verdict. A failure on another
 step with a stable reference still counts. An explicit limit on either metric enables the
 comparison in training mode.
 
+When a supervised step exceeds an explicit ``fp64_dL`` budget, look at
+``sample.training_gradients.fp64_dL.split``. It answers a practical question.
+Would a more accurate backward pass fix this parameter component, given
+the loss derivatives that training actually supplied?
+
+Let :math:`y` collect the predicted fields used by the loss :math:`L`.
+For precision :math:`p` write :math:`a_p=\partial L_p/\partial y_p` and
+let :math:`g_p(a)` be the selected component of the model backward pass
+with incoming derivatives :math:`a`. For ordinary differentiation this is
+one entry of :math:`J_p^\top a`, with :math:`J_p=\partial y_p/\partial\theta`.
+At the worst observed component, set :math:`D=1+|g_{64}(a_{64})|`.
+One extra FP64 backward pass outside the timer gives the middle value
+:math:`g_{64}(a_p)`. The signed discrepancy separates exactly as
+
+.. math::
+
+   \frac{g_p(a_p)-g_{64}(a_{64})}{D}
+   =
+   \underbrace{\frac{g_{64}(a_p)-g_{64}(a_{64})}{D}}_{\text{loss signal}}
+   +
+   \underbrace{\frac{g_p(a_p)-g_{64}(a_p)}{D}}_{\text{model response}}.
+
+* If ``loss_signal`` dominates, check prediction precision, label conversion
+  and the loss calculation first. For example, rounding a small energy
+  residual changes the incoming derivative even when the backward pass is exact.
+* If ``model_response`` dominates, compare the two models with the same
+  incoming derivatives. Inspect saved forward values, internal topology and
+  derivative kernels. This term includes all three effects.
+
+The terms can cancel. Their sum in absolute value is the measured error.
+A replay requires identical gradient repeats and identical supervised
+predictions within each precision. If the replay fails the report keeps
+the measurement and records ``split_unavailable``. The decomposition
+cannot change a verdict. A loss against zero has no label conversion
+and does not request this diagnostic.
+
 In one check of the two trained aspirin recipes, we took frames
 0, 32, …, 224, **one molecule per step**. On a V100 at a limit of
 :math:`10^{-4}`, one of three EquFlashV2 checkpoints and none of three
@@ -1022,6 +1058,29 @@ to 8.00 kcal/(mol Å).
 The same two exchange fits exceeded the gradient limit on all
 four targets. The other failures differed between CPU and GPU.
 No hardware ranking follows from a single round of repeats.
+
+**Transfer to new frames.** A second experiment used one fixed
+12,931-parameter cluster correlation program and six CPU checkpoints
+(three seeds, each fitted with ordinary and grouped contractions).
+With the same FP32 coordinates and normalized FP32 labels, we compared
+32 batches of eight aspirin molecules per checkpoint. The two FP32
+implementations agreed at :math:`10^{-4}` on every gradient. Against
+the ordinary FP64 implementation, 23 of the 192 ordinary and 25 of the
+192 grouped gradients exceeded that budget. In all 25 grouped cases the
+loss signal was larger than the model response at the worst component.
+Changing only the backward kernel would leave the main discrepancy in place.
+
+We then chose local precision plans using 64 training frames and gave
+48 validation frames veto power. Two previously unused windows of the
+original MD17 trajectory (frames 1536–1791 and 3072–3327) gave 384
+checkpoint–batch comparisons. The plans reduced failures from 54 to 22.
+With 256 calibration frames, four of six checkpoints had eligible plans.
+On just those four the counts were 39 and 3 out of 256. Halving the
+calibration tolerance with 64 frames left plans for two checkpoints.
+Their zero failures in 128 comparisons used exactly the same plans as
+the larger calibration sample. Always report rejected checkpoints and
+the baseline on the accepted subset. These correlated frames from one
+molecule cannot establish a failure probability for a new potential.
 
 Repeat the reference on the **same input** before interpreting a
 paired discrepancy. For example, a two-thread CPU run of Equiformer V3

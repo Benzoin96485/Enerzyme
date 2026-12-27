@@ -159,11 +159,19 @@ def _check_training_values(outputs, grads, repetition):
         raise MutableExecution("The training probe produced no parameter gradients.")
 
 
-def _training_gradients(model, graph, *, repeats, terms=None, require_double=False):
+def _same_predictions(first, current):
+    """Equal total gradients alone do not identify the loss derivative."""
+    import torch
+
+    return all(k in current and current[k].dtype == x.dtype and torch.equal(x, current[k].detach().cpu())
+               for k, x in first.items())
+
+
+def _training_gradients(model, graph, *, repeats, terms=None, require_double=False, predictions=None):
     """Differentiate the benchmark objective with the original trainable subset."""
     import torch
 
-    from ..models.mp.calibration import DisconnectedLoss, _force_step, _snapshot, _step_fields, _targets
+    from ..models.mp.calibration import DisconnectedLoss, _force_step, _snapshot, _step_fields, _targets, loss_label
     from ..models.mp.recipe.precision_report import _fixed_execution, _format, _prepare
 
     fmt = _format(model)
@@ -183,6 +191,10 @@ def _training_gradients(model, graph, *, repeats, terms=None, require_double=Fal
                 raise
             outputs, grads = _snapshot(net, out)
             _check_training_values(outputs, grads, index)
+            if predictions is not None and index == 0:
+                predictions.update((loss_label(k), outputs[loss_label(k)]) for k, _, _ in terms)
+            elif predictions and not _same_predictions(predictions, outputs):
+                predictions.clear()
             if require_double and any(x.is_floating_point() and x.dtype != torch.float64
                                       for x in (*outputs.values(), *grads.values())):
                 from ..models.mp.recipe.precision_report import MutableExecution
@@ -232,6 +244,52 @@ def _loss_signals(model, graph, terms, signals, ids):
                 row.update(active=True, peak=float(peak), parameter=list(peaks)[int(index)])
 
 
+def _gradient_split(model, high, graph, terms, predictions, high_predictions, worst):
+    """Apply the observed loss derivative to the FP64 predictor at one parameter."""
+    import torch
+
+    from ..models.mp.calibration import _loss_terms, _step_fields, _stress_output, _targets
+    from ..models.mp.recipe.precision_report import _fixed_execution, _format, _prepare
+
+    # Differentiate the loss on independent leaves. A hook on E or Fa can
+    # also see paths between predictions, including the force derivative.
+    stress = "cell" in graph
+    fmt = _format(model)
+    if not predictions or not high_predictions:
+        raise ValueError("Supervised predictions changed across training repeats.")
+    names = tuple(predictions)
+    low = {k: predictions[k].to(fmt[0]).detach().requires_grad_() for k in names}
+    loss = sum(_loss_terms(low, stress, "mean", _targets(terms, *fmt, graph)).values())
+    seeds = torch.autograd.grad(loss, tuple(low.values()))
+    # Reuse the rounded target geometry of the original FP64 control.
+    wide = _format(high)
+    net = _benchmark_copy(high, "train").train()
+    data = _prepare(graph, *wide, torch.eye(3, dtype=torch.double))
+    with _fixed_execution(wide, models=(net,)):
+        net.zero_grad(set_to_none=True)
+        fields = _step_fields(data, stress)
+        out = _stress_output(net, fields) if stress else net(fields)
+        if not _same_predictions(high_predictions, out):
+            raise ValueError("Supervised FP64 predictions changed on replay.")
+        # The loss accepts either a scalar or a length-one total energy.
+        leaves = [(out[k], v.to(out[k]).reshape_as(out[k])) for k, v in zip(names, seeds) if out[k].requires_grad]
+        if not leaves:
+            return None
+        values, incoming = zip(*leaves)
+        weight = net.get_parameter(worst["name"])
+        # As in the measured loss, run the full backward including accumulation hooks.
+        torch.autograd.backward(values, incoming)
+        grad = weight.grad
+        if grad is None or grad.dtype != torch.float64:
+            return None
+        mixed = float(grad.flatten()[worst["index"]])
+    ref = worst["reference"]
+    signal = (mixed - ref) / (1 + abs(ref))
+    response = (worst["candidate"] - mixed) / (1 + abs(ref))
+    if all(math.isfinite(x) for x in (signal, response, mixed)):
+        return dict(fp64_with_target_seed=mixed, loss_signal=signal, model_response=response)
+
+
 def _compare_training_gradients(model, reference, graph, repeats, terms=None, *, high=None, limits=None):
     """Separate repeated calls, reordered inputs, device changes and promotion."""
     from ..certification.controls import _reverse_edges
@@ -240,6 +298,8 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None, *,
 
     limits = limits or {}
     result, controls, samples, gaps = {}, {}, {}, {}
+    split_requested = terms and high is not None and "fp64_dL" in limits
+    predictions, high_predictions = ({}, {}) if split_requested else (None, None)
 
     def unavailable(name, reason):
         gaps[name] = str(reason)
@@ -269,7 +329,8 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None, *,
         # A generator owns the RNG scope until exhausted or closed. Never
         # leave one suspended across a different control or a caller's draw.
         try:
-            with closing(_training_gradients(net, data, repeats=count, terms=terms, require_double=wide)) as trials:
+            with closing(_training_gradients(net, data, repeats=count, terms=terms, require_double=wide,
+                                             predictions=high_predictions if wide else None)) as trials:
                 for index, grads in enumerate(trials):
                     if index == 0:
                         first = grads
@@ -288,7 +349,7 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None, *,
         rounded = _prepare(graph, *_format(model), None)
         reference_control("fp64_dL", "fp64_repeat_dL", high, rounded, 3, wide=True)
     count = max(2, repeats)
-    with closing(_training_gradients(model, graph, repeats=count, terms=terms)) as trials:
+    with closing(_training_gradients(model, graph, repeats=count, terms=terms, predictions=predictions)) as trials:
         for index, after in enumerate(trials):
             for name, before in controls.items():
                 compare(name, before, after, index)
@@ -315,6 +376,21 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None, *,
             samples.pop(name, None)
     for name, observations in samples.items():
         result[name]["samples"] = observations
+    # Split a stable, out-of-budget component only. This extra replay is
+    # outside the timer and cannot change the measurement or its verdict.
+    row = result.get("fp64_dL")
+    if split_requested and row and row["worst"]["error"] > limits["fp64_dL"]:
+        try:
+            if any(k not in result or result[k]["worst"]["error"] for k in ("repeat_dL", "fp64_repeat_dL")):
+                raise ValueError("Gradient repeats are missing or differ.")
+            split = _gradient_split(model, high, rounded, terms, predictions, high_predictions, row["worst"])
+        except Exception as exc:  # The optional replay may invoke user-defined backward code.
+            row["split_unavailable"] = str(exc) or type(exc).__name__
+        else:
+            if split is not None:
+                row["split"] = split
+            else:
+                row["split_unavailable"] = "No finite FP64 response to the observed loss derivative."
     return result, gaps
 
 

@@ -2107,11 +2107,116 @@ def test_fp64_training_control_uses_rounded_graph_and_supervised_loss(monkeypatc
     assert metrics["repeat_dL"] == metrics["device_dL"] == metrics["fp64_repeat_dL"] == 0.
     row = result["sample"]["training_gradients"]["fp64_dL"]
     assert row["frame"] == 1 and 0 < row["worst"]["error"] == metrics["fp64_dL"]
+    split = row["split"]
+    assert abs(split["loss_signal"] + split["model_response"]) == pytest.approx(metrics["fp64_dL"])
+    assert "Signed error" in _summary(result)
     text = _summary(result)
     assert row["worst"]["name"] in text and text.count("Training gradient ") == 1
     for key in ("repeat_dL", "device_dL", "fp64_repeat_dL"):
         assert f"{key}=0" in text
     assert all(p.grad is None for p in source.parameters())
+
+
+@pytest.mark.parametrize("slope", [True, False])
+def test_supervised_gradient_split_changes_only_the_seed(slope, monkeypatch):
+    from importlib import import_module
+
+    benchmark = import_module("enerzyme.diagnostics.benchmark")
+
+    class Scalar(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.tensor([2.], dtype=torch.float32))
+
+        def forward(self, data):
+            e = self.w
+            if e.dtype == torch.float32:
+                # Same prediction with twice the derivative, or the original
+                # derivative with a different prediction.
+                e = 2 * e - 2 if slope else e + 1
+            return {"E": e, "Fa": data["Ra"] * 0.}
+
+    def check(bound):
+        rows, gaps = benchmark._compare_training_gradients(
+            Scalar().eval(), None, dict(Ra=torch.zeros(1, 3)), 2,
+            [("E", 1., torch.tensor([1.5], dtype=torch.float64))],
+            high=Scalar().double().eval(), limits={"fp64_dL": bound},
+        )
+        assert not gaps
+        return rows["fp64_dL"]
+
+    row = check(0.)
+    assert row["split"] == dict(fp64_with_target_seed=1. if slope else 3.,
+                                loss_signal=0. if slope else 1., model_response=.5 if slope else 0.)
+
+    def unsupported(*args):
+        raise (RuntimeError if slope else AssertionError)("No separate backward available")
+
+    monkeypatch.setattr(benchmark, "_gradient_split", unsupported)
+    assert "split_unavailable" not in check(1.)
+    fallback = check(0.)
+    assert fallback["worst"] == row["worst"] and "No separate backward" in fallback["split_unavailable"]
+
+
+def test_supervised_split_preserves_backward_hooks_and_singleton_energy_shapes():
+    from enerzyme.diagnostics.benchmark import _compare_training_gradients
+
+    class Scalar(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.tensor([2.], dtype=torch.float32))
+            self.registered = False
+
+        def forward(self, data):
+            if not self.registered:
+                def scale(p):
+                    p.grad.mul_(2)
+                self.w.register_post_accumulate_grad_hook(scale)
+                self.registered = True
+            e = self.w[0] if self.w.dtype == torch.double else 2 * self.w - 2
+            return {"E": e, "Fa": data["Ra"].detach()}
+
+    target = torch.tensor([1.5], dtype=torch.double)
+    rows, gaps = _compare_training_gradients(
+        Scalar().eval(), None, dict(Ra=torch.zeros(1, 3), N=[1]), 2,
+        [("E", .25, target), ("E_per_atom", .75, target)],
+        high=Scalar().double().eval(), limits={"fp64_dL": 0.},
+    )
+    assert not gaps
+    # Both energies and both upstreams match. Only the derivative differs.
+    assert rows["fp64_dL"]["split"] == dict(fp64_with_target_seed=2., loss_signal=0., model_response=2/3)
+
+
+@pytest.mark.parametrize("drift", ["target", "reference", "replay"])
+def test_supervised_split_requires_repeatable_predictions_even_at_equal_gradients(drift):
+    from enerzyme.diagnostics.benchmark import _compare_training_gradients
+
+    calls = 0
+
+    class Scalar(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.tensor([2.], dtype=torch.float32))
+
+        def forward(self, data):
+            nonlocal calls
+            wide = self.w.dtype == torch.double
+            calls += int(wide)
+            e = self.w if wide else self.w + 1
+            # Changing sign preserves d(E^2)/dw while reversing the upstream.
+            if (wide and calls == (2 if drift == "reference" else 4) and drift != "target"
+                    or not wide and drift == "target" and not hasattr(self, "seen")):
+                e = -e
+            self.seen = True
+            return {"E": e, "Fa": data["Ra"] * 0.}
+
+    rows, gaps = _compare_training_gradients(
+        Scalar().eval(), None, dict(Ra=torch.zeros(1, 3)), 2, [("E", 1., torch.zeros(1))],
+        high=Scalar().double().eval(), limits={"fp64_dL": 0.},
+    )
+    assert not gaps and rows["repeat_dL"]["worst"]["error"] == rows["fp64_repeat_dL"]["worst"]["error"] == 0.
+    row = rows["fp64_dL"]
+    assert row["worst"]["error"] == .4 and "split" not in row and "predictions" in row["split_unavailable"]
 
 
 def test_original_pose_budget_uses_both_recorded_calls_and_rounded_inputs(monkeypatch):
