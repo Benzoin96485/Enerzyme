@@ -17,6 +17,7 @@ from ..certification.api import _resolve
 from ..certification.controls import _ACTIONS, _TRANSLATION, _check_pair, _gaps, _member_gaps, _pose, _probe
 from ..certification.frames import frames
 from ..certification.inputs import _real, _with_precision, edge_multiset_digest, embedding_inputs, molecular_graph, tensor_digest
+from ..certification.report import _source_reasons
 from .labels import graph_and_labels, label_arguments, model_targets, training_batch, units
 
 
@@ -1703,15 +1704,7 @@ def _summary(report):
             flags = {"std": "--energy-scale", "mean": "--energy-shift"}
             hints = [f"{k}={v} ({flags[k]} {k})" for k, v in unused.items()]
             lines.append("  Check units. Unused checkpoint values  " + "  ".join(hints))
-    reasons = {}
-    for key, check in report["contracts"].items():
-        if check.get("reason"):
-            reason = check["reason"].removeprefix(f"{key} ").partition(" Path:")[0]
-            reasons.setdefault(reason, []).append(key)
-    for reason, fields in reasons.items():
-        lines.append(f"  {', '.join(fields)}  {reason}")
-    if report.get("unsupported"):
-        lines.append(f"  {report['unsupported']}")
+    lines.extend(_source_reasons(report["contracts"], report.get("unsupported")))
     risks = report.get("branch_risks", {})
     if sites := risks.get("scalar_cusps"):
         site = sites[0]

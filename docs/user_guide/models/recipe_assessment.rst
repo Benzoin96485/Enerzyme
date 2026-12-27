@@ -912,6 +912,26 @@ a failed ``operation`` to the affected head. Check ``actions`` and
 ``occurrences`` before editing a shared input. Unsupported code can
 leave a check open without a trace.
 
+For example, run this from a checkout and inspect the two local rules.
+
+.. code-block:: bash
+
+   enerzyme assess enerzyme/config/recipe_dpa4.yaml --symmetry 'E(3)' --output dpa4.json
+
+The six ``focus_so2_linear`` occurrences share a reflection problem.
+The summary points to ``blocks.first.ops[6]`` and lists it before the
+unresolved rotation check for ``s2_project``. A local counterexample
+invalidates that step of a symmetry argument. It need not give a
+nonzero discrepancy in the final energy for a particular checkpoint.
+Test the affected output on a reflected structure. For an unfamiliar
+operation, supply or check its transformation law first. Switching to
+``SE(3)`` removes the reflection requirement but leaves the rotation
+question open.
+
+The short report shows one site for the strongest finding per action.
+For the full set, follow ``issues`` in the JSON. The static checks in
+``certify`` use the same grouped paths as ``assess``.
+
 For a compiled recipe, ``contracts.rewrites.layer_transfers`` identifies
 the verified regions. For a native Core, ``native_layers`` covers only
 the static layer plan and relies on the registered adapter. Reassess

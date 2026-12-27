@@ -551,35 +551,26 @@ def _paths(values, roots):
     return successor
 
 
-def _diagnostics(values, roots, *, all_causes=False):
-    """Explain the first failure of each kind, or group every distinct live local issue."""
+def _diagnostics(values, roots):
+    """Group live issues once, keeping a shortest path to each first occurrence."""
+    if all(status == "certified" for k in roots for status in values[k]["checks"].values()):
+        return
     successor = _paths(values, roots)
-    explained = set()
     groups = {}
-    # Values are inserted in execution order. Keep all local issues in the
-    # proof graph, but avoid expanding a path for every use in a long schedule.
     for key, value in values.items():
         if key not in successor or "issue" not in value:
             continue
         issue = value["issue"]
-        failures = {(action, issue["status"]) for action in issue["actions"]}
-        if all_causes:
-            cause = (value["operation"], issue["status"], tuple(issue["actions"]), issue["reason"])
-            if cause in groups:
-                groups[cause]["occurrences"] += 1
-                continue
-        elif failures <= explained:
+        cause = (value["operation"], issue["status"], tuple(issue["actions"]), issue["reason"])
+        if cause in groups:
+            groups[cause]["occurrences"] += 1
             continue
-        explained.update(failures)
         path = []
         while key is not None:
             path.append(key)
             key = successor[key]
-        evidence = {**issue, "location": value["location"], "operation": value["operation"], "trace": path}
-        if all_causes:
-            groups[cause] = dict(evidence, occurrences=1)
-        else:
-            yield evidence
+        groups[cause] = dict(issue, location=value["location"], operation=value["operation"],
+                             trace=path, occurrences=1)
     yield from groups.values()
 
 
@@ -598,11 +589,12 @@ def symmetry_obligations(report, *, output=None):
     result = []
     for field in outputs if output is None else [output]:
         item = outputs[field]
-        for cause in _diagnostics(report["values"], item["inputs"], all_causes=True):
-            result.append(dict(cause, output=field))
-        for cause in item["diagnostics"]:
-            if cause["operation"] == "declaration":
-                result.append(dict(cause, output=field, occurrences=1))
+        issues = item["diagnostics"]
+        if issues and "occurrences" not in issues[0]:
+            # Older reports only kept the first issue of each kind.
+            issues = list(_diagnostics(report["values"], item["inputs"]))
+            issues.extend(dict(i, occurrences=1) for i in item["diagnostics"] if i["operation"] == "declaration")
+        result.extend(dict(i, output=field) for i in issues)
     return result
 
 
@@ -1084,7 +1076,7 @@ def _analyze_source(spec, pipeline=None, *, sites=None):
             # Respect the stated contract without inventing a counterexample.
             checks["inversion"] = "unknown"
             diagnostics.append(dict(status="unknown", actions=["inversion"], location="equivariance_group",
-                                    operation="declaration", trace=[], reason="Only SO(3) was declared."))
+                                    operation="declaration", trace=[], occurrences=1, reason="Only SO(3) was declared."))
         outputs[field] = dict(state=name, source_port=asdict(port), mode=mode,
                               inputs=roots, checks=checks, diagnostics=diagnostics)
     report["representations"] = _representations(values, spec)

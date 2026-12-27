@@ -30,6 +30,38 @@ def test_default_static_check_and_standalone_recipe():
     assert torch.equal(state, torch.get_rng_state())
 
 
+@pytest.mark.parametrize("command", ["assess", "certify"])
+def test_cli_reports_each_blocking_action_without_upgrading_a_local_violation(command, tmp_path, monkeypatch, capsys):
+    from enerzyme.certification import read_reports
+    from enerzyme.cli import main
+    from enerzyme.diagnostics.assessment import _summary
+
+    source = CONFIG / "recipe_dpa4.yaml"
+    path = tmp_path / "report.jsonl"
+    args = ["enerzyme", command, str(source), "--symmetry", "E(3)"]
+    monkeypatch.setattr(sys, "argv", args)
+    assert main() == 0
+    text = capsys.readouterr().out
+    assert text.count("inversion violated at blocks.first.ops[6] (focus_so2_linear)") == 1
+    assert text.index("inversion violated") < text.index("rotation unknown")
+    assert "Local rule" in text and "[6 occurrences]" in text and " Path:" not in text
+
+    monkeypatch.setattr(sys, "argv", [*args, "--require-pass", "--json", "--output", str(path)])
+    assert main() == 1
+    record = json.loads(path.read_text())
+    assert json.loads(capsys.readouterr().out) == record
+    if command == "assess":
+        assert record["status"] == "review" and record["review"] == ["E", "Fa"]
+        assert text.strip() == _summary(record)
+        checks = record["contracts"]
+    else:
+        saved, = read_reports(path)
+        assert saved.status == "undetermined" and text.strip() == saved.summary()
+        checks = record["checks"]
+    issue, = [i for i in checks["Fa"]["issues"] if i["status"] == "violated"]
+    assert issue["occurrences"] == 6 and issue["trace"] and " Path:" in checks["Fa"]["reason"]
+
+
 def test_standalone_export_matches_assessment_and_calibration(tmp_path, monkeypatch, capsys):
     from enerzyme.certification.inputs import model_digest
     from enerzyme.diagnostics.harness import recipe_pipeline

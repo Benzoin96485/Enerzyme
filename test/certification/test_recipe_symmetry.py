@@ -95,6 +95,24 @@ def test_chiral_volume_and_component_norm_fail_different_obligations():
     assert restricted["outputs"]["atom_feature"]["checks"]["inversion"] == "unknown"
 
 
+def test_obligations_reuse_grouped_paths_and_restore_older_reports(monkeypatch):
+    from enerzyme.models.mp.recipe import symmetry, symmetry_obligations
+
+    report = analyze_symmetry(load_recipe(CONFIG / "recipe_dpa4.yaml"))
+    field = "atom_feature"
+    groups = report["outputs"][field]["diagnostics"]
+    assert next(i for i in groups if i["operation"] == "focus_so2_linear")["occurrences"] == 6
+    old = json.loads(json.dumps(report))
+    first = old["outputs"][field]["diagnostics"][0]
+    first.pop("occurrences")
+    old["outputs"][field]["diagnostics"] = [first]
+    expected = symmetry_obligations(old, output=field)
+    monkeypatch.setattr(symmetry, "_paths", lambda *_: pytest.fail("second path traversal"))
+    assert symmetry_obligations(report, output=field) == expected
+    with pytest.raises(ValueError, match="inversion violated.*focus_so2_linear.*Path:"):
+        require_symmetry(report, "inversion", output=field)
+
+
 def test_transpose_preserving_matrix_products():
     spec = load_recipe(CONFIG / "recipes/chiral_moment.yaml")
     ops = spec["blocks"]["volume"]["ops"]

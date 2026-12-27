@@ -203,8 +203,8 @@ class CertificationReport:
         if meta.get("weights"):
             lines.append(f"Weights  {meta['weights']}")
         if self.method == "static":
-            for key, item in self.checks.items():
-                lines.append(f"{key}  {item['status']}" + (f"  {item['reason']}" if item.get("reason") else ""))
+            lines.extend(f"{key}  {item['status']}" for key, item in self.checks.items())
+            lines.extend(_source_reasons(self.checks, self.evidence.get("reason")))
             if "gradient_consistency" in self.evidence and "gradient_consistency" not in self.checks:
                 lines.append(f"Energy gradient  {self.evidence['gradient_consistency']}")
             if "local_bounds" in self.evidence:
@@ -332,9 +332,35 @@ class CertificationReport:
             for key, item in self.checks.items():
                 lines.append(f"{key}  max observed {item['observed']:.6g}  "
                              f"linearization residual {item['residual']:.6g}")
-        if self.evidence.get("reason"):
+        if self.method != "static" and self.evidence.get("reason"):
             lines.append(self.evidence["reason"])
         return "\n".join(lines)
+
+
+def _source_reasons(checks, unsupported):
+    """One live site for each requested action, with local counterexamples first."""
+    if unsupported:
+        yield f"  Unsupported source  {unsupported}"
+    notes = {}
+    for key, check in checks.items():
+        if "actions" not in check or not check.get("issues"):
+            if (reason := check.get("reason")) and reason != unsupported:
+                notes.setdefault((True, reason), []).append(key)
+            continue
+        pending = dict(check["actions"])
+        for issue in check["issues"]:
+            status = issue["status"]
+            actions = [a for a in issue["actions"] if pending.get(a) == status]
+            if actions:
+                for action in actions:
+                    del pending[action]
+                count = issue.get("occurrences", 1)
+                repeated = f" [{count} occurrences]" if count > 1 else ""
+                reason = (f"Local rule  {', '.join(actions)} {status} at {issue['location']} "
+                          f"({issue['operation']}){repeated} — {issue['reason']}")
+                notes.setdefault((status != "violated", reason), []).append(key)
+    for (_, reason), fields in sorted(notes.items(), key=lambda row: row[0][0]):
+        yield f"  {', '.join(fields)}  {reason}"
 
 
 def _local_summary(evidence):
