@@ -725,6 +725,29 @@ def test_explicit_no_probe_budget_and_extxyz_labels(tmp_path):
     assert report["sample"]["label_errors"] == "untrained"
 
 
+def test_prediction_branch_is_not_a_training_control():
+    from enerzyme.diagnostics import compare_assessments
+    from enerzyme.diagnostics.benchmark import benchmark
+    from enerzyme.models.mp.calibration import calibrate_layers
+    from enerzyme.models.mp.precision import compile_precision
+
+    model = load_model(EXAMPLE, init_seed=105, test_mode=True)
+    report = assess(model, dataset=WATER)
+    compare_assessments(report, report)
+    with pytest.raises(ValueError, match="test.mode"):
+        assess(EXAMPLE, dataset=WATER, mode="train", test_mode=True)
+    with pytest.raises(ValueError, match="test.mode"):
+        benchmark(model, WATER, mode="train")
+    model.train()
+    for calibrate in (calibrate_layers, compile_precision):
+        with pytest.raises(ValueError, match="test.mode"):
+            calibrate(model, molecular_graph(WATER))
+    old = assess(EXAMPLE, dataset=WATER, mode="train")
+    old["model"]["test_mode"] = True
+    with pytest.raises(ValueError, match="test.mode"):
+        compare_assessments(old, old)
+
+
 def test_compare_prevents_cross_target_or_label_rankings():
     from enerzyme.diagnostics import compare_assessments
 

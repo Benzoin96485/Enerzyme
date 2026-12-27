@@ -5,6 +5,7 @@ import math
 from .inputs import _ATOM_INPUTS, embedding_inputs
 
 
+_TRANSLATION = (.25, -.5, .75)
 _ACTIONS = ("rotation", "inversion", "translation", "reverse_atoms", "shuffle_atoms", "reverse_edges")
 
 
@@ -182,7 +183,7 @@ def _check_pair(model, fmt, previous, current, scale, report):
 
 
 def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=None, rotate=False,
-           monitor=None, witness=None):
+           monitor=None, witness=None, translation=None):
     """Evaluate one graph inside the caller's fixed execution context."""
     import torch
 
@@ -193,8 +194,22 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
     results = {}
     controls = dict(errors=results, reference="identity_pose", scope="fixed_controls_without_probability_limits")
 
+    original = None
+
     def evaluate(label, graph, q):
+        nonlocal original
         args = _prepare(graph, *fmt, q)
+        if translation is not None and label == "identity":
+            original = args["Ra"].detach()
+        if translation is not None and label == "translation":
+            # Compare the two executed inputs relative to atom zero. Recenter
+            # only this diagnostic copy. Preserve both model calls and VJPs.
+            x, y = original.double(), args["Ra"].detach().double()
+            delta = ((y - y[:1]) - (x - x[:1])).abs().max().item()
+            if not math.isfinite(delta):
+                raise ValueError("Nonfinite translated coordinates at the model input precision.")
+            controls["relative_input_max"] = delta
+            controls["unresolved_translation"] = torch.equal(x, y)
         if monitor is not None:
             monitor(label, args)
         try:
@@ -203,6 +218,8 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
             exc.witness.update(action=label, seed=seed)
             if label == "reimage":
                 exc.witness.update(controls["reimage"])
+            if label == "translation":
+                exc.witness["shift"] = shift.tolist()
             raise
 
     def observe(label, graph, q=eye, inverse=None):
@@ -233,7 +250,7 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
     if "inversion" in actions:
         observe("inversion", data, -eye)
     if "translation" in actions:
-        shift = data["Ra"].new_tensor([.25, -.5, .75])
+        shift = data["Ra"].new_tensor(_TRANSLATION if translation is None else translation)
         observe("translation", dict(data, Ra=data["Ra"] + shift))
     if "permutation" in actions:
         n = len(data["Ra"])

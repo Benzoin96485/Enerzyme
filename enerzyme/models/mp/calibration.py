@@ -72,6 +72,11 @@ def loss_label(term):
     return "E" if term == "E_per_atom" else term
 
 
+def _check_training_branch(model, training):
+    if training and getattr(model, "test_mode", False) is True:
+        raise ValueError("For training, omit --test-mode or load the model with test_mode=False.")
+
+
 def _loss_weights(weights, training, stress):
     if weights is None:
         return
@@ -429,6 +434,7 @@ def calibrate_layers(
         raise ValueError("reference must be native or float64")
     if type(stress) is not bool:
         raise ValueError("stress must be boolean")
+    _check_training_branch(model, model.training)
     loss_weights = _loss_weights(loss_weights, model.training, stress)
     if stress:
         _validate_stress_batch(batch)

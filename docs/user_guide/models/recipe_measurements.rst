@@ -103,6 +103,16 @@ Input fields and metric definitions
   ``--cutoff`` selects which boundary to probe on a trajectory. It does
   not set the input radius.
 
+  For an uncapped short-range model with an atomic readout, a supplied
+  molecular list can omit entire interactions yet pass a translation
+  test. The check expects each directed pair strictly inside the first
+  cutoff once. It counts interior neighbors before rebuilding a sparse
+  reference list. Missing or repeated rows leave ``input_pair_coverage``
+  open. If you intentionally supplied a restricted graph, the measured
+  errors still describe that graph. External neighbor caps and directed
+  edge readouts have separate contracts. To check the full neighborhood,
+  omit ``idx_i``, ``idx_j`` and ``offsets`` and use ``--graph-radius``.
+
   A periodic NPZ uses a fixed ``cell[3,3]`` or one lattice per frame
   (``cell[frames,3,3]``), with lattice vectors as rows. The default is
   periodicity in all three directions. For slab or
@@ -246,6 +256,50 @@ Input fields and metric definitions
   CUDA allocation above the warm state. CPU memory stays unmeasured.
   Graph construction, loading, checking and compilation are outside
   the timed steps. Time one size range at a time.
+
+Does shifting the origin change the force?
+------------------------------------------
+
+Pick a displacement that is realistic for the simulation box. Adding
+a common vector to every position should leave an isolated potential's
+forces unchanged. Even when the atomic displacements are preserved,
+a learned intermediate position can round differently after the shift.
+
+.. code-block:: bash
+
+   enerzyme assess model.yaml --checkpoint model.pt --dataset poses.xyz \
+     --dtype float32 --translation 40 40 40 --compare-fp64 \
+     --limit translation_Fa=1e-5 --json
+
+``--translation`` replaces the default ``0.25 -0.5 0.75`` in coordinate
+units. The Python argument is ``translation=(40, 40, 40)``. The control
+moves every atom and leaves cell vectors and image offsets fixed. For
+a single atom moved across a periodic face use the separate
+``reimage_Fa`` control. Compare runs with the same shift.
+A shift lost entirely at the input precision needs a larger test.
+
+At the worst translated force, read
+``sample.control_maxima.translation.Fa.relative_input_max``. With the
+two actual coordinate tensors :math:`x,x'`, it records
+
+.. math::
+
+   \max_{i,k}|(x'_{ik}-x'_{0k})-(x_{ik}-x_{0k})|
+
+in FP64. Only the diagnostic uses atom zero as the origin. A nonzero
+value means the model saw a different geometry. If translation also
+gives the largest force gap over all symmetry checks, inspect
+``sample.fp64_control`` to separate input rounding from the
+calculation itself.
+
+On a four-atom TUCIP control with fixed, untrained weights, translating
+by 40 Å on each axis raised the force difference from
+:math:`3.53\times10^{-6}` for the default shift to
+:math:`9.94\times10^{-5}` in model units. Relative inputs were
+unchanged. The compact path dropped two directed rows just outside
+its guard. Restoring them at the same pose gave identical forces. The force difference persisted when
+the candidate rows were held fixed across poses. A changed row count
+alone cannot identify the cause.
 
 .. _reconstruct-assessment:
 

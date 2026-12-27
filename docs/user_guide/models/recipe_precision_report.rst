@@ -134,9 +134,9 @@ let :math:`U` be the upper bound over all rotations. Read
 ``checks.Fa`` as follows.
 
 * ``certified`` means :math:`U\le\tau`. Every covered pair satisfies
-  the tolerance. The rebuilt tables pass on validation frame zero.
+  the tolerance.
 * ``violated`` means :math:`L>\tau`. One verified pair suffices to
-  reject the stored tables on the same frame.
+  reject the tolerance on that frame.
 * ``undetermined`` leaves the question open. For example, the lower
   endpoint meets the limit but the upper bound exceeds it or is absent.
 
@@ -149,11 +149,13 @@ See :ref:`grid-output-bounds` for attribution of the upper bound.
 Compare device policies
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-For the development ethanol checkpoint, multiply model units by
-the recorded ``scale`` of about 26.90404 to obtain kcal/mol for
-energy differences or kcal/mol/Å for forces. The CUDA command above
-tests a force threshold of :math:`10^{-4}` kcal/mol/Å. Repeat with
-``--dtype float64`` and separately with ``--autocast``.
+The `original V3 experiment <https://github.com/Benzoin96485/Enerzyme/blob/a4045457ebbfb82ae865e6639f7986ec3255bcd3/docs/user_guide/models/recipe_precision_report.rst#L114>`_
+used a different edge convention from the current :doc:`recipe_checkpoint_audit`.
+On validation frame zero, the stored tables violated the rotation limit
+above and the rebuilt tables passed. The V100 runs below used a different
+force threshold of :math:`10^{-4}` kcal/mol/Å. For a new checkpoint,
+divide the physical tolerance by its own ``scale`` before passing
+thresholds to ``measure_precision``. The historical scale was about 26.90404.
 
 .. list-table:: V100, one trained ethanol frame, 256 pairs per run, kcal/mol/Å
    :header-rows: 1
@@ -270,7 +272,7 @@ The linearization holds detached values fixed in AD. The replay
 residual includes higher orders, movement of detached values and
 floating-point effects. It is a sampled diagnostic.
 
-On the 50 trained validation frames with 16 rotations per frame, the
+On the original 50 V3 validation frames with 16 rotations per frame, the
 largest force residual was :math:`3.13\,10^{-12}` kcal/mol/Å using
 same-resolution FP64 reference grids. In the initialized V2 example
 with a :math:`16\times17` reference grid the median relative force

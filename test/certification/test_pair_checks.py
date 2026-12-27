@@ -1,5 +1,6 @@
 """An explicit, perfectly equivariant list can still omit physical interactions."""
 from copy import deepcopy
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -37,6 +38,33 @@ def test_explicit_short_range_inputs_before_batching():
     assert "input_pair_coverage" in batch["missing"]
     separated = dict(Za=[3, 9], Ra=[[0., 0., 0.], [6., 0., 0.]], idx_i=[], idx_j=[])
     assert "input_pair_coverage" not in assess(net, dataset=separated)["missing"]
+
+
+def test_atomic_readout_on_a_fixed_molecular_graph(monkeypatch):
+    from enerzyme.data import neighbor_list
+
+    recipe = Path(__file__).resolve().parents[2] / "example/compiler/angle_sum.yaml"
+    graph = dict(Za=[8, 1, 1], Ra=[[0., 0., 0.], [.96, 0., 0.], [-.24, .93, 0.]])
+    omitted = dict(graph, idx_i=[0, 1, 0, 2], idx_j=[1, 0, 2, 0])
+    duplicate = dict(graph, idx_i=[0, 1, 0, 2, 1, 1], idx_j=[1, 0, 2, 0, 2, 2])
+    opts = dict(init_seed=105, translation=(40., 40., 40.), limits={"translation_Fa": 1.e-4})
+    for data in (omitted, duplicate, dict(graph, idx_i=[], idx_j=[])):
+        r = assess(recipe, dataset=data, **opts)
+        assert r["status"] == "review" and "input_pair_coverage" in r["missing"]
+        assert r["metrics"]["translation_Fa"] <= 1.e-4
+    far = dict(graph, Ra=[[0., 0., 0.], [5., 0., 0.], [-7., 0., 0.]], idx_i=[], idx_j=[])
+    assert "input_pair_coverage" not in assess(recipe, dataset=far, **opts)["missing"]
+    capped = assess(recipe, dataset=omitted, max_neighbors=2, **opts)
+    assert "continuity" in capped["review"] and "input_pair_coverage" not in capped["missing"]
+
+    def unexpected(*args):
+        raise AssertionError("unexpected neighbor reconstruction")
+
+    monkeypatch.setattr(neighbor_list, "cutoff_neighbor_list", unexpected)
+    assert assess(recipe, dataset=graph, **opts)["status"] == "pass"
+    full = dict(graph, idx_i=[0, 1, 0, 2, 1, 2], idx_j=[1, 0, 2, 0, 2, 1])
+    assert assess(recipe, dataset=full, **opts)["status"] == "pass"
+    assert "input_pair_coverage" in assess(recipe, dataset=omitted, **opts)["missing"]
 
 
 def test_periodic_self_images_need_opposite_shifts_and_cell_evidence():

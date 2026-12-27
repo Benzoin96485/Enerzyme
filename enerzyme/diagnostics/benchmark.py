@@ -113,6 +113,9 @@ def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed
         raise ValueError("Check the benchmark mode and nonnegative profile count.")
     if torch.is_inference_mode_enabled():
         raise ValueError("Computing forces needs coordinate gradients. Leave inference_mode first.")
+    from ..models.mp.calibration import _check_training_branch
+
+    _check_training_branch(model, mode == "train")
     net = _benchmark_copy(model, mode)
     return _measure(net, molecular_graph(data), mode, repeats, warmup, seed, profile, breakdown)
 

@@ -10,10 +10,11 @@ import json
 import math
 from pathlib import Path
 from statistics import median
+from sys import float_info
 
 from ..certification import certify
 from ..certification.api import _resolve
-from ..certification.controls import _ACTIONS, _check_pair, _gaps, _member_gaps, _pose, _probe
+from ..certification.controls import _ACTIONS, _TRANSLATION, _check_pair, _gaps, _member_gaps, _pose, _probe
 from ..certification.frames import frames
 from ..certification.inputs import _real, _with_precision, edge_multiset_digest, embedding_inputs, molecular_graph, tensor_digest
 from .labels import graph_and_labels, label_arguments, model_targets, training_batch, units
@@ -240,7 +241,7 @@ def _explain_force(model, high, witness, scale):
 
 
 def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference_device, proof,
-             compare_fp64, observables, loss_weights, check_batch, train_batch_size, policy_graphs, coverage, limits):
+             compare_fp64, observables, loss_weights, check_batch, train_batch_size, policy_graphs, coverage, limits, translation):
     """One tensor and RNG integrity check for the entire stream of observations."""
     import torch
 
@@ -276,7 +277,7 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         with _fixed_execution(_format(high), models=(high,)) if high is not None else nullcontext():
             report = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode,
                               reference, proof, witness, observables, loss_weights, check_batch, high,
-                              train_batch_size, policy_graphs, coverage, limits)
+                              train_batch_size, policy_graphs, coverage, limits, translation)
         if witness is not None and "prediction_failure" not in report:
             report["fp64_control"] = _explain_force(model, high, witness, scale)
         if any(t._version != version for t, version in versions):
@@ -329,13 +330,14 @@ def _pair_scope(model, boundary, graph_radius):
     field_only = (bool(rows) and len(readers) == 1 and readers[0]["layer"] == "multipole_field"
                   and all(row.get("operation") == "multipole_field" for row in rows))
     short = any(row["graph"] == "short" and row.get("role") == "pair_energy" for row in rows)
-    symmetric = any(type(m) is EdgeEnergyReduceLayer and m.pair_symmetry and _active(model, m)
-                    for m in getattr(model, "post_sequence", ()))
-    return dict(external=graph_radius, radius=max(known, default=0.), unknown=unknown,
-                symmetric=short or symmetric, field_only=field_only)
+    edges = [m for m in getattr(model, "post_sequence", ()) if type(m) is EdgeEnergyReduceLayer and _active(model, m)]
+    atomic = (not edges and not readers and not any(row.get("max_neighbors") for row in rows)
+              and getattr(getattr(model, "requires", None), "edge_set", None) == "sr")
+    return dict(external=graph_radius, radius=max(known, default=0.), unknown=unknown, atomic=atomic,
+                symmetric=short or any(m.pair_symmetry for m in edges), field_only=field_only)
 
 
-def _pair_issue(graph, prefix, *, external, radius, unknown, symmetric, field_only):
+def _pair_issue(graph, prefix, *, external, radius, unknown, atomic, symmetric, field_only):
     """Keep a missing physical neighbour distinct from an unproved support radius."""
     import numpy as np
     from ..data.neighbor_list import cutoff_neighbor_list
@@ -352,8 +354,20 @@ def _pair_issue(graph, prefix, *, external, radius, unknown, symmetric, field_on
         return dict(cutoff=None, reason="image offsets without a cell")
     if periodic and unknown:
         return dict(cutoff=None, reason="unknown periodic pair support or direction")
-    if external is not None or not (symmetric or periodic or radius):
+    if external is not None:
         return
+    if not (symmetric or periodic or radius):
+        if not (atomic and prefix) or _complete_pairs(graph):
+            return
+        # Count strictly interior neighbors before materializing a possibly
+        # dense list. Leave cutoff ties and the actual verdict to active().
+        from scipy.spatial import cKDTree
+
+        tree = cKDTree(graph["Ra"].numpy())
+        cutoff = float(prefix[1].cutoff_sr)
+        interior = cutoff * (1 - 8 * np.finfo(float).eps)
+        if tree.count_neighbors(tree, interior) - tree.n > len(graph["idx_i"]):
+            return dict(cutoff=cutoff, reason="too few directed neighbors inside the short-range cutoff")
     if not prefix:
         return dict(cutoff=None, reason="unknown short-range graph")
     cutoff = radius if field_only else max(radius, float(prefix[1].cutoff_sr))
@@ -430,6 +444,8 @@ def _record_controls(maxima, controls, index, scale, force):
         for field, value in fields.items():
             if field not in worst or value * scale > worst[field]["value"]:
                 worst[field] = dict(frame=index, value=value * scale)
+                if action == "translation":
+                    worst[field]["relative_input_max"] = controls["relative_input_max"]
                 if action == "reimage":
                     worst[field].update(controls["reimage"])
                 if action == "rotation":
@@ -478,7 +494,7 @@ def _mode_dependent_fields(model):
 
 
 def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness,
-             observables, loss_weights, check_batch, high, train_batch_size, policy_graphs, coverage, limits):
+             observables, loss_weights, check_batch, high, train_batch_size, policy_graphs, coverage, limits, translation):
     import torch
 
     from ..models.mp.precision_identity import numerical_target
@@ -493,6 +509,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
 
     device, dtype = _format(model)
     maxima, pose_gaps, timings = {}, {}, []
+    unresolved_translation = 0
     skipped_permutations = Counter()
     actions = GROUPS[symmetry] + ("permutation",)
     if any(k.startswith("reimage_") for k in limits):
@@ -620,7 +637,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 controls, predictions, repeated = _probe(
                     model, graph, actions, seed=(419 + index) % 2**32,
                     rotate=True, fields=observables, monitor=monitor.start(index, graph) if monitor else None,
-                    witness=witness,
+                    witness=witness, translation=translation,
                 )
             else:
                 predictions = _pose(model, _prepare(graph, device, dtype, eye), eye)
@@ -641,6 +658,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             if "reimage" in controls and monitor and monitor.reimage_flips is not None:
                 controls["reimage"]["directed_flips"] = monitor.reimage_flips
             _record_controls(maxima, controls, index, scale, force)
+            unresolved_translation += controls["unresolved_translation"]
             cyclic_shuffles += "shuffle_shift" in controls
             skipped_permutations.update(controls.get("skipped_permutations", ()))
             reimaged += "reimage" in controls
@@ -747,12 +765,14 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                   labels=fields, labels_sha256=targets.hexdigest() if fields else None,
                   label_errors="untrained" if initialized else "measured" if fields else "unavailable",
                   nonzero_force_controls=nonzero,
-                  control_maxima=maxima, checked_frames=checked,
+                  control_maxima=maxima, checked_frames=checked, translation=translation,
                   target=numerical_target(device), **_dtypes(model, (device, dtype)))
     if failure is not None:
         result.update(prediction_failure=failure, label_errors="incomplete")
     elif not initialized and fields:
         result["label_absolute_sums"] = {k: errors[k] for k in fields}
+    if unresolved_translation:
+        result["unresolved_translation"] = unresolved_translation
     if "reimage" in actions:
         result["reimage_frames"] = reimaged
     # With the same ordered inputs and seeds, older reports differ only
@@ -890,9 +910,14 @@ def _policy_graphs(policies):
     return ordered, multisets, {k: v for k, v in casts.items() if v}
 
 
+def _finite_number(value):
+    # A JSON integer may be too large for float() or math.isfinite().
+    return type(value) in (int, float) and abs(value) <= float_info.max
+
+
 def _check_limits(limits):
     for key, value in limits.items():
-        if key not in _LIMIT_NAMES or type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+        if key not in _LIMIT_NAMES or not _finite_number(value) or value < 0:
             raise ValueError(f"Unknown metric or invalid upper limit for {key}.")
 
 
@@ -991,6 +1016,11 @@ def _verdict(report):
             metrics[key] = _comparison_gap(row)
         else:
             metrics.pop(key, None)
+    if sample.get("unresolved_translation"):
+        review.append("unresolved_translation")
+        for key in limits:
+            if key.startswith("translation_") and metrics.get(key, 0) <= limits[key]:
+                metrics.pop(key, None)
     if "first_periodic_molecular_graph" in sample:
         review.append("molecular_pairs_in_cell")
     trajectory = contacts or swaps or {}
@@ -1030,16 +1060,25 @@ def _verdict(report):
     return dict(report, metrics=metrics, exceeded=failed, invalid=invalid, missing=missing, review=review, status=status)
 
 
+def _translation_vector(values):
+    if (not isinstance(values, (tuple, list)) or len(values) != 3
+            or not all(map(_finite_number, values)) or not any(values)):
+        raise ValueError("Use a nonzero translation of three finite Cartesian displacements.")
+    return list(map(float, values))
+
+
 def assess(source, *, dataset=None, indices=None, all_frames=False, control_indices=None, checkpoint=None, init_seed=None,
            ff_id="FF01", block_backend=None, dtype=None, device=None, weights="inference", test_mode=False,
            symmetry="E(3)", trajectory=None, cutoff=None, graph_radius=None, max_neighbors=None, max_probes=None,
            energy_scale=None, energy_shift=None, repeats=0, mode=None, limits=None, reference_device=None,
            compare_fp64=False, stress=False, loss_weights=None, check_batch=False, train_batch_size=1,
-           precision_policy=None):
+           precision_policy=None, translation=None):
     """Assess one fixed design in evaluation mode and return a compact JSON-compatible report.
 
-    Accept a model, preset name, YAML file or definition mapping. All requested
+    Accept a built Enerzyme model, preset name, YAML file or definition mapping. All requested
     limits are absolute upper bounds. Missing evidence keeps a case open.
+    For a dataset, translation overrides the fixed Cartesian displacement
+    in coordinate units. It changes only the translation control.
     A pass is scoped to requested checks, never a statement of physical accuracy.
     precision_policy accepts a saved rotation precision report or its JSON path.
     This selects eval mode on the original target. The default without a policy
@@ -1091,7 +1130,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     mode="md" uses frozen inference kernels and compares the same inputs
     with those kernels disabled, independently of reference_device.
     """
-    from ..models.mp.calibration import _copy_model
+    from ..models.mp.calibration import _check_training_branch, _copy_model
     from ..models.mp.recipe import explain_continuity
     from ..models.mp.recipe.contacts import requires_cell
     import torch
@@ -1104,6 +1143,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     observables = ("E", "Fa", "stress") if stress else ("E", "Fa")
     if type(compare_fp64) is not bool or compare_fp64 and dataset is None:
         raise ValueError("Use a boolean compare_fp64 with a dataset.")
+    if translation is not None and dataset is None:
+        raise ValueError("Use a dataset for a translation control.")
+    translation = _translation_vector(_TRANSLATION if translation is None else translation)
     if symmetry not in ("E(3)", "SE(3)"):
         raise ValueError("Use E(3) or SE(3).")
     if mode is None:
@@ -1149,6 +1191,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         raise ValueError("Use --precision-policy with a dataset in eval mode on the selected device, "
                          "without trajectory, stress, batch or reference-device checks.")
     model = _resolve(source, "static", checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
+    _check_training_branch(model, mode == "train")
     # Source analysis reads the live eval module. Contact probes already run
     # on their own FP64 copy. Only a mode change or an observed forward needs
     # isolation here, especially for potentials with large parameter tables.
@@ -1245,7 +1288,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                 model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
                 initialized, repeats, mode, reference_device, proof, compare_fp64, observables, loss_weights, check_batch,
                 train_batch_size, _policy_graphs(policies),
-                _pair_scope(model, boundary, graph_radius), limits,
+                _pair_scope(model, boundary, graph_radius), limits, translation,
             )
         report["sample"]["control_indices"] = control_indices
         if periodic:
@@ -1275,6 +1318,8 @@ def _check_saved_verdict(r):
     """Detect stale decisions and omitted comparison inputs, without re-running either model."""
     _check_limits(r["limits"])
     sample = r.get("sample", {})
+    if sample.get("mode") == "train" and r.get("model", {}).get("test_mode"):
+        raise ValueError("Reassess training without --test-mode before comparing.")
     calls = sample.get("target_pose_calls", 1)
     if type(calls) is not int or calls not in (1, 2):
         raise ValueError("Invalid number of target_pose_calls.")
@@ -1325,6 +1370,8 @@ def _comparison_failure(report):
     # Nonfinite targets are observations worth saving, even when they
     # make a paired estimate impossible.
     invalid = report.get("invalid", ())
+    if report.get("sample", {}).get("unresolved_translation"):
+        return "Unresolved translation at input precision. Use a larger shift."
     if "prediction" in invalid:
         return "Incomplete target predictions. Inspect sample.prediction_failure."
     if "training_gradients" in invalid:
@@ -1350,7 +1397,7 @@ def compare_assessments(baseline, candidate):
                 or any(not isinstance(r.get(name, {}), dict) for name in ("model", "sample", "contacts", "swaps", "embedding_inputs"))
                 or not isinstance(r.get("contacts", {}).get("input_resolution", {}), dict)
                 or not isinstance(r.get("sample", {}).get("timing", {}), dict)
-                or any(k not in _LIMIT_NAMES or type(v) not in (float, int) or not math.isfinite(v) or v < 0
+                or any(k not in _LIMIT_NAMES or not _finite_number(v) or v < 0
                        for k, v in r["metrics"].items())):
             raise ValueError("Expected an assessment report.")
     if baseline["symmetry"] != candidate["symmetry"]:
@@ -1390,11 +1437,29 @@ def compare_assessments(baseline, candidate):
 
         if objective(a) != objective(b):
             raise ValueError("Incompatible assessment samples (training_loss).")
+
+        def shift(s):
+            # Older reports used the same fixed translation for every dataset.
+            maxima = s.get("control_maxima", {})
+            rows = maxima.get("translation", {}) if isinstance(maxima, dict) else None
+            if not isinstance(rows, dict) or not all(isinstance(t, dict) for t in rows.values()):
+                raise ValueError("Invalid translation controls in assessment.")
+            if "translation" not in s:
+                if any("relative_input_max" in t for t in rows.values()):
+                    raise ValueError("Missing translation vector in assessment.")
+                return list(_TRANSLATION)
+            if any(not _finite_number(t.get("relative_input_max")) or t["relative_input_max"] < 0
+                   for t in rows.values()):
+                raise ValueError("Invalid translation input evidence.")
+            return _translation_vector(s["translation"])
+
+        if shift(a) != shift(b):
+            raise ValueError("Use the same translation for paired controls.")
         if controls(a) != controls(b):
             raise ValueError("Incompatible assessment samples (control_indices).")
         for key in ("graphs_sha256", "labels_sha256", "target", "reference_target", "dtype", "input_dtype", "frozen",
                     "graph_after_geometry", "frames", "checked_frames", "cyclic_shuffles", "skipped_permutations", "mode",
-                    "train_batch_size", "reimage_frames", "periodic_cells_sha256"):
+                    "train_batch_size", "reimage_frames", "periodic_cells_sha256", "unresolved_translation"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
         if a.get("target_pose_calls", 1) != b.get("target_pose_calls", 1):
@@ -1508,6 +1573,8 @@ def add_arguments(subparsers):
     controls.add_argument("--symmetry", choices=("E(3)", "SE(3)"), default="E(3)", help="E(3) includes inversion")
     controls.add_argument("--stress", action="store_true", help="include full stress on one periodic cell per step. "
                           "Set a reimage_E, reimage_Fa or reimage_stress limit to shift one atom by a lattice vector")
+    controls.add_argument("--translation", type=float, nargs=3, metavar=("DX", "DY", "DZ"),
+                          help="global shift in coordinate units for the dataset control (default .25 -.5 .75)")
     controls.add_argument("--graph-radius", type=float, help="build uncapped sparse inputs or declare an external radius")
     controls.add_argument("--control-frames", nargs="+", type=int, metavar="I",
                           help="limit transformations, device comparisons and timing to these selected indices")
@@ -1685,6 +1752,8 @@ def _summary(report):
         if "reference_target" in data:
             scope = {True: "same-device copy only", False: "different device", None: "device identity unknown"}
             lines.append(f"  Reference {data['reference_target']['device']}  {scope[_same_device(data)]}")
+        if issue := data.get("short_pair_issue"):
+            lines.append(f"  Input pairs on frame {issue['frame']}  {issue['reason']}")
         if "fit_id_matches" in data:
             matches = "  ".join(f"{k} {v}" for k, v in data["fit_id_matches"].items())
             lines.append("  Checkpoint frame ID matches  " + (matches or "unverified (no source indices)"))
@@ -1710,6 +1779,15 @@ def _summary(report):
             worst = data["control_maxima"][action]["Fa"]
             lines.append(f"Symmetry  frame {worst['frame']}  {action} on {worst['atoms']} atoms  "
                          f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
+        if "translation" in data and (tuple(data["translation"]) != _TRANSLATION
+                                      or data.get("unresolved_translation")
+                                      or any(k.startswith("translation_") for k in report["limits"])):
+            lines.append(f"  Translation {data['translation']} in input units")
+            if row := data["control_maxima"].get("translation", {}).get("Fa"):
+                lines.append(f"  At worst translated force on frame {row['frame']}  "
+                             f"max input change relative to atom 0 {row['relative_input_max']:.5g}")
+            if data.get("unresolved_translation"):
+                lines.append(f"  No representable change on {data['unresolved_translation']} controls")
         if "reimage_frames" in data:
             lines.append(f"  Lattice shift of one atom on {data['reimage_frames']}/{data['checked_frames']} controls")
         for action, count in data.get("skipped_permutations", {}).items():
@@ -1854,6 +1932,7 @@ def run(args):
         report = assess(
             args.source, **_model_options(args), dataset=args.dataset, indices=args.frames, all_frames=args.all_frames,
             symmetry=args.symmetry, trajectory=args.trajectory, cutoff=args.cutoff, max_neighbors=args.max_neighbors,
+            translation=args.translation,
             graph_radius=args.graph_radius, max_probes=args.max_probes, control_indices=args.control_frames,
             energy_scale=args.energy_scale, energy_shift=args.energy_shift,
             repeats=args.repeats, mode=args.mode, reference_device=args.reference_device, compare_fp64=args.compare_fp64,

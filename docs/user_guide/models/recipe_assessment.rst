@@ -621,6 +621,11 @@ Compare different fits using the conversions from their own training.
 Test a force loss before a training run
 -----------------------------------------
 
+Leave ``--test-mode`` off for training. It selects the prediction
+branches of ``test_only`` and ``test_exclude`` layers, which can change
+the loss. If an older training report has ``model.test_mode`` set to
+``true``, rerun the assessment without this flag before comparing.
+
 Choose the loss explicitly when testing gradients against labels. With
 ``--mode train``, the default probe uses **zero targets even on labeled
 data**. A fitted model can show zero label error and still have large
