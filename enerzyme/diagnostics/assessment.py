@@ -71,7 +71,9 @@ def _boundaries(report):
                 molecular_pair_outputs=report.get("molecular_pair_outputs", []),
                 pair_energies=[r for r in rows if r.get("role") == "pair_energy"],
                 input_contract=report["design"].get("input_contract"),
-                issues=list(groups.values()), proposed_edits=candidate["edits"] if candidate else [])
+                issues=list(groups.values()), proposed_edits=candidate["edits"] if candidate else [],
+                edit_effect={k: candidate[k] for k in ("changes_function", "requires_retraining", "applied")}
+                if candidate else None)
 
 
 class _CutoffMonitor:
@@ -1741,6 +1743,8 @@ def _summary(report):
         lines.append(f"  {path}" + (f"  ({count} checks)" if count > 1 else ""))
     if len(paths) > 3:
         lines.append(f"  {len(paths) - 3} more paths in continuity.issues")
+    if boundary.get("proposed_edits"):
+        lines.append("  Proposed edits change the potential and require retraining. No edits applied.")
     if "swaps" in report:
         obs = report["swaps"]
         lines.append(f"Directed rank-{obs['max_neighbors']} swaps  {obs['probed']}/{obs['replacements']} tested"

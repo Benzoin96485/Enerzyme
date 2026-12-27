@@ -13,6 +13,8 @@ import yaml
 from enerzyme import assess, certify
 from enerzyme.certification import load_model, molecular_graph
 from enerzyme.cli import main
+from enerzyme.diagnostics import compare_assessments
+from enerzyme.diagnostics.assessment import _summary
 
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "example/compiler/first_network.yaml"
@@ -40,8 +42,6 @@ def design(taper=True):
     ("E", "-inf", 1, "identity"), ("Fa", "nan", 2, "repeat"), ("Fa", "inf", 3, "rotation"),
 ])
 def test_nonfinite_predictions_identify_the_failing_pose(monkeypatch, field, value, call, action):
-    from enerzyme.diagnostics import compare_assessments
-    from enerzyme.diagnostics.assessment import _summary
     from enerzyme.models.mp.recipe import precision_report
 
     align = precision_report._aligned
@@ -73,7 +73,6 @@ def test_nonfinite_predictions_identify_the_failing_pose(monkeypatch, field, val
 
 
 def test_nonfinite_stress_is_a_target_failure(monkeypatch):
-    from enerzyme.diagnostics.assessment import _summary
     from enerzyme.models.mp import stress
 
     evaluate = stress.energy_forces_stress
@@ -92,7 +91,6 @@ def test_nonfinite_stress_is_a_target_failure(monkeypatch):
 
 
 def test_nonfinite_outside_controls_does_not_publish_partial_mae_or_cost(monkeypatch, tmp_path):
-    from enerzyme.diagnostics.assessment import _summary
     from enerzyme.models.mp.recipe import precision_report
 
     model = load_model(EXAMPLE, init_seed=5, dtype=torch.float32).eval()
@@ -128,8 +126,6 @@ def test_nonfinite_outside_controls_does_not_publish_partial_mae_or_cost(monkeyp
 
 @pytest.mark.parametrize("field", ["cross_Fa", "E"])
 def test_nonfinite_batch_identifies_member_and_order(monkeypatch, field):
-    from enerzyme.diagnostics.assessment import _summary
-
     model = load_model(EXAMPLE, init_seed=3)
     forward = type(model).forward
 
@@ -203,8 +199,6 @@ def test_source_only_assessment_reads_eval_models_without_cloning(monkeypatch):
 
 
 def test_a_constant_output_cannot_supply_evidence_about_nonzero_force_transforms():
-    from enerzyme.diagnostics.assessment import _summary, compare_assessments
-
     model = load_model(design(), init_seed=2, dtype=torch.double)
     active = assess(model, dataset=WATER)
     assert active["sample"]["nonzero_force_controls"] == 1
@@ -261,8 +255,6 @@ def test_fp64_replay_keeps_the_member_that_exceeded_the_force_limit():
 
 
 def test_energy_limit_points_to_its_own_fp64_witness():
-    from enerzyme.diagnostics.assessment import _summary
-
     def offset(_, args, out):
         x = args[0]["Ra"]
         if x.dtype == torch.float32 and x.size(0) == 2:
@@ -279,8 +271,6 @@ def test_energy_limit_points_to_its_own_fp64_witness():
 
 
 def test_fp64_force_component_belongs_to_the_worst_ensemble_member():
-    from enerzyme.diagnostics.assessment import _summary
-
     def ensemble(_, args, out):
         force = out["Fa"]
         forces = torch.stack((force, force), dim=-1)
@@ -301,8 +291,6 @@ def test_fp64_force_component_belongs_to_the_worst_ensemble_member():
 
 
 def test_fp64_control_matches_cli_and_never_relaxes_budgets(monkeypatch, capsys, tmp_path):
-    from enerzyme.diagnostics.assessment import _summary
-
     with pytest.raises(ValueError, match="dataset"):
         assess(EXAMPLE, compare_fp64=True)
     with pytest.raises(ValueError, match="FP32"):
@@ -348,8 +336,6 @@ def test_fp64_replay_uses_the_reported_action_after_a_skipped_permutation():
 
 
 def test_measured_rotation_limits_do_not_include_inversion_or_other_actions():
-    from enerzyme.diagnostics.assessment import _summary
-
     chiral = EXAMPLE.parents[2] / "enerzyme/config/recipes/chiral_moment.yaml"
     frame = dict(Za=[8, 1, 6, 7], Ra=WATER["Ra"] + [[.2, .1, 1.4]])
     opts = dict(dataset=frame, init_seed=105, dtype=torch.double,
@@ -374,8 +360,6 @@ def test_measured_rotation_limits_do_not_include_inversion_or_other_actions():
 
 
 def test_summary_groups_repeated_paths_without_hiding_distinct_problems():
-    from enerzyme.diagnostics.assessment import _summary
-
     spec = design(False)
     for name in ("second", "third", "fourth"):
         spec["blocks"][name] = deepcopy(spec["blocks"]["exchange"])
@@ -398,6 +382,8 @@ def test_new_design_keeps_source_obligations_separate_from_contacts(tmp_path):
     assert r["status"] == "review" and r["review"] == ["continuity"]
     assert r["continuity"]["issues"][0]["witness"]["reason"] == "affine_bias"
     assert r["continuity"]["proposed_edits"]
+    assert r["continuity"]["edit_effect"] == dict(changes_function=True, requires_retraining=True, applied=False)
+    assert "require retraining" in _summary(r) and "For a new fit" in _summary(r)
     assert r["metrics"] == {} and "sample" not in r
     crossing = tmp_path / "cross.npz"
     np.savez(crossing, R=[[[0, 0, 0], [d, 0, 0], [0, .8, 0]] for d in (4.99, 5.01)], z=[6, 1, 8])
@@ -410,7 +396,6 @@ def test_new_design_keeps_source_obligations_separate_from_contacts(tmp_path):
     assert guarded["status"] == "pass" and guarded["metrics"]["contact_work"] < 1e-9
     assert json.loads(json.dumps(guarded, allow_nan=False)) == guarded
     assert guarded["model"]["config_sha256"] != risk["model"]["config_sha256"]
-    from enerzyme.diagnostics import compare_assessments
 
     assert compare_assessments(risk, guarded)["candidate_minus_baseline"]["contact_work"] < 0
     assert guarded["contacts"]["worst_dF"]["step"] == 1
@@ -420,8 +405,6 @@ def test_new_design_keeps_source_obligations_separate_from_contacts(tmp_path):
 
 
 def test_angle_messages_need_both_windows_even_with_exact_symmetry(tmp_path):
-    from enerzyme.diagnostics.assessment import _summary
-
     spec = yaml.safe_load(EXAMPLE.with_name("angle_sum.yaml").read_text())
     path = tmp_path / "crossing.npz"
     np.savez(path, z=[6, 1, 8], R=[[[0., 0., 0.], [d, 0., 0.], [.8, 1.1, 0.]] for d in (4.99, 5.01)])
@@ -442,8 +425,6 @@ def test_angle_messages_need_both_windows_even_with_exact_symmetry(tmp_path):
 
 
 def test_attention_denominator_changes_a_surviving_message_with_the_same_numerator(tmp_path):
-    from enerzyme.diagnostics.assessment import _summary
-
     case = yaml.safe_load((EXAMPLE.parents[2] / "enerzyme/config/recipes/sparse_attention.yaml").read_text())
     ops = case["blocks"]["attention"]["ops"]
     start = next(i for i, op in enumerate(ops) if op[0] == "normalized")
@@ -470,6 +451,7 @@ def test_attention_denominator_changes_a_surviving_message_with_the_same_numerat
     assert issue["action"] == "protect_normalization"
     assert "inside the denominator" in _summary(raw)
     assert not raw["continuity"]["proposed_edits"]
+    assert raw["continuity"]["edit_effect"] is None
     assert smooth["status"] == "pass" and smooth["metrics"]["contact_work"] < 1.e-9
 
 
@@ -518,8 +500,6 @@ def test_npz_preserves_electronic_state_and_atom_roles(tmp_path):
 
 
 def test_npz_charge_controls_tensornet_verdict_and_pairing(tmp_path):
-    from enerzyme.diagnostics import compare_assessments
-
     model = load_model("tensornet", init_seed=7, dtype=torch.float32, block_backend="recipe").eval()
     del model._certification_source
     graph = molecular_graph(dict(WATER, Q=0.))
@@ -578,8 +558,6 @@ def test_swap_cli_forwards_fixed_state_and_distinguishes_review(tmp_path, monkey
 
 
 def test_strict_checkpoint_observations_and_mae(tmp_path):
-    from enerzyme.diagnostics.assessment import _summary
-
     model = load_model(EXAMPLE, init_seed=12, dtype=torch.double)
     ckpt = tmp_path / "data.pt"
     torch.save(dict(model=model.state_dict(), std=3., mean=-2.), ckpt)
@@ -594,7 +572,6 @@ def test_strict_checkpoint_observations_and_mae(tmp_path):
     assert r["status"] == "fail" and r["exceeded"] == ["energy_mae_per_atom"]
     assert r["metrics"]["energy_mae_per_atom"] == pytest.approx(.5)
     assert r["metrics"]["force_mae"] == pytest.approx(.5)
-    from enerzyme.diagnostics import compare_assessments
     assert r["schema"] == 2
     assert r["sample"]["label_absolute_sums"] == pytest.approx(dict(E=1., Fa=9.))
     legacy = deepcopy(r)
@@ -742,7 +719,6 @@ def test_explicit_no_probe_budget_and_extxyz_labels(tmp_path):
 
 
 def test_prediction_branch_is_not_a_training_control():
-    from enerzyme.diagnostics import compare_assessments
     from enerzyme.diagnostics.benchmark import benchmark
     from enerzyme.models.mp.calibration import calibrate_layers
     from enerzyme.models.mp.precision import compile_precision
@@ -765,8 +741,6 @@ def test_prediction_branch_is_not_a_training_control():
 
 
 def test_compare_prevents_cross_target_or_label_rankings():
-    from enerzyme.diagnostics import compare_assessments
-
     first = assess(EXAMPLE, dataset=dict(WATER, E=.1), repeats=1)
     new = assess(design(), dataset=dict(WATER, E=.1), repeats=1)
     delta = compare_assessments(first, json.loads(json.dumps(new)))
@@ -782,8 +756,6 @@ def test_compare_prevents_cross_target_or_label_rankings():
 
 
 def test_saved_comparisons_recheck_verdict_and_match_real_inputs():
-    from enerzyme.diagnostics import compare_assessments
-
     report = assess(EXAMPLE, dataset=dict(WATER, E=.1), dtype=torch.float32, reference_device="cpu", repeats=1,
                     limits={"symmetry_Fa": 1.})
     assert report["status"] == "pass" and report["metrics"]["symmetry_Fa"] > 0.
@@ -1093,7 +1065,6 @@ def test_fit_seeds_and_explicit_frame_ids_guard_held_out_pairs(tmp_path):
 
 def test_trajectory_overlap_is_independent_of_label_selection(tmp_path):
     from example.compiler.paired import summarize
-    from enerzyme.diagnostics.assessment import _summary
 
     source = tmp_path / "source.npz"
     xyz = [[[0., 0., 0.], [d, 0., 0.], [0., 1.8, 0.]] for d in (4.92, 4.93, 4.99, 5.01)]
@@ -1139,8 +1110,6 @@ def test_trajectory_overlap_is_independent_of_label_selection(tmp_path):
 @pytest.mark.parametrize("swaps", [False, True])
 def test_trajectory_only_pairs_preserve_order_and_fit_ids(tmp_path, swaps):
     from example.compiler.paired import summarize
-    from enerzyme.diagnostics.assessment import _summary
-    from enerzyme.diagnostics import compare_assessments
 
     opts = dict(cutoff=5., max_neighbors=1) if swaps else {}
     field, metric = ("swaps", "swap_Fa") if swaps else ("contacts", "contact_work")
@@ -1192,8 +1161,6 @@ def test_python_fits_differ_even_with_identical_parameter_counts_and_names():
 
 def test_compare_reports_separates_weight_changes_from_table_changes():
     from enerzyme.certification.inputs import model_digest, tensor_digest
-    from enerzyme.diagnostics import compare_assessments
-    from enerzyme.diagnostics.assessment import _summary
 
     net = load_model(EXAMPLE, init_seed=43)
     net.register_buffer("example_radii", torch.tensor([.2]))
@@ -1264,8 +1231,6 @@ def test_reference_device_compares_original_pose_and_checks_once_per_stream(monk
 
 
 def test_reference_copy_scope_survives_device_aliases_and_old_reports():
-    from enerzyme.diagnostics.assessment import _summary, compare_assessments
-
     report = assess(EXAMPLE, dataset=WATER, device="cpu", reference_device="cpu:0", limits={"device_Fa": 0.})
     assert report["status"] == "pass" and report["sample"]["same_device"] is True
     assert "Reference cpu  same-device copy only" in _summary(report)
@@ -1302,8 +1267,6 @@ def test_paired_device_observations():
 
 
 def test_source_comparison_names_changed_scope_and_requires_same_limits():
-    from enerzyme.diagnostics import compare_assessments
-
     a, b = assess(design(False)), assess(design())
     assert compare_assessments(a, b)["changed_checks"] == {"continuity": [a["continuity"]["status"], "guarded"]}
     for key, value in (("limits", {"median_ms": 4}), ("max_neighbors", 10), ("metrics", {"median_ms": np.nan})):
@@ -1351,7 +1314,6 @@ def test_near_cutoff_precision_can_change_the_graph_despite_safe_window():
     witness = low["sample"]["neighborhood"]["witness"]
     assert witness["action"] == "input_precision"
     assert witness["count"] == 2
-    from enerzyme.diagnostics import compare_assessments
     stale = deepcopy(low)
     stale["metrics"]["cutoff_flips"] = 1
     with pytest.raises(ValueError, match="Stale assessment metrics"):
@@ -1382,7 +1344,6 @@ def test_first_conditional_force_probe_reuses_the_stream_and_skips_jacobians(mon
     assert "gradient_consistency" in report["review"]
     issues = report["contracts"]["gradient_consistency"]["issues"]
     assert issues[0]["kind"] == "detached_max" and issues[0]["occurrences"] > 0
-    from enerzyme.diagnostics.assessment import _summary
 
     assert "softmax_receiver" in _summary(report)
 
@@ -1391,7 +1352,6 @@ def test_sparse_input_graph_reuses_periodic_images_and_labels(tmp_path):
     from ase import Atoms
     from ase.io import write
     from enerzyme.data.neighbor_list import cutoff_neighbor_list
-    from enerzyme.diagnostics import compare_assessments
 
     # Two directions to multiple images, including images of the atom itself.
     cell = np.diag([4., 19., 21.])
@@ -1416,8 +1376,6 @@ def test_sparse_input_graph_reuses_periodic_images_and_labels(tmp_path):
 
 @pytest.mark.parametrize("periodic", [False, True])
 def test_contact_input_resolution_is_separate_from_the_fp64_work_probe(tmp_path, periodic):
-    from enerzyme.diagnostics import compare_assessments
-
     crossing = tmp_path / "single.npz"
     lengths = (4.99, 5.01)
     if periodic:
@@ -1518,7 +1476,7 @@ def test_timed_assessment_records_the_deployed_graph_only_on_a_warmup(monkeypatc
 def test_timed_stream_uses_the_observed_dispatch_on_one_private_model(monkeypatch):
     from importlib import import_module
 
-    from enerzyme.diagnostics import assessment, compare_assessments
+    from enerzyme.diagnostics import assessment
     from enerzyme.models.mp import calibration
 
     timing = import_module("enerzyme.diagnostics.benchmark")
@@ -1554,9 +1512,6 @@ def test_timed_stream_uses_the_observed_dispatch_on_one_private_model(monkeypatc
 
 @pytest.mark.parametrize("with_data", [False, True])
 def test_frozen_weights_do_not_make_a_smaller_architecture(with_data):
-    from enerzyme.diagnostics import compare_assessments
-    from enerzyme.diagnostics.assessment import _summary
-
     model = load_model(design(), init_seed=9, dtype=torch.float32)
     opts = dict(dataset=WATER) if with_data else {}
     total = sum(p.numel() for p in model.parameters())
@@ -1580,8 +1535,6 @@ def test_frozen_weights_do_not_make_a_smaller_architecture(with_data):
 
 @pytest.mark.parametrize("mode", ["train", "eval"])
 def test_same_program_needs_the_same_trainable_subset(mode):
-    from enerzyme.diagnostics import compare_assessments
-
     model = load_model(design(), init_seed=9, dtype=torch.float32)
     options = dict(dataset=WATER, mode=mode)
 
@@ -1647,8 +1600,6 @@ def test_cell_dependent_readouts_cannot_be_checked_on_image_offsets_alone():
 
 
 def test_shuffle_adds_a_distinct_permutation_and_identifies_changed_probes():
-    from enerzyme.diagnostics import compare_assessments
-
     # A term coupling only the first and last atom survives reversal.
     # Any other nontrivial permutation on three atoms changes the pair.
     def endpoints(module, args, out):
@@ -1684,8 +1635,6 @@ def test_shuffle_adds_a_distinct_permutation_and_identifies_changed_probes():
 
 
 def test_label_stream_keeps_unprobed_errors_and_separates_each_control(tmp_path):
-    from enerzyme.diagnostics import compare_assessments
-
     file = tmp_path / "weights.pt"
     torch.save({"model": load_model(EXAMPLE, init_seed=42).state_dict()}, file)
     frames = [dict(WATER, E=e, Fa=np.full((3, 3), e)) for e in (0., 100., 1., 2.)]
@@ -1719,7 +1668,6 @@ def test_label_stream_keeps_unprobed_errors_and_separates_each_control(tmp_path)
 
 
 def test_periodic_assessment_measures_tensor_labels_and_rotates_the_cell(tmp_path, monkeypatch, capsys):
-    from enerzyme.diagnostics.assessment import _summary
     from enerzyme.models.mp.stress import energy_forces_stress
     from enerzyme.data.neighbor_list import cutoff_neighbor_list
 
@@ -1863,8 +1811,6 @@ def test_reimage_requires_relative_motion_and_preserves_self_images():
 
 
 def test_periodic_assessment_preserves_full_cells_and_checks_explicit_images():
-    from enerzyme.diagnostics import compare_assessments
-
     graph = molecular_graph(WATER)
     with pytest.raises(ValueError, match="cell"):
         assess(EXAMPLE, dataset=graph, stress=True)
@@ -1924,8 +1870,6 @@ def test_md_cutoff_replays_actual_ase_inputs_without_stress(monkeypatch, box):
 
 
 def test_md_radius_dictionary_rechecks_geometry_and_labels():
-    from enerzyme.diagnostics import compare_assessments
-
     model = load_model(EXAMPLE, init_seed=1542, dtype=torch.float32)
     frame = dict(WATER, E=1., Fa=np.zeros((3, 3)), cell=np.eye(3) * 12)
 
@@ -1993,7 +1937,6 @@ def test_md_kernel_comparison_is_same_device_and_budgeted(monkeypatch):
     assert sample["kernel_witnesses"]["kernel_Fa"] == 1
     assert max(sample["pose_gaps"]["kernel_Fa"]) == pytest.approx(.25)
     assert sample["pose_gaps"]["device_Fa"] == [0., 0.]
-    from enerzyme.diagnostics import compare_assessments
     for name in ("device_Fa", "kernel_Fa"):
         stale = deepcopy(report)
         stale["metrics"][name] = .3
@@ -2015,7 +1958,6 @@ def test_md_kernel_comparison_is_same_device_and_budgeted(monkeypatch):
 
 def test_device_and_md_budgets_cover_both_target_identity_calls(monkeypatch):
     from enerzyme.certification import controls
-    from enerzyme.diagnostics import compare_assessments
 
     original, calls = controls._pose, []
 
@@ -2051,8 +1993,6 @@ def test_device_and_md_budgets_cover_both_target_identity_calls(monkeypatch):
 
 
 def test_md_kernel_stress_uses_the_same_periodic_inputs():
-    from enerzyme.diagnostics.assessment import _summary
-
     report = assess(design(), dataset=dict(WATER, cell=8 * np.eye(3)), graph_radius=5.1, mode="md", stress=True)
     assert report["metrics"]["kernel_stress"] == 0.
     assert report["sample"]["kernel_witnesses"]["kernel_stress"] == 0
@@ -2064,7 +2004,6 @@ def test_md_kernel_stress_uses_the_same_periodic_inputs():
 def test_training_gradients_are_checked_separately_from_force_outputs(monkeypatch, periodic):
     from importlib import import_module
     benchmark = import_module("enerzyme.diagnostics.benchmark")
-    from enerzyme.diagnostics.assessment import _summary
 
     graph = dict(WATER, cell=8 * np.eye(3)) if periodic else WATER
     source = load_model(EXAMPLE, init_seed=23, dtype=torch.float64).train()
@@ -2098,8 +2037,6 @@ def test_training_gradients_are_checked_separately_from_force_outputs(monkeypatc
 
 
 def test_training_order_control_preserves_periodic_images_and_loss():
-    from enerzyme.diagnostics.assessment import _summary
-
     graph = dict(WATER, Ra=[[0., 0., 0.], [7.3, .6, 0.], [-.8, .3, .1]],
                  cell=8 * np.eye(3), Fa=np.full((3, 3), .2))
     model = load_model(EXAMPLE, init_seed=23, dtype=torch.float64)
@@ -2147,8 +2084,6 @@ def test_reference_drift_is_separate_from_a_target_failure(monkeypatch):
 
 
 def test_no_distinct_order_is_missing_evidence_for_a_permutation_limit():
-    from enerzyme.diagnostics.assessment import _summary, compare_assessments
-
     net = load_model(EXAMPLE, init_seed=23, dtype=torch.double)
     pair = dict(Za=[1, 8], Ra=[[0., 0., 0.], [1., 0., 0.]])
     reverse = dict(WATER, idx_i=[0, 1, 0], idx_j=[2, 2, 2])
@@ -2177,8 +2112,6 @@ def test_edge_reordering_uses_image_offsets_at_the_actual_input_precision():
 
 
 def test_unavailable_training_step_cannot_erase_a_different_gradient_violation():
-    from enerzyme.diagnostics.assessment import _summary, compare_assessments
-
     net = load_model(EXAMPLE, init_seed=23, dtype=torch.float32)
     graph = molecular_graph(WATER)
     graph["Ra"] = graph["Ra"].float().requires_grad_()
@@ -2216,8 +2149,6 @@ def test_no_training_reordering_evidence_when_rows_are_identical():
 
 
 def test_training_objective_is_explicit_even_with_matching_labels(tmp_path):
-    from enerzyme.diagnostics.assessment import _summary, compare_assessments
-
     path = EXAMPLE.with_name("angle_sum.yaml")
     model = load_model(path, init_seed=105, dtype=torch.double)
     checkpoint = tmp_path / "model.pt"
@@ -2250,7 +2181,6 @@ def test_training_objective_is_explicit_even_with_matching_labels(tmp_path):
 
 @pytest.mark.parametrize("periodic", [False, True])
 def test_label_gradients_and_timing_use_the_same_physical_targets(monkeypatch, periodic):
-    from enerzyme.diagnostics import compare_assessments
     from enerzyme.models.mp import calibration
     from enerzyme.models.mp.stress import energy_forces_stress
 
@@ -2299,8 +2229,6 @@ def test_label_gradients_and_timing_use_the_same_physical_targets(monkeypatch, p
 
 @pytest.mark.parametrize("energy", ["E", "E_per_atom"])
 def test_assess_training_uses_the_selected_collated_batch_for_loss_and_timing(monkeypatch, energy):
-    from enerzyme.diagnostics import compare_assessments
-    from enerzyme.diagnostics.assessment import _summary
     from enerzyme.diagnostics.harness import make_batch
     from enerzyme.models.mp import calibration
 
@@ -2383,9 +2311,6 @@ def test_training_batches_require_complete_controls_and_preserve_their_ids(tmp_p
 
 @pytest.mark.parametrize("weights", [None, {"E": 0.1, "Fa": 1.0}])
 def test_energy_bias_cannot_hide_a_missing_force_loss_path(weights):
-    from enerzyme.diagnostics import compare_assessments
-    from enerzyme.diagnostics.assessment import _summary
-
     net = load_model(EXAMPLE.with_name("angle_sum.yaml"), init_seed=31, dtype=torch.float32)
     net.requires_grad_(False)
     net.post_sequence[0].head[1].bias.requires_grad_(True)
@@ -2411,8 +2336,6 @@ def test_energy_bias_cannot_hide_a_missing_force_loss_path(weights):
 
 
 def test_single_device_loss_checks_repeats_without_timing_or_a_second_device():
-    from enerzyme.diagnostics.assessment import _summary
-
     record = assess(EXAMPLE, dataset=dict(WATER, Fa=np.zeros((3, 3))),
                     mode="train", loss_weights={"Fa": 1.}, limits={"repeat_dL": 0})
     assert "device_dL" not in record["metrics"] and record["metrics"]["repeat_dL"] == 0
@@ -2425,8 +2348,6 @@ def test_single_device_loss_checks_repeats_without_timing_or_a_second_device():
 
 
 def test_scalar_cusp_tracks_live_packed_inputs_and_reused_blocks():
-    from enerzyme.diagnostics.assessment import _summary
-
     spec = design()
     spec["schema"] = 2
     ops = spec["blocks"]["exchange"]["ops"]
@@ -2453,9 +2374,6 @@ def test_scalar_cusp_tracks_live_packed_inputs_and_reused_blocks():
 
 @pytest.mark.parametrize("reference", [None, "cpu"])
 def test_nonfinite_force_loss_is_a_witness_even_when_forces_are_finite(reference, monkeypatch, tmp_path, capsys):
-    from enerzyme.diagnostics import compare_assessments
-    from enerzyme.diagnostics.assessment import _summary
-
     spec = yaml.safe_load((EXAMPLE.parents[2] / "enerzyme/config/recipes/moment_normalization.yaml").read_text())
     # The fourth atom has no neighbors. The unsmoothed length has a
     # singular derivative when the entire vector copy is zero.
@@ -2500,7 +2418,6 @@ def test_nonfinite_force_loss_is_a_witness_even_when_forces_are_finite(reference
 @pytest.mark.parametrize("periodic", [False, True])
 def test_fp64_training_control_uses_rounded_graph_and_supervised_loss(monkeypatch, periodic):
     from enerzyme.models.mp import calibration
-    from enerzyme.diagnostics.assessment import _summary
 
     frame = dict(WATER, Fa=np.eye(3), E=float(2**36) + .5)
     if periodic:
@@ -2683,7 +2600,7 @@ def test_supervised_split_requires_repeatable_predictions_even_at_equal_gradient
 
 def test_original_pose_budget_uses_both_recorded_calls_and_rounded_inputs(monkeypatch):
     from enerzyme.certification import controls
-    from enerzyme.diagnostics import assessment, compare_assessments
+    from enerzyme.diagnostics import assessment
 
     # The selected graph is frame 1. Its second call alone has a transient
     # force error. No other action or reference should inherit that error.
@@ -2804,7 +2721,6 @@ def test_fp64_control_drift_does_not_convict_the_target(monkeypatch, drift_size,
 
 def test_norm_ratio_overflow_does_not_hide_component_witness(monkeypatch):
     from importlib import import_module
-    from enerzyme.diagnostics.assessment import _summary
 
     def gradients(model, graph, **kwargs):
         size = 1.e-300 if kwargs.get("require_double") else 1.e30
@@ -2823,7 +2739,6 @@ def test_norm_ratio_overflow_does_not_hide_component_witness(monkeypatch):
 @pytest.mark.parametrize("lost", ["device", "fp64"])
 def test_unavailable_reference_preserves_independent_controls_and_closes_rng_scopes(monkeypatch, lost):
     from importlib import import_module
-    from enerzyme.diagnostics import compare_assessments
 
     benchmark = import_module("enerzyme.diagnostics.benchmark")
     original = benchmark._training_gradients
@@ -3006,7 +2921,6 @@ def test_batch_cross_derivative_detects_exchange_cancelled_by_total_energy(monke
     assert r["status"] == "fail" and r["exceeded"] == ["batch_cross_Fa"]
     assert r["metrics"]["batch_cross_Fa"] == 3.
     assert r["sample"]["batch_check"]["cross_Fa"]["partner"] == 1
-    from enerzyme.diagnostics.assessment import _summary
 
     line = next(s for s in _summary(r).splitlines() if s.startswith("Exceeded  batch_cross_Fa="))
     assert "on frame 0 (slot 0) with frame 1" in line
@@ -3015,7 +2929,6 @@ def test_batch_cross_derivative_detects_exchange_cancelled_by_total_energy(monke
 @pytest.mark.parametrize("broken", ["shape", "disconnected"])
 @pytest.mark.parametrize("leak", [False, True])
 def test_partial_batch_check_keeps_measured_failures(monkeypatch, tmp_path, broken, leak):
-    from enerzyme.diagnostics import compare_assessments
     from example.compiler.paired import summarize
 
     checkpoint = tmp_path / "net.pt"
@@ -3061,14 +2974,13 @@ def test_unconnected_batch_gradient_stays_unknown(monkeypatch):
     r = assess(model, dataset=[WATER, WATER], all_frames=True, check_batch=True)
     assert r["status"] == "review" and "batch_cross_Fa" in r["missing"]
     assert "batch_cross_Fa" not in r["metrics"] and "disconnected" in r["sample"]["batch_check"]
-    from enerzyme.diagnostics import compare_assessments
     with pytest.raises(ValueError, match="Incomplete gradient or batch"):
         compare_assessments(r, r)
 
 
 @pytest.mark.parametrize("gap", [0., .2])
 def test_fp64_prediction_drift_is_local_to_one_frame(monkeypatch, gap):
-    from enerzyme.diagnostics import assessment, compare_assessments
+    from enerzyme.diagnostics import assessment
 
     original = assessment._pose
     count = 0
@@ -3110,7 +3022,6 @@ def test_fp64_prediction_drift_is_local_to_one_frame(monkeypatch, gap):
 @pytest.mark.parametrize("gap", [0., .2])
 def test_gradient_drift_is_local_to_one_step(monkeypatch, device, gap):
     from importlib import import_module
-    from enerzyme.diagnostics import compare_assessments
 
     benchmark = import_module("enerzyme.diagnostics.benchmark")
     original = benchmark._training_gradients

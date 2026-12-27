@@ -160,8 +160,12 @@ and changes only that choice. It runs in an installed copy of Enerzyme.
    print(changes["changed_checks"]["continuity"])       # ['risk', 'guarded']
    print(changes["parameter_change"])                   # 0
 
-Each issue gives the first operator path and a count. A proposed edit
-needs a new accuracy check. For attention, follow the normalization
+Each issue gives the first operator path and a count. If
+``continuity.proposed_edits`` is nonempty, inspect ``continuity.edit_effect``.
+The suggested changes alter the function, require retraining and have
+not been applied. To check a port, leave trained settings intact and
+probe the same crossing in the publisher's code. For a new design, fit
+and test the changed model separately. For attention, follow the normalization
 denominator too. Tapering the values alone can leave a changing set of
 keys in the denominator. With an external neighbor cap, add
 ``--max-neighbors K`` to the static check to flag possible replacements

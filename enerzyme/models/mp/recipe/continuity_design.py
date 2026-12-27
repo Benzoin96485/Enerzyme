@@ -11,11 +11,11 @@ _ADVICE = {
         "check_live_recipe",
         "Compare the installed blocks, local cutoffs and window modules to the source. Rebuild before rechecking.",
     ),
-    "nonzero_radial": ("gate_basis", "Supply a windowed expansion or gate the affected edge path."),
-    "affine_bias": ("gate_projection", "Apply the window after the last affine projection on this path."),
-    "ungated_message": ("gate_message", "Multiply the message by a matching window before aggregation."),
-    "last_neighbor": ("gate_message", "Gate the normalized message and probe removal of the last neighbor."),
-    "insufficient_order": ("increase_order", "Use a window with a zero of higher order at this radius."),
+    "nonzero_radial": ("gate_basis", "For a new fit, use a windowed expansion or gate the affected edge path."),
+    "affine_bias": ("gate_projection", "For a new fit, apply the window after the last affine projection on this path."),
+    "ungated_message": ("gate_message", "For a new fit, multiply the message by a matching window before aggregation."),
+    "last_neighbor": ("gate_message", "Probe removal of the last neighbor. For a new fit, gate the normalized message."),
+    "insufficient_order": ("increase_order", "For a new fit, use a window with a zero of higher order at this radius."),
     "truncated_pair_term": (
         "restore_pairs", "Keep the pairs needed by this term. Probe the list radius separately from the Core.",
     ),
@@ -43,7 +43,7 @@ _ADVICE = {
     "nonzero_window": ("match_radius", "Choose a window that vanishes at this graph's cutoff."),
     "mean_degree": (
         "avoid_degree_jump",
-        "Replace the discrete count by a fixed scale or smooth positive mass.",
+        "For a new fit, replace the discrete count by a fixed scale or smooth positive mass.",
     ),
     "hard_multipole_cutoff": (
         "inspect_field_boundary",
@@ -220,7 +220,7 @@ def design_advice(model, report, max_neighbors, programs, windows):
             # still change every surviving weight through normalization.
             action = "protect_normalization"
             message = (
-                "Window each edge's mass inside the denominator at this cutoff. "
+                "For a new fit, window each edge's mass inside the denominator at this cutoff. "
                 "Probe a crossing with a surviving neighbor and removal of the last neighbor."
             )
         elif row.get("leg") and row["graph"] != "triplet":
