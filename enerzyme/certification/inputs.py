@@ -252,6 +252,13 @@ def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights,
         for layer in layers or ():
             if layer["name"] == "Core" and "block_backend" in (layer.get("params") or {}):
                 layer["params"]["block_backend"] = block_backend
+    # Hash exactly the selected constructor inputs, after YAML aliases and
+    # explicit overrides, before a builder can modify its nested settings.
+    definition = None
+    if isinstance(source, dict) or Path(source).is_file():
+        import yaml
+
+        definition = sha256(yaml.safe_dump([name, layers, params], sort_keys=True).encode()).hexdigest()
     with _construction(105 if init_seed is None else init_seed):
         model = build_model(name, layers, params, verbose=0)
     label = f"untrained, seed {init_seed}"
@@ -270,13 +277,10 @@ def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights,
         model._certification_source["normalization"] = normalization
     if get_architecture(name).family not in ("recipe", "wrapper"):
         model._certification_source["block_backend"] = "recipe" if hasattr(model, "block_recipe") else "native"
-    if isinstance(source, dict):
-        import yaml
-
-        payload = yaml.safe_dump(source, sort_keys=True).encode()
-        model._certification_source.update(config_sha256=sha256(payload).hexdigest(), ff_id=ff_id)
-    elif Path(source).is_file():
-        model._certification_source.update(config_sha256=sha256(Path(source).read_bytes()).hexdigest(), ff_id=ff_id)
+    if definition is not None:
+        payload = yaml.safe_dump(source, sort_keys=True).encode() if isinstance(source, dict) else Path(source).read_bytes()
+        model._certification_source.update(config_sha256=sha256(payload).hexdigest(), ff_id=ff_id,
+                                           definition_sha256=definition)
     return model
 
 

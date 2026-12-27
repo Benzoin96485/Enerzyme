@@ -79,6 +79,36 @@ def test_distinct_definitions_and_fits_can_use_their_own_conversion(tmp_path):
     assert "force_mae" in compare_assessments(raw, fitted)["candidate_minus_baseline"]
 
 
+def test_pairs_surface_unused_checkpoint_units_only_for_affected_metrics(tmp_path):
+    from example.compiler.paired import summarize
+
+    def run(seed, **units):
+        state = load_model(MODEL, init_seed=seed).state_dict()
+        torch.save(dict(model=state, std=float(seed), mean=12.), tmp_path / "p.pt")
+        return assess(MODEL, checkpoint=tmp_path / "p.pt", dataset=dict(WATER, E=0.), repeats=1, **units)
+
+    left = run(3, energy_scale="std", energy_shift="mean")
+
+    def compare(right, metric):
+        return summarize([("fit", left, right)], [metric])
+
+    raw = run(7)
+    assert raw["unused_normalization"] == {"std": 7., "mean": 12.}
+    diff = compare_assessments(raw, left)
+    assert diff["unused_normalization"] == {"baseline": raw["unused_normalization"]}
+    assert "Check baseline units" in _summary(dict(left, comparison=diff))
+    assert "--energy-scale" in compare(raw, "force_mae")["incomplete"]["fit.candidate"]
+    assert compare(raw, "median_ms")["summary"]
+    partial = run(7, energy_scale="std")
+    assert compare(partial, "force_mae")["summary"]
+    assert "--energy-shift" in compare(partial, "energy_mae_per_atom")["incomplete"]["fit.candidate"]
+    converted = run(7, energy_scale=1., energy_shift=0.)
+    assert not converted["unused_normalization"] and converted["metrics"]["force_mae"] == raw["metrics"]["force_mae"]
+    assert compare(converted, "energy_mae_per_atom")["summary"]
+    del raw["unused_normalization"]  # Older reports cannot distinguish explicit identity from omitted.
+    assert not compare(raw, "symmetry_Fa")["summary"]
+
+
 def test_live_weights_cannot_claim_a_previous_fit(tmp_path):
     from example.compiler.paired import summarize
 

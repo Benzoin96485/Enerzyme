@@ -7,6 +7,7 @@ from pathlib import Path
 from statistics import median
 
 from enerzyme.diagnostics import compare_assessments
+from enerzyme.diagnostics.assessment import _unused_normalization
 
 _NO_PARAMETERS = sha256().hexdigest()
 
@@ -81,10 +82,12 @@ def summarize(pairs, metrics):
             ref = first.setdefault(side, report)
             if not (model.get("config_sha256") or (model.get("program_sha256") and model.get("options_sha256"))):
                 problems[f"{key}.{side}"] = "Missing model definition. Reassess with this version."
+            definition = ("definition_sha256" if model.get("definition_sha256")
+                          and ref["model"].get("definition_sha256") else "config_sha256")
             if (ref["trainable_parameters"] != report["trainable_parameters"]
                     or _units(ref) != _units(report)
                     or any(ref["model"].get(k) != model.get(k) for k in
-                           ("architecture", "config_sha256", "program_sha256", "options_sha256",
+                           ("architecture", definition, "program_sha256", "options_sha256",
                             "ff_id", "block_backend", "test_mode", "weights"))):
                 problems[f"{key}.{side}"] = "Model definition, weight selection or unit conversion changed."
         left, right = (row[s]["fit"] for s in ("baseline", "candidate"))
@@ -105,7 +108,14 @@ def summarize(pairs, metrics):
         if trajectory_metrics and not all({"train", "valid"} <= row[s]["trajectory_fit_id_matches"].keys()
                                           for s in seeds):
             row["unverified"].append("trajectory_ids")
-        for side, report in (("baseline", before), ("candidate", after)):
+        for side, report, other in (("baseline", before, after), ("candidate", after, before)):
+            for stat in _unused_normalization(report, metrics):
+                row["unverified"].append(f"{side}.unused_{stat}")
+                keyname, flag, default = (("energy_scale", "--energy-scale", 1) if stat == "std" else
+                                          ("energy_shift", "--energy-shift", 0))
+                if stat in other["model"].get("normalization", {}) and other.get(keyname, default) != default:
+                    problems.setdefault(f"{key}.{side}", f"Unused checkpoint {stat} on only this side. "
+                                        f"Check {flag} {stat} or specify {flag} {default} if already converted.")
             if report.get("precision_policy") and not row[side]["policy_graph_matches"]:
                 row["unverified"].append(f"{side}.policy_graphs")
         try:

@@ -857,7 +857,7 @@ def _verdict(report, metrics, limits, missing, review):
 def assess(source, *, dataset=None, indices=None, all_frames=False, control_indices=None, checkpoint=None, init_seed=None,
            ff_id="FF01", block_backend=None, dtype=None, device=None, weights="inference", test_mode=False,
            symmetry="E(3)", trajectory=None, cutoff=None, graph_radius=None, max_neighbors=None, max_probes=None,
-           energy_scale=1., energy_shift=0., repeats=0, mode=None, limits=None, reference_device=None,
+           energy_scale=None, energy_shift=None, repeats=0, mode=None, limits=None, reference_device=None,
            compare_fp64=False, stress=False, loss_weights=None, check_batch=False, train_batch_size=1,
            precision_policy=None):
     """Assess one fixed design in evaluation mode and return a compact JSON-compatible report.
@@ -874,6 +874,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     Zero matches leave independence unverified.
     For graphs with labels supply total E and Cartesian Fa. Prediction units are
     converted with E' = scale E + shift and Fa' = scale Fa before comparison.
+    Defaults are scale 1 and shift 0. Specify them explicitly if the
+    readout already converts predictions to physical units.
     The first frame is used unless indices or all_frames are specified.
     Use control_indices to restrict symmetry, device and timing probes
     to selected dataset indices while still evaluating every requested label.
@@ -991,7 +993,10 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     splits = getattr(model, "_certification_splits", None) if "fit" in proof.metadata else None
     if proof.metadata.get("weights_changed") and (energy_scale == "std" or energy_shift == "mean"):
         raise ValueError("Weights changed after loading. Supply numeric units or reload the matching checkpoint.")
-    energy_scale, energy_shift = units(energy_scale, energy_shift, proof.metadata.get("normalization", {}))
+    stats = proof.metadata.get("normalization", {})
+    implicit = {"std": energy_scale is None, "mean": energy_shift is None}
+    energy_scale, energy_shift = units(1. if energy_scale is None else energy_scale,
+                                      0. if energy_shift is None else energy_shift, stats)
     from ..models.mp.fusion_cost import program_signature
     from ..models.mp.precision_identity import options_digest
 
@@ -1140,6 +1145,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         review.append("pair_counting")
     if proof.status == "unsupported":
         report["unsupported"] = proof.evidence.get("reason")
+    if stats:
+        report["unused_normalization"] = {k: v for k, v in _unused_normalization(report, metrics).items() if implicit[k]}
     return dict(report, metrics=metrics, limits=limits, **_verdict(report, metrics, limits, missing, review))
 
 
@@ -1351,6 +1358,12 @@ def compare_assessments(baseline, candidate):
     # schema-1 reports only identify their combined evaluation tensors.
     if all(a.get(k) and b.get(k) for k in ("parameters_sha256", "buffers_sha256")):
         result["same_tensors"] = {k: a[k + "_sha256"] == b[k + "_sha256"] for k in ("parameters", "buffers")}
+    # A checkpoint may already incorporate the affine conversion. Expose
+    # unchecked defaults on both sides without guessing the intended units.
+    unused = {side: pending for side, r in (("baseline", baseline), ("candidate", candidate))
+              if (pending := _unused_normalization(r, delta))}
+    if unused:
+        result["unused_normalization"] = unused
     return result
 
 
@@ -1397,6 +1410,7 @@ def add_arguments(subparsers):
     events.add_argument("--max-probes", type=int, help="limit crossings or swap candidates, zero counts only")
     steps = parser.add_argument_group("Units, training and cost")
     label_arguments(steps, stress=True)
+    steps.set_defaults(energy_scale=None, energy_shift=None)
     steps.add_argument("--mode", choices=("frozen", "eval", "train", "md"),
                        help="default frozen, eval with --precision-policy. md compares the MD kernel setting "
                             "on and off without tracing kernel dispatch. "
@@ -1409,6 +1423,23 @@ def add_arguments(subparsers):
                          help="set an absolute upper limit, repeat for each metric below")
     verdict.add_argument("--require-pass", action="store_true", help="exit 1 for a failed or incomplete check")
     verdict.add_argument("--baseline", type=Path, help="compare a saved report on the same limits and inputs")
+
+
+def _unused_normalization(report, metrics):
+    """Which unconfirmed defaults affect these measurements? Older files lack explicit unit choices."""
+    stats = report.get("unused_normalization", report["model"].get("normalization", {}))
+    unused = {}
+    loss = report.get("sample", {}).get("training_loss") or {}
+    targets = loss.get("mean_square", {}) if any(k.endswith("_dL") for k in metrics) else {}
+    scaled = any(k not in ("median_ms", "incremental_peak_mib", "cutoff_flips", "contact_unresolved")
+                 and not k.endswith("_dL") for k in metrics)
+    std = stats.get("std", 1)
+    if report.get("energy_scale") == 1 and 0 < std != 1 and (targets or scaled):
+        unused["std"] = stats["std"]
+    if (report.get("energy_shift") == 0 and stats.get("mean", 0) != 0
+            and ("energy_mae_per_atom" in metrics or {"E", "E_per_atom"}.intersection(targets))):
+        unused["mean"] = stats["mean"]
+    return unused
 
 
 def _summary(report):
@@ -1431,17 +1462,13 @@ def _summary(report):
     if policy := report.get("precision_policy"):
         lines.append(f"Precision policy {policy['selected']}  {policy['policy_sha256'][:12]}  current assessment only")
     scale, shift = report["energy_scale"], report["energy_shift"]
-    stats = model.get("normalization", {})
-    std, mean = stats.get("std", 1), stats.get("mean", 0)
-    unused = []
-    if scale == 1 and std > 0 and std != 1:
-        unused.append(f"std={std} (--energy-scale std)")
-    if shift == 0 and mean != 0 and "energy_mae_per_atom" in report["metrics"]:
-        unused.append(f"mean={mean} (--energy-shift mean)")
+    unused = _unused_normalization(report, report["metrics"])
     if report["metrics"] and ((scale, shift) != (1, 0) or unused):
         lines.append(f"Prediction conversion  energy_scale={scale}  energy_shift={shift}")
         if unused:
-            lines.append("  Check units. Unused checkpoint values  " + "  ".join(unused))
+            flags = {"std": "--energy-scale", "mean": "--energy-shift"}
+            hints = [f"{k}={v} ({flags[k]} {k})" for k, v in unused.items()]
+            lines.append("  Check units. Unused checkpoint values  " + "  ".join(hints))
     reasons = {}
     for key, check in report["contracts"].items():
         if check.get("reason"):
@@ -1632,6 +1659,8 @@ def _summary(report):
                 f"{k}={'same' if same else 'changed'}" for k, same in diff["same_tensors"].items()))
         for name, (old, new) in diff["changed_checks"].items():
             lines.append(f"  {name}  {old} -> {new}")
+        for side, pending in diff.get("unused_normalization", {}).items():
+            lines.append(f"  Check {side} units before using the change. Unused " + ", ".join(pending))
         if diff["candidate_minus_baseline"]:
             lines.append("Change  " + "  ".join(f"{k}={v:+.5g}" for k, v in diff["candidate_minus_baseline"].items()))
     labels = report.get("sample", {}).get("label_witnesses", {})

@@ -373,6 +373,13 @@ schedule and non-tensor options such as cutoffs and operator choices.
 Regenerate older reports that identify neither the configuration nor
 the in-memory program and its options. These fingerprints catch common
 mix-ups and do not compare arbitrary Python source or closures.
+For a Modelhub file the comparison checks the selected force field's
+architecture, layers and build parameters, including nested settings
+and YAML aliases. Changing only the trainer seed leaves this definition
+unchanged. ``model.config_sha256`` still identifies the full document.
+Comparisons with an older report lacking ``model.definition_sha256``
+still require the same document within a design.
+
 Code 0 means the available records agree. Inspect the verdicts and
 ``pairs[ID].unverified`` separately.
 
@@ -422,6 +429,16 @@ Code 0 means the available records agree. Inspect the verdicts and
   but test different gradients. ``eval`` and ``train`` also compare a digest of
   the parameter names. Use the same unit conversions for a fixed
   predictor, including when loading a different checkpoint wrapper.
+* Check ``unused_normalization`` on a checkpoint with stored statistics.
+  A direct ``--baseline`` comparison carries these warnings for both
+  sides. Its deltas are arithmetic differences in the requested units.
+  If only one side converts predictions and both checkpoints carry
+  the relevant statistic, an unconfirmed default blocks aggregation
+  for affected metrics. For example, a missing total-energy offset
+  affects ``energy_mae_per_atom`` but leaves ``force_mae`` unchanged.
+  Use each fit's own conversion. If the readout already returns physical
+  units, confirm this explicitly with ``--energy-scale 1 --energy-shift 0``.
+  Older reports cannot distinguish these arguments from omitted ones.
 * Check the input files, initialization protocol, training effort and
   units independently. The report does not establish that an ID
   denotes the same geometry in two different corpora.

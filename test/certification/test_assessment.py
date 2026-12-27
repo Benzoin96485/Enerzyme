@@ -741,6 +741,32 @@ def test_paired_fits_retain_budget_failures_and_block_incomplete_comparisons(tmp
     assert not summarize(pairs, [metric])["summary"]
 
 
+def test_paired_modelhub_uses_selected_build_inputs(tmp_path):
+    from enerzyme.models.presets.recipe import _standalone_params
+    from example.compiler.paired import summarize
+
+    def measured(seed, taper):
+        path = tmp_path / "model.yaml"
+        params = _standalone_params(design(taper))
+        # An anchor outside FF01 supplies all its nested settings.
+        source = dict(shared=params, Trainer=dict(seed=seed), Modelhub=dict(internal_FFs=dict(
+            FF01=dict(architecture="recipe", build_params=params), FF02=dict(architecture="schnet"))))
+        path.write_text(yaml.safe_dump(source, sort_keys=False))
+        checkpoint = tmp_path / "fit.pt"
+        torch.save(dict(model=load_model(path, init_seed=seed).state_dict(), seed=seed), checkpoint)
+        return assess(path, checkpoint=checkpoint, dataset=dict(WATER, E=2.))
+
+    a, b = measured(1, False), measured(1, True)
+    c, d = measured(2, False), measured(2, True)
+    assert a["model"]["config_sha256"] != c["model"]["config_sha256"]
+    assert a["model"]["definition_sha256"] == c["model"]["definition_sha256"] != d["model"]["definition_sha256"]
+    metric = ["energy_mae_per_atom"]
+    assert summarize([(1, a, b), (2, c, d)], metric)["summary"]
+    assert not summarize([(1, a, b), (2, d, c)], metric)["summary"]
+    del c["model"]["definition_sha256"]
+    assert not summarize([(1, a, b), (2, c, d)], metric)["summary"]
+
+
 def test_paired_buffer_updates_are_not_new_parameter_fits(tmp_path):
     from example.compiler.paired import summarize
 
