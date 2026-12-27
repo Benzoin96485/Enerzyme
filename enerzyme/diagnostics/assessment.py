@@ -586,11 +586,13 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 if energy.numel() != 1:
                     raise ValueError("Label errors require one energy and force prediction per graph.")
                 if key == "E":
-                    value = energy[0] * scale + shift
+                    # Form the physical residual before dividing by the
+                    # atom count. A large offset can erase a small prediction.
+                    difference = math.fsum((shift, -float(y), float(energy[0]) * scale))
+                    residual = energy.new_tensor([difference / size])
                 else:
                     value = (force[0] if key == "Fa" else predictions[2]) * scale
-                # Average absolute error per atom in each structure, then over structures.
-                residual = (value - y).flatten() / (size if key == "E" else 1)
+                    residual = (value - y).flatten()
                 errors[key] += float(residual.abs().sum())
                 k = int(residual.abs().argmax())
                 if key not in worst_labels or abs(float(residual[k])) > abs(worst_labels[key]["error"]):
@@ -1446,8 +1448,9 @@ def _summary(report):
                 if not key.endswith("_dL"):
                     continue
                 worst = g["worst"]
+                ratio = "outside FP64 range" if g["relative_l2"] is None else f"{g['relative_l2']:.5g}"
                 lines.append(f"  Training gradient {key}  {location(g)}  {worst['name']}[{worst['index']}]  "
-                             f"relative L2 {g['relative_l2']:.5g}")
+                             f"relative L2 {ratio}")
                 samples = g.get("samples", ())
                 if key in report["limits"] and samples:
                     counts = ", ".join(str(s["outside"]) for s in samples)

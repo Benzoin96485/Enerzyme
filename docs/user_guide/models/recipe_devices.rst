@@ -308,6 +308,59 @@ the FP64 gradient budget on every call. The checks passed with
 :math:`(E/N)^2` in place of :math:`E^2`. These are two different
 training objectives. Use the one that will drive the optimizer.
 
+Does normalization help with nonzero labels?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On MD17 aspirin, we took three fitted checkpoints of each of two
+standalone programs and eight batches of eight structures outside their
+training and validation splits. Each structure had 21 atoms. With the
+same weights and rounded coordinates, we ran each precision three times
+without fusion or optimizer updates. We compared parameter gradients to
+the first FP64 evaluation. Both objectives use the same force loss and
+energy weight 0.2 in :ref:`model units <recipe-energy-objective>`.
+
+.. list-table:: Batches above the :math:`10^{-4}` component limit out of 48
+   :header-rows: 1
+
+   * - Processor and PyTorch
+     - Total energy
+     - Energy per atom
+     - Both objectives
+     - FP32 repeat
+   * - Xeon 8260, 2.5.1
+     - 5
+     - 5
+     - 4
+     - 0
+   * - Xeon 8260, 2.13
+     - 5
+     - 5
+     - 4
+     - 0
+   * - V100, 2.5.1
+     - 3
+     - 2
+     - 2
+     - 1
+   * - V100, 2.13
+     - 3
+     - 3
+     - 2
+     - 1
+
+The energy and force predictions passed in all 192 cases. All FP64
+repeats met :math:`10^{-8}`. The same two-hop checkpoint and batch
+exceeded the FP32 repeat limit on both V100 stacks. On CPU the counts
+look identical under the two objectives, yet one failure disappeared and
+a different batch failed. Inspect the frame IDs before drawing conclusions.
+
+For an arithmetic control, we divided the total-energy weight by
+:math:`21^2`. This is mathematically equivalent to the per-atom objective
+on this molecule. The largest scaled difference from the per-atom
+parameter gradient was :math:`2.50\times10^{-6}` in FP32 and
+:math:`4.88\times10^{-15}` in FP64, with identical budget decisions.
+This control would change the objective on a mixed-size batch.
+
 Separate a small-window derivative from a training failure
 -------------------------------------------------------------
 

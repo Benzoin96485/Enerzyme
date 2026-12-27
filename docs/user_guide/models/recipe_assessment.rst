@@ -566,7 +566,11 @@ total residuals in a two-atom and a five-atom structure, the first
 structure contributes :math:`25/4` times as much as the second with
 ``E_per_atom``. A single constant weight on ``E`` cannot reproduce
 that ratio. Supplying both terms adds them. The force mean still uses
-every Cartesian component in the batch.
+every Cartesian component in the batch. The label error is reported
+in physical units. It sums :math:`s\hat E_b + \mu - E_b^{\rm label}`
+with compensated summation before dividing by :math:`N_b`. Gradient
+checks reject a positive weight if the mean backward would round
+its per-entry factor to zero at the requested precision.
 
 Keep the same loss when comparing candidates. A switch to
 ``E_per_atom`` changes the training objective even if a failing gradient

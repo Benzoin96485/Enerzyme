@@ -113,8 +113,13 @@ def _targets(terms, device, dtype, batch):
     for key, weight, y in terms:
         # A positive CLI or Python number can round to zero at execution,
         # silently removing its entire derivative from the comparison.
-        if not 0 < torch.tensor(weight, dtype=dtype, device="cpu").item() < math.inf:
+        factor = torch.tensor(weight, dtype=dtype, device="cpu")
+        if not 0 < factor.item() < math.inf:
             raise ValueError("Loss weights must stay positive and finite at the execution precision.")
+        # The backward of weight * mean(error**2) divides before multiplying
+        # by the residual. A representable weight can vanish at that step.
+        if not y.numel() or not (factor / y.numel()).item():
+            raise ValueError("The mean loss needs a nonempty target and a representable weight per entry.")
         y = y.detach().to(device=device, dtype=dtype)
         if not torch.isfinite(y).all():
             raise ValueError("Training labels must be finite at the execution precision.")
@@ -183,6 +188,37 @@ def _force_step(net, fields, stress, reduction="mean", *, before_backward=None, 
     return out
 
 
+def _deviation(x, y, elementwise):
+    """Bound CPU comparison temporaries, with one scale per complete tensor."""
+    if x.device.type == y.device.type == "cpu" and x.dtype in (torch.float32, torch.float64):
+        # Reuse temporary storage for both tests. Only split contiguous
+        # matrices. Flattening a strided gradient could copy the whole tensor.
+        chunk = 1 << 17
+        if x.numel() > chunk and x.is_contiguous() and y.is_contiguous():
+            blocks = zip(x.view(-1).split(chunk), y.view(-1).split(chunk), strict=True)
+        else:
+            blocks = ((x, y),)
+        error = scale = pointwise = 0.0
+        for a, b in blocks:
+            delta = (a - b).abs_()
+            peak = float(delta.max())
+            # Nonfinite inputs imply a nonfinite maximum. Distinguish
+            # subtraction overflow on the original path below.
+            if not math.isfinite(peak):
+                break
+            error = max(error, peak)
+            magnitude = a.abs()
+            scale = max(scale, float(magnitude.max()))
+            if elementwise and peak:
+                pointwise = max(pointwise, float(delta.div_(magnitude.add_(1)).max()))
+        else:
+            return error, scale, pointwise
+    if not (torch.isfinite(x).all() and torch.isfinite(y).all()):
+        return None
+    return (float((x - y).abs().max()), float(x.abs().max()),
+            float(((x - y).abs() / (1 + x.abs())).max()) if elementwise else 0.0)
+
+
 def _compare(reference, candidate, tolerance, *, elementwise=False):
     """Scale each output or parameter separately. A missing gradient is a failure."""
     errors = {}
@@ -196,20 +232,53 @@ def _compare(reference, candidate, tolerance, *, elementwise=False):
             if x.shape != y.shape or x.dtype != y.dtype:
                 return False, {"reason": f"{key} changed layout or precision"}
             if x.numel():
-                if not (torch.isfinite(x).all() and torch.isfinite(y).all()):
+                stats = _deviation(x, y, elementwise)
+                if stats is None:
                     return False, {"reason": f"{key} is nonfinite"}
-                error = float((x - y).abs().max())
+                error, magnitude, relative = stats
                 if label == "outputs":
                     errors[key] = error
-                worst = max(worst, error / (1 + float(x.abs().max())))
-                if elementwise:
-                    pointwise = max(pointwise, float(((x - y).abs() / (1 + x.abs())).max()))
+                worst = max(worst, error / (1 + magnitude))
+                pointwise = max(pointwise, relative)
         errors[label + "_scaled"] = worst
         if elementwise:
             errors[label + "_elementwise"] = pointwise
     errors["gradients"] = len(reference[1])
     metric = "_elementwise" if elementwise else "_scaled"
     return max(errors["outputs" + metric], errors["gradients" + metric]) <= tolerance, errors
+
+
+def _scaled_l2_ratio(before, after):
+    """Rare fallback when the squares in a vector norm exceed FP64 range."""
+    def change(k):
+        return after[k].double() - before[k].double()
+
+    keys = [k for k, t in before.items() if t.numel()]
+    peak = max((float(before[k].abs().max()) for k in keys), default=0.)
+    if not peak:
+        return None
+    delta = max(float(change(k).abs().max()) for k in keys)
+    if not delta:
+        return 0.
+    # Normalize separately. A small but nonzero reference and a large
+    # discrepancy can have a representable ratio even when both norms fail.
+    overflow = not math.isfinite(delta)
+    if overflow:
+        delta = max(peak, *(float(after[k].abs().max()) for k in keys))
+    difference = magnitude = 0.0
+    for k in keys:
+        a = before[k].double()
+        magnitude = math.hypot(magnitude, float((a / peak).norm()))
+        scaled = after[k].double() / delta - a / delta if overflow else change(k) / delta
+        difference = math.hypot(difference, float(scaled.norm()))
+    # A peak ratio alone can overflow even when the full norm ratio fits
+    # (e.g. an isolated extreme change relative to many modest entries).
+    d, de = math.frexp(delta)
+    p, pe = math.frexp(peak)
+    try:
+        return math.ldexp((d / p) * (difference / magnitude), de - pe)
+    except OverflowError:
+        return None
 
 
 def _details(before, after, tolerance):
@@ -224,13 +293,18 @@ def _details(before, after, tolerance):
         b = after[key].flatten()
         delta = (b - a).abs()
         relative = delta / (1 + a.abs())
+        error, index = relative.max(0)
+        if not math.isfinite(float(error)):
+            # Opposite finite signs can overflow the subtraction alone.
+            scale = 1 + a.abs()
+            relative = torch.where(torch.isfinite(relative), relative, (b / scale - a / scale).abs())
+            error, index = relative.max(0)
         bad = relative > tolerance
         count += a.numel()
         outside += int(bad.sum())
         changed_sign += int((bad & ((a < 0) & (b > 0) | (a > 0) & (b < 0))).sum())
         difference = math.hypot(difference, float((a.double() - b.double()).norm()))
         magnitude = math.hypot(magnitude, float(a.double().norm()))
-        error, index = relative.max(0)
         if worst is None or float(error) > worst["error"]:
             worst = dict(
                 name=key,
@@ -240,11 +314,17 @@ def _details(before, after, tolerance):
                 error=float(error),
                 peak=float(a.abs().max()),
             )
+    minimum = math.sqrt(torch.finfo(torch.double).tiny)
+    if (not minimum <= magnitude < math.inf or not math.isfinite(difference)
+            or (difference < minimum and worst and worst["error"])):
+        ratio = _scaled_l2_ratio(before, after)
+    else:
+        ratio = difference / magnitude
     return dict(
         elements=count,
         outside=outside,
         sign_changes_outside=changed_sign,
-        relative_l2=difference / magnitude if magnitude else None,
+        relative_l2=ratio if ratio is not None and math.isfinite(ratio) else None,
         worst=worst,
     )
 

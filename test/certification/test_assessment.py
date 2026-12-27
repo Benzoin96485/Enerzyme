@@ -340,6 +340,22 @@ def test_strict_checkpoint_observations_and_mae(tmp_path):
         assess(EXAMPLE, energy_scale="std")
 
 
+def test_large_total_offset_cannot_mask_an_energy_error(tmp_path):
+    model = load_model(EXAMPLE, init_seed=7, dtype=torch.double)
+    ckpt = tmp_path / "model.pt"
+    torch.save(dict(model=model.state_dict()), ckpt)
+    options = dict(checkpoint=ckpt, dtype=torch.double, mode="train", loss_weights={"E_per_atom": 1.})
+    control = assess(EXAMPLE, dataset=dict(WATER, E=0.), **options)
+    gap = control["metrics"]["energy_mae_per_atom"]
+    shift = 2.**60
+    assert gap > 0. and shift + 3 * gap == shift
+    shifted = assess(EXAMPLE, dataset=dict(WATER, E=shift), energy_shift=shift,
+                     limits={"energy_mae_per_atom": gap / 2}, **options)
+    assert shifted["metrics"]["energy_mae_per_atom"] == gap
+    assert shifted["sample"]["label_witnesses"] == control["sample"]["label_witnesses"]
+    assert shifted["status"] == "fail" and shifted["exceeded"] == ["energy_mae_per_atom"]
+
+
 def test_assess_help_lists_all_budgets_and_quick_start(monkeypatch, capsys):
     from enerzyme.diagnostics.assessment import METRICS
 
@@ -1821,6 +1837,24 @@ def test_fp64_control_drift_does_not_convict_the_target(monkeypatch, drift_size,
     assert result["metrics"]["fp64_repeat_dL"] == pytest.approx(drift_size)
     evidence = result["sample"]["training_gradients"]
     assert evidence["fp64_repeat_dL"]["repetition"] == 2 and "fp64_dL" in evidence
+
+
+def test_norm_ratio_overflow_does_not_hide_component_witness(monkeypatch):
+    from importlib import import_module
+    from enerzyme.diagnostics.assessment import _summary
+
+    def gradients(model, graph, **kwargs):
+        size = 1.e-300 if kwargs.get("require_double") else 1.e30
+        for _ in range(kwargs["repeats"]):
+            yield {"weight": torch.tensor([size, -size], dtype=torch.double)}
+
+    monkeypatch.setattr(import_module("enerzyme.diagnostics.benchmark"), "_training_gradients", gradients)
+    report = assess(EXAMPLE, init_seed=105, dtype=torch.float32, dataset=WATER, mode="train",
+                    compare_fp64=True, limits={"fp64_dL": 1.e-4})
+    assert report["status"] == "fail" and report["exceeded"] == ["fp64_dL"]
+    assert report["metrics"]["fp64_dL"] == 1.e30
+    assert "relative L2 outside FP64 range" in _summary(report)
+    json.dumps(report, allow_nan=False)
 
 
 @pytest.mark.parametrize("lost", ["device", "fp64"])

@@ -487,6 +487,9 @@ def test_recipe_radial_span_guards_instrumentation_and_mutable_stages():
 
 @pytest.mark.parametrize("joined", [False, True])
 def test_recipe_wide_geometry_and_shared_block_survive_compiled_force_loss(joined):
+    # Other precision tests compile the shared VJP entry for unrelated
+    # modules. Give this strict trace a fresh specialization budget.
+    torch.compiler.reset()
     from enerzyme.models.layers.compiled_grad import _prepare_radius_graph, forward_with_coordinate_gradients
 
     net = _recipe_example("vector")

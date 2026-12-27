@@ -252,7 +252,9 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None, *,
         if before.keys() != after.keys() or any(t.shape != after[k].shape for k, t in before.items()):
             return unavailable(name, "Different active parameters in the gradient comparison.")
         details = _details(before, after, limits.get(name, float("inf")))
-        if details["relative_l2"] is None or details["worst"] is None:
+        # An unrepresentably large norm ratio still has a component witness.
+        if details["worst"] is None or (details["relative_l2"] is None and not any(
+                g.count_nonzero().item() for g in before.values())):
             return unavailable(name, "A zero training gradient gives no control for this graph.")
         # The worst component can move even on a single device.
         row = dict(repetition=index, error=details["worst"]["error"])

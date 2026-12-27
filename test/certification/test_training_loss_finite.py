@@ -20,6 +20,15 @@ def fp32_graph():
     return dict(graph, Ra=graph["Ra"].float().requires_grad_(), offsets=graph["offsets"].float())
 
 
+def test_representable_weight_can_disappear_in_the_mean_backward():
+    data = dict(N=[1, 1], batch_seg=torch.arange(2), Ra=torch.zeros(2, 3))
+    labels = torch.zeros(2)
+    term = [("E_per_atom", 2.**-149, labels)]
+    with pytest.raises(ValueError, match="weight per entry"):
+        calibration._targets(term, "cpu", torch.float32, data)
+    assert calibration._targets(term, "cpu", torch.float64, data)
+
+
 def test_overflowed_objective_fails_despite_finite_predictions_and_gradients():
     model = load_model(EXAMPLE, init_seed=7, dtype=torch.float32).train()
     out = model(fp32_graph())
@@ -117,3 +126,64 @@ def test_setup_only_overflow_blocks_selection_and_held_out_replay(monkeypatch):
     _overflow_once(monkeypatch, 7)
     replay = _replay(net, fp32_graph(), FusionPolicy(), repeats=3)
     assert not replay["verified"] and replay["failures"]["candidate_warmup"]["step"] == 0
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_snapshot_error_uses_full_tensor_scale_across_blocks(dtype):
+    # Largest reference and largest change deliberately sit in different blocks.
+    x = torch.zeros(3, 131073, dtype=dtype)
+    x[0, 0] = 1.e5
+    y = x.clone()
+    y[-1, -1] = -2.
+    original = x.clone(), y.clone()
+    for a, b in ((x, y), (x.T, y.T)):
+        for pointwise in (False, True):
+            check = calibration.compare_snapshots(({}, {"p": a}), ({}, {"p": b}), 1.e-4,
+                                                   elementwise=pointwise, details=False)
+            assert check["verified"] != pointwise
+            assert check["errors"]["gradients_scaled"] == 2. / 100001
+            if pointwise:
+                assert check["errors"]["gradients_elementwise"] == 2.
+                assert check["errors"]["gradients_details"]["outside"] == 1
+    torch.testing.assert_close((x, y), original, rtol=0, atol=0)
+    x[-1, -1] = y[-1, -1] = float("inf")
+    check = calibration.compare_snapshots(({"E": x}, {}), ({"E": y}, {}), 1.e-4)
+    assert not check["verified"] and "nonfinite" in check["errors"]["reason"]
+    x[-1, -1] = torch.finfo(dtype).max
+    y[-1, -1] = -torch.finfo(dtype).max
+    check = calibration.compare_snapshots(({"E": x}, {}), ({"E": y}, {}), 1.e-4)
+    assert not check["verified"] and check["errors"]["reason"] == "comparison overflow"
+
+
+@pytest.mark.parametrize("a,b,ratio", [
+    (1.e-200, 2.e-200, 1.), (1.e-200, 1., 1.e200), (1., 1.e300, 1.e300),
+    (1.e-160, 1., 1.e160), (1.e308, -1.e308, 2.), (0., 1., None),
+])
+def test_relative_norm_uses_independent_scales(a, b, ratio):
+    x = torch.tensor([a, -a], dtype=torch.double)
+    y = torch.tensor([b, -b], dtype=torch.double)
+    summary = calibration._details({"p": x}, {"p": y}, 1.e-4)
+    if ratio is None:
+        assert summary["relative_l2"] is None
+    else:
+        assert summary["relative_l2"] == pytest.approx(ratio, abs=0., rel=1.e-14)
+    json.dumps(summary, allow_nan=False)
+
+
+def test_relative_norm_can_fit_when_ratio_of_peaks_overflows():
+    x = torch.full((100,), .1, dtype=torch.float64)
+    y = x.clone()
+    y[0] = 1.e308
+    summary = calibration._details({"p": x}, {"p": y}, 1.e-4)
+    assert summary["relative_l2"] == pytest.approx(1.e308, rel=1.e-14)
+    json.dumps(summary, allow_nan=False)
+
+
+def test_relative_norm_survives_finite_values_whose_squares_overflow():
+    x = torch.tensor([1.e300, 1.], dtype=torch.float64)
+    before = {"a": x, "b": 2 * x}
+    after = {"a": x, "b": x}
+    r = calibration.compare_snapshots(({}, before), ({}, after), .01)
+    assert r["gradients"]["relative_l2"] == pytest.approx(5 ** -.5)
+    json.dumps(r, allow_nan=False)
+    assert not r["verified"]
