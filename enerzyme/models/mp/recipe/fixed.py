@@ -1,4 +1,4 @@
-"""Local optimizations for a frozen FX block with one fixed receiver graph.
+"""Local optimizations for frozen FX blocks with fixed or per-call receiver graphs.
 
 The inputs to the pass are ordinary FX calls and graph operands. A frontend
 can expose additional sparse operations by emitting the same calls. No recipe
@@ -8,6 +8,7 @@ template, preset name, channel count or instruction order is required.
 import copy
 import operator
 from collections import defaultdict
+from functools import partial
 
 import torch
 from torch import fx, nn
@@ -24,6 +25,8 @@ class FrozenProjection(nn.Module):
 
     def __init__(self, layers):
         super().__init__()
+        if any(type(m) is not nn.Linear or not can_inline(m) for m in layers):
+            raise ValueError("frozen projections require uninstrumented nn.Linear layers")
         self.widths = tuple(m.out_features for m in layers)
         weight = torch.cat([m.weight for m in layers]).T.contiguous()
         bias = None
@@ -44,6 +47,20 @@ class FrozenProjection(nn.Module):
 
     def forward(self, x):
         return self.project(x).split(self.widths, -1)
+
+
+def _reject_reload(*args):
+    raise ValueError("load weights into the original model and rebuild the snapshot")
+
+
+def _read_only_projections(model):
+    # Nonpersistent packs cannot be restored by copying a state dict.
+    # Reject before any partial load, without polling weights on each step.
+    if any(isinstance(m, FrozenProjection) for m in model.modules()):
+        for m in model.modules():
+            if m is model or isinstance(m, (fx.GraphModule, nn.Linear)):
+                m.register_load_state_dict_pre_hook(_reject_reload)
+    return model
 
 
 def _bound_layer(owner, node):
@@ -136,6 +153,12 @@ class _Sparse(nn.Module):
         self.layout = layout
         self.versions = (layout.i._version, layout.j._version)
         self.checked = [None, None]
+
+    @classmethod
+    @torch.inference_mode(False)
+    def from_indices(cls, i, j, size, *, triton=False):
+        # Never retain the caller's potentially refillable index buffers.
+        return cls(FrozenCSR(i.clone(), j.clone(), size, triton=triton, allow_unsorted=True))
 
     def _same(self, index, axis):
         fixed = (self.layout.i, self.layout.j)[axis]
@@ -237,11 +260,45 @@ def _filtered_dot(node):
     return None
 
 
+def _row_operand(graph):
+    """Pass the row plan explicitly to an FX block, before any optional inputs."""
+    with graph.inserting_before(next(iter(graph.nodes))):
+        return graph.placeholder("rows")
+
+
+def _row_state(block):
+    # Packed projections and radial tables must still describe the live tensors.
+    return tuple(
+        (name, id(t), t._version, t.device, t.dtype, t.requires_grad)
+        for name, t in (
+            *block.named_parameters(remove_duplicate=False),
+            *block.named_buffers(remove_duplicate=False),
+        )
+    )
+
+
+def _runtime_rows(block, ctx, *, triton, subset=None):
+    if block.training or any(not can_inline(m) for m in block.modules()):
+        raise ValueError("runtime rows require an uninstrumented frozen block")
+    if block._row_state != _row_state(block):
+        raise ValueError("rebuild the snapshot after changing a frozen block")
+    if (ctx.receiver is None or ctx.sender is None
+            or torch.is_autocast_enabled(ctx.receiver.device.type)
+            or (ctx.receiver.is_cuda and torch.cuda.is_current_stream_capturing())):
+        raise ValueError("runtime rows require an eager directed graph without autocast")
+    if subset is not None:
+        return _Sparse.from_indices(subset.i, subset.j, subset.size, triton=triton)
+    return ctx.cached(
+        ("recipe_rows", triton),
+        lambda: _Sparse.from_indices(ctx.receiver, ctx.sender, ctx.num_nodes, triton=triton),
+    )
+
+
 def _sparse(fn, sparse):
     """Keep other domains, reductions and attention options on their original paths."""
     graph = fn.graph
     selected = []
-    ref = None
+    ref = sparse if isinstance(sparse, fx.Node) else None
     for node in list(graph.nodes):
         if node.op != "call_function" or node.kwargs:
             continue
@@ -272,13 +329,16 @@ def _sparse(fn, sparse):
 
 @torch.inference_mode(False)
 @torch.no_grad()
-def freeze_recipe(model, batch, *, triton=False):
+def freeze_recipe(model, batch=None, *, triton=False, compact=False):
     """Specialize ordinary FX blocks of a private, frozen recipe model.
 
-    Prepare the Core's directed graph from one example batch. A changed
-    graph uses the normal sparse operators. Frontends with distinct graph
-    domains may call specialize separately for each layout.
+    Pass an example batch to reuse its graph and fall back for changed edges.
+    Omit it to prepare rows on each new graph while sharing the packed
+    weights. Only typed site programs with a support rule can also omit
+    dormant pairs from each block using compact=True.
     """
+    if compact and (batch is not None or not hasattr(model, "_freeze_rows")):
+        raise ValueError("compaction requires runtime rows with a support rule")
     if not any(
         isinstance(getattr(block, "fn", None), fx.GraphModule)
         for block in getattr(model, "blocks", ())
@@ -286,27 +346,42 @@ def freeze_recipe(model, batch, *, triton=False):
         raise ValueError(
             "expected FX recipe blocks, use block_backend='recipe' for a named model"
         )
+    if any(hasattr(b, "_row_state") or getattr(getattr(b, "fn", None), "fixed_ops", None)
+           for b in model.blocks):
+        raise ValueError("pass the original recipe when preparing another snapshot")
     snapshot = copy.deepcopy(model).eval().requires_grad_(False)
     snapshot.layer_plan = None
-    fields = snapshot.pre_sequence(dict(batch))
-    ctx = snapshot.context(fields)
-    layout = FrozenCSR(
-        ctx.receiver.clone(),
-        ctx.sender.clone(),
-        ctx.num_nodes,
-        triton=triton,
-        allow_unsorted=True,
-    )
-    sparse = _Sparse(layout)
+    if batch is None:
+        if hasattr(snapshot, "_freeze_rows"):
+            snapshot._freeze_rows(triton=triton, compact=compact)
+            for block in snapshot.blocks:
+                block._row_state = _row_state(block)
+            return _read_only_projections(snapshot)
+        from .core import RecipeBlock
+
+        if not all(
+            type(b) is RecipeBlock and b.isolated_shift is None and b.isolated_nodes is None
+            for b in snapshot.blocks
+        ):
+            raise ValueError("runtime rows require standalone recipe blocks")
+    layout = sparse = None
+    if batch is not None:
+        ctx = snapshot.context(snapshot.pre_sequence(dict(batch)))
+        sparse = _Sparse.from_indices(ctx.receiver, ctx.sender, ctx.num_nodes, triton=triton)
+        layout = sparse.layout
     found = False
     for block in snapshot.blocks:
         fn = getattr(block, "fn", None)
         if isinstance(fn, fx.GraphModule):
-            block.fn = specialize(fn, layout, owner=block, sparse=sparse)
+            ref = sparse if sparse is not None else _row_operand(fn.graph)
+            block.fn = specialize(fn, layout, owner=block, sparse=ref)
+            if isinstance(ref, fx.Node) and ref.users:
+                block._runtime_rows = partial(_runtime_rows, triton=triton)
+                block._row_state = _row_state(block)
             found |= bool(block.fn.fixed_ops)
     if not found:
         raise ValueError("no compatible recipe operations in the model")
-    return snapshot
+    return _read_only_projections(snapshot)
 
 
 @torch.inference_mode(False)
@@ -319,6 +394,8 @@ def freeze_block(fn, layout):
     """
     if not isinstance(fn, fx.GraphModule):
         raise TypeError("expected a recipe FX function")
+    if getattr(fn, "fixed_ops", None):
+        raise ValueError("pass the original recipe when preparing another snapshot")
     if any(n.op == "placeholder" and n.target == "owner" for n in fn.graph.nodes):
         raise ValueError("expected a standalone block with its own parameters")
     # Inference tensors have no version counter and cannot be saved for
@@ -331,7 +408,8 @@ def freeze_block(fn, layout):
             triton=layout.backend is not None,
             allow_unsorted=True,
         )
-    return specialize(copy.deepcopy(fn).eval().requires_grad_(False), layout)
+    snapshot = specialize(copy.deepcopy(fn).eval().requires_grad_(False), layout)
+    return _read_only_projections(snapshot)
 
 
 def specialize(result, layout, *, owner=None, sparse=None):
@@ -370,6 +448,8 @@ def specialize(result, layout, *, owner=None, sparse=None):
     rewrites = _pack(result, owner)
     rewrites.extend(_sparse(result, sparse if sparse is not None else _Sparse(layout)))
     result.graph.eliminate_dead_code()
+    if isinstance(sparse, fx.Node) and not sparse.users:
+        result.graph.erase_node(sparse)
     result.graph.lint()
     result.recompile()
     result.fixed_ops = tuple(rewrites)
@@ -384,13 +464,17 @@ class FixedLowering:
     values. Dead gathers and harmonic tensors are discarded after lowering.
     """
 
-    def __init__(self, block, fields):
+    def __init__(self, block, fields, *, runtime_rows=False):
         self.block = block
         self.fields = fields
+        self.runtime_rows = runtime_rows
 
     def start(self, graph, owner, program):
         self.graph, self.owner = graph, owner
         self.constants = graph.get_attr("_fields")
+        self.rows = _row_operand(graph) if self.runtime_rows else None
+        if self.rows is not None:
+            self.constants = graph.call_method("for_rows", (self.constants, self.rows))
         layout = graph.call_function(getattr, (self.constants, "layout"))
         self.i, self.j, self.size = (
             graph.call_function(getattr, (layout, key)) for key in ("i", "j", "size")
@@ -447,6 +531,6 @@ class FixedLowering:
             for n in self.graph.nodes
             if n.op == "call_method" and n.args[0] is self.constants
         ]
-        fn = specialize(fn, self.fields.layout, owner=self.block)
+        fn = specialize(fn, self.fields.layout, owner=self.block, sparse=self.rows)
         fn.fixed_ops = (*ops, *fn.fixed_ops)
         return fn

@@ -246,6 +246,13 @@ def search_inputs(core):
         from .bind import stage_programs
 
         programs = stage_programs(binding)
+        if "clouds" in binding["template"]:
+            from .clouds import support_mismatch
+
+            if support_mismatch(core, binding["template"]):
+                for name, p in programs.items():
+                    ops = [replace(op, literal=False) if op.kind == "cloud_pairs" else op for op in p.ops]
+                    programs[name] = replace(p, ops=ops)
         fuse_edges = getattr(core, "recipe_plan", {}).get("fuse_edges", True)
         return {**binding["template"], "schedule": list(programs)}, programs, fuse_edges
     if "interaction_ports" in binding:

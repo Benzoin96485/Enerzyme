@@ -33,6 +33,25 @@ def _stack(core, layers):
 
 
 class CloudCore(ComposableCore):
+    def _freeze_rows(self, *, triton, compact):
+        from ..mp.recipe.bind import stage_programs
+        from ..mp.recipe.clouds import support_mismatch
+        from .inference import _LiveInteraction
+
+        param = next(self.parameters())
+        if (getattr(self, "_precision_steps", (0, 0)) != (0, 0)
+                or param.dtype not in (torch.float32, torch.float64)
+                or (triton and (not param.is_cuda or param.dtype != torch.float32))
+                or any(p.device != param.device or p.dtype != param.dtype for p in self.parameters())):
+            raise ValueError("use uniform FP32 or FP64 tensors, FP32 CUDA for Triton")
+        mismatch = support_mismatch(self, self.recipe_spec, compact=compact)
+        if mismatch:
+            raise ValueError(f"Unverified cloud support at {mismatch}")
+        self._compact_rows = compact
+        programs = stage_programs(self.block_recipe)
+        for block, program in zip(self.blocks, programs.values(), strict=True):
+            block._live_rows = _LiveInteraction(block, program, triton, compact).eval()
+
     def prepare_internal_topology(self, inputs, *, skin=None):
         """Choose discrete indices outside torch.func.vjp. Never cache live geometry."""
         if len(self.pre_sequence) != 1:
@@ -66,6 +85,11 @@ class CloudCore(ComposableCore):
         return topology if skin is None else (topology, centers)
 
     def context(self, inputs):
+        if hasattr(self, "_compact_rows"):
+            from ..mp.recipe.clouds import support_mismatch
+
+            if support_mismatch(self, self.recipe_spec, compact=self._compact_rows):
+                raise ValueError("rebuild the snapshot after changing cloud support")
         if inputs.get("cloud_lift") is None:
             # Bare get_output and calibration probes can bypass the layer stack.
             inputs = self.pre_sequence[-1](inputs)

@@ -327,6 +327,7 @@ class _ReferenceHead(_FeatureOutputs):
 
 
 class RecipeBlock(Block):
+    _runtime_rows = None
     precision_cache_inputs = (("recipe_input", "_atomic_numbers"),)
 
     @property
@@ -484,6 +485,13 @@ class RecipeBlock(Block):
             options["fragment_count"] = ctx.cache["lsrm_fragment_count"]
         if execution is not None and execution.angle_table is not None:
             extra += (execution.angle_table.prepare(parent, extra, incoming),)
+        receiver, sender = ctx.receiver, ctx.sender
+        if self._runtime_rows is not None:
+            if dynamic is not self.fn:
+                raise ValueError("runtime rows require the frozen FX block")
+            rows = self._runtime_rows(self, ctx)
+            receiver, sender = rows.layout.i, rows.layout.j
+            dynamic = partial(dynamic, rows)
         result = dynamic(
             ctx.rbf,
             window,
@@ -491,8 +499,8 @@ class RecipeBlock(Block):
             state.equi,
             extra,
             ctx.unit() if self.needs_unit else None,
-            ctx.receiver,
-            ctx.sender,
+            receiver,
+            sender,
             state.scalar.shape[0],
             incoming,
             outgoing,

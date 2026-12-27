@@ -525,6 +525,11 @@ class RecipeSearch:
         if layout is None:
             return self.reference
         candidates = self.candidates
+        if "clouds" in getattr(model, "recipe_spec", {}):
+            from .clouds import support_mismatch
+
+            if support_mismatch(model, model.recipe_spec):
+                candidates = tuple(c for c in candidates if "compact_cloud_pairs" not in c.key["operations"])
         if "stages" in binding:
             candidates = _active_variants(binding["stages"], layout, self.reference, candidates)
         elif "embedding_program" in binding:

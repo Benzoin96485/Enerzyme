@@ -1,5 +1,13 @@
-Inference with a fixed neighbor graph
-=====================================
+Frozen weights with fixed or changing neighbors
+================================================
+
+For ordinary training and evaluation, start with the named layers or
+your usual recipe. These optional snapshots trade setup and storage for
+repeated execution. A batch supplied to ``freeze_recipe`` fixes the
+preferred edge order. Omitting the batch prepares each new order at
+call time on supported programs. Both paths use a private, read-only
+copy. Load a different checkpoint into the original network, then
+freeze again. An in-place edit can leave a packed table stale.
 
 .. _recipe-fixed-graph:
 
@@ -116,3 +124,119 @@ For training, ``explain_rewrites(model, algebra=True)`` can offer
 that candidate on your own batch using :ref:`recipe-bound-search`.
 This version reads the current weights on every call and preserves
 which branches receive a gradient.
+
+
+.. _recipe-live-rows:
+
+Reuse projections while the neighbors change
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A fixed set of projections can serve different molecules or frames.
+For one edge domain, form receiver row pointers
+:math:`p_0=0,\ p_{i+1}=p_i+\#\{e:i_e=i\}`. After grouping the
+edges by receiver with permutation :math:`\pi`, a weighted sum is
+
+.. math::
+
+   h_{ic}=\sum_{k=p_i}^{p_{i+1}-1}
+      a_{\pi(k),\,\mathrm{head}(c)}\, v_{j_{\pi(k)},c}.
+
+The row pointers, permutation and endpoints belong to one evaluation.
+Blocks with the same edge domain can reuse that layout. A narrower
+cutoff needs its own rows. An unchanged edge count alone cannot
+establish that two layouts agree. Each pending backward pass keeps
+the layout it used, even if a caller refills an input index buffer.
+
+Run this CPU example from the repository root. The two attention
+steps share weights. Moving one H atom changes which pairs survive
+the 5 Å cutoff. The weights are initialized for an implementation
+check, so the predictions have no physical interpretation.
+
+.. code-block:: python
+
+   import torch
+   from enerzyme.certification import load_model
+   from enerzyme.models.mp.recipe import freeze_recipe
+
+   model = load_model("enerzyme/config/recipes/sparse_attention.yaml",
+                      init_seed=42, dtype=torch.float64).eval()
+   frozen = freeze_recipe(model)
+   z = torch.tensor([8, 1, 1])
+   for length in (0.95, 5.1, 1.05):
+       x = torch.tensor([[0., 0., 0.], [length, 0., 0.], [0., 0.96, 0.]],
+                        dtype=torch.float64, requires_grad=True)
+       i, j = torch.where(~torch.eye(len(x), dtype=torch.bool))
+       frame = dict(Ra=x, Za=z, N=[3], batch_seg=torch.zeros_like(z),
+                    idx_i=i, idx_j=j)
+       ref, out = model(dict(frame)), frozen(dict(frame))
+       for field in ("E", "Fa"):
+           torch.testing.assert_close(out[field], ref[field])
+
+This mode accepts standalone FX recipe blocks and moving-site programs
+with a verified support rule. Use eager execution without autocast,
+hooks or an enclosing CUDA Graph capture. Keep ``triton=False`` for
+the PyTorch path. On CUDA, try ``triton=True`` with FP32 inputs and a
+single force derivative. The packed projections survive across calls,
+but row construction and any sorting still cost time.
+
+Measure both options against your current reusable model. For example,
+on a one-thread CPU the changing-row mode beat freezing again for every
+frame of aspirin, buckyball catcher and 545-atom HcgC. It was slower
+than reusing the original snapshot with ordinary sparse reductions on
+changed graphs. An optional layout is useful only when the saved work
+covers its construction.
+
+Moving sites can leave and re-enter
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Using ``x`` and ``z`` from the last frame above, the same interface can
+prepare a TUCIP recipe. Its input atoms and internal sites have different
+index spaces. The model constructs the site pairs itself.
+
+.. code-block:: python
+
+   from enerzyme.models.ff import build_model
+
+   layers = [
+       dict(name="Core", params=dict(k_bond_splats=1, d_ffn=201)),
+       dict(name="EnergyReduce"), dict(name="Force"),
+   ]
+   cloud = build_model("tucip", layers, dict(block_backend="recipe"), verbose=0).double().eval()
+   live = freeze_recipe(cloud, compact=True)
+   water = dict(Ra=x, Za=z, N=[3], batch_seg=torch.zeros_like(z))
+   ref, out = cloud(dict(water)), live(dict(water))
+   for field in ("E", "Fa"):
+       torch.testing.assert_close(out[field], ref[field])
+
+The default retains all candidate pairs. For ``compact=True`` let
+:math:`I_t` select the rows inside the guarded radius at interaction
+:math:`t`. For either edge memory :math:`M`, write the gather matrix
+as :math:`P_t` and the updated compact rows as :math:`U_t`. Restore
+the full row order before the next interaction,
+
+.. math::
+
+   M_{t+1} = M_t + P_t^\mathsf{T}(U_t - P_t M_t).
+
+An omitted row keeps both its old value **and its derivative**. A later
+movement may bring that row back. In a six-step check, detaching the
+omitted memories left energy unchanged. The norm of the resulting
+force difference reached :math:`6.01\times10^{-7}` in model units. With the
+derivative retained the two FP64 paths agreed to roundoff.
+
+A final bias after a window, a transform that mixes rows, or a radial
+support wider than declared can invalidate compaction. Check both the
+recipe and live modules. An ineligible program must use the full path or
+the original model. On a trajectory, also compare the actual site masks
+near the cutoff. Small arithmetic changes can change the selected rows
+even if aggregate energy and force checks pass.
+
+.. code-block:: bash
+
+   python -m scripts.benchmarks.architectures.bench_tucip --atoms 24 \
+       --live compact --walk-std 0.02 --repeats 6
+
+Use ``--live full`` to time all candidate pairs. For CUDA add
+``--device cuda --kernels``. The synthetic walk tests the call pattern.
+Use saved physical frames and a trained checkpoint for a deployment
+decision.

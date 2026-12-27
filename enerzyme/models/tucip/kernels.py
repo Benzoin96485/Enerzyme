@@ -5,6 +5,7 @@ the model. Lowering uses the actual operands of each recipe instruction.
 """
 
 import operator
+from copy import copy
 
 import torch
 from torch import nn
@@ -34,9 +35,17 @@ class _Fields(nn.Module):
             block.num_heads,
             layout.i.device,
         )
+        if not torch.equal(self.banks.columns, block.head_columns):
+            raise ValueError("frozen message banks require the declared head layout")
         self.radial = block.rbf.frozen_coefficients()
         self.tau2 = (2 * block.log_tau_shells).exp()
         self.decay = F.softplus(block.raw_head_decay)
+
+    def for_rows(self, rows):
+        # The coefficients are shared. A pending VJP owns its own row layout.
+        fields = copy(self)
+        fields.layout = rows.layout
+        return fields
 
     def radial_pairs(self, block, mu, r0):
         return block.rbf.pairs(self.layout, mu, r0, coefficients=self.radial)
@@ -123,9 +132,14 @@ class _Fields(nn.Module):
 class CloudLowering(FixedLowering):
     """Lower supported local operations. A failed proof keeps the original call."""
 
-    def __init__(self, block, pairs, *, triton=False):
-        layout = FrozenCSR(pairs.i, pairs.j, pairs.size, triton=triton)
-        super().__init__(block, _Fields(block, layout))
+    def __init__(self, block, pairs=None, *, triton=False):
+        if pairs is None:
+            # Only the device is needed to construct the coefficient bank.
+            empty = next(block.parameters()).new_empty(0, dtype=torch.long)
+            layout = FrozenCSR(empty, empty, 0, triton=triton)
+        else:
+            layout = FrozenCSR(pairs.i, pairs.j, pairs.size, triton=triton)
+        super().__init__(block, _Fields(block, layout), runtime_rows=pairs is None)
         self.radials = {}
 
     def start(self, graph, owner, program):

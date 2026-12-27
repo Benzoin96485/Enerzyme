@@ -39,8 +39,8 @@ def compare_inference(model, data, args):
         if pos.is_cuda:
             torch.cuda.synchronize(pos.device)
 
-    def eager(x):
-        out = model(dict(data, Ra=x.detach().requires_grad_()))
+    def eager(x, net=model):
+        out = net(dict(data, Ra=x.detach().requires_grad_()))
         return out["E"].detach(), out["Fa"].detach()
 
     runs = {"enerzyme": eager}
@@ -60,6 +60,15 @@ def compare_inference(model, data, args):
             return e.detach(), f[0].detach()
 
         runs["upstream"] = evaluate
+    if args.live:
+        from enerzyme.models.mp.recipe import freeze_recipe
+
+        sync()
+        start = perf_counter()
+        snapshot = freeze_recipe(model, triton=args.kernels, compact=args.live == "compact")
+        sync()
+        print(dict(live=args.live, kernels=args.kernels, freeze_ms=round((perf_counter() - start) * 1e3, 2)))
+        runs["live_" + args.live] = lambda x: eager(x, snapshot)
     if args.replay:
         from enerzyme.models.tucip.inference import MolecularReplay
 
@@ -162,6 +171,9 @@ def main():
         help="time the optional upstream tucip package",
     )
     parser.add_argument(
+        "--live", choices=("full", "compact"), help="freeze weights and prepare rows as sites move"
+    )
+    parser.add_argument(
         "--replay", action="store_true", help="time frozen CUDA Graph replay"
     )
     parser.add_argument(
@@ -186,18 +198,21 @@ def main():
     parser.add_argument("--workspace-mib", type=int, default=32)
     parser.add_argument("--profile", type=Path)
     args = parser.parse_args()
+    comparison = args.upstream or args.replay or args.live
     if (
         not math.isfinite(args.walk_std)
         or args.walk_std < 0
-        or (args.walk_std and not (args.upstream or args.replay))
+        or (args.walk_std and not comparison)
     ):
-        parser.error("--walk-std needs a nonnegative value and --upstream or --replay")
-    if args.compare_portable and not args.kernels:
-        parser.error("--compare-portable requires --kernels")
-    if (args.kernels or args.pair_skin is not None) and not args.replay:
-        parser.error("--kernels and --pair-skin require --replay")
-    if (args.upstream or args.replay) and (args.training or args.profile):
-        parser.error("--replay and --upstream are inference comparisons only")
+        parser.error("--walk-std needs a nonnegative value and --live, --upstream or --replay")
+    if args.compare_portable and not (args.kernels and args.replay):
+        parser.error("--compare-portable requires --replay and --kernels")
+    if args.pair_skin is not None and not args.replay:
+        parser.error("--pair-skin requires --replay")
+    if args.kernels and not (args.live or args.replay):
+        parser.error("--kernels requires --live or --replay")
+    if comparison and (args.training or args.profile):
+        parser.error("--live, --replay and --upstream are inference comparisons only")
     if args.atoms < 1 or args.repeats < 3:
         parser.error("supply at least 1 atom and 3 repeats")
     torch.manual_seed(123)
@@ -229,7 +244,7 @@ def main():
             )
         )
         del ctx
-    if args.replay or args.upstream:
+    if comparison:
         return compare_inference(model, data, args)
     profile = calibrate_layers(
         model,

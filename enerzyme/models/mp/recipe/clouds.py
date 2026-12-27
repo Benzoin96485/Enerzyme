@@ -333,14 +333,16 @@ def lower_clouds(program, *, fixed=None):
     return fx.GraphModule({}, graph)
 
 
-def support_mismatch(core, spec):
-    """Check the support of the lift, the motion bound and the live radial windows."""
+def support_mismatch(core, spec=None, *, compact=True):
+    """Check live support before adding skin rows or skipping dormant updates."""
+    from torch.nn import Linear
+    from ..nn.field_norm import BiasFreeRMSNorm
     from ...tucip.embedding import CloudInitializer, CloudLiftLayer
     from ...tucip.interaction import CloudBlock
     from ..basis.hybrid import HybridExpSincRBF
     from ..nn.guards import can_inline
 
-    p = options(spec)
+    p = core.options if spec is None else options(spec)
     radius = math.sqrt(p.r_max * p.r_max + p.r0 * p.r0) - p.r0
 
     def radial(rbf):
@@ -355,10 +357,22 @@ def support_mismatch(core, spec):
             or lift.initializer.r_max != p.r_max or lift.initializer.max_shift != p.max_shift
             or not radial(lift.initializer.rbf) or not radial(lift.edge_init_rbf)):
         return ("cloud_lift",)
-    for name, block in zip(spec["blocks"], core.blocks, strict=True):
+    names = range(len(core.blocks)) if spec is None else spec["blocks"]
+    for name, block in zip(names, core.blocks, strict=True):
         if (type(block) is not CloudBlock or block.r_max != p.r_max
                 or block.max_shift != p.max_shift or not radial(block.rbf)):
             return (name, "cloud")
+        # Even a full skin can add dormant rows. They must not change
+        # normalization of the active rows.
+        for attr in ("edge_norm", "bond_vec_norm"):
+            norm = getattr(block, attr)
+            if type(norm) is not BiasFreeRMSNorm or not can_inline(norm):
+                return (name, attr)
+        # The vector projection is after the envelope. Even a zero bias
+        # has a derivative if the same pair returns in a later block.
+        layer = block.htr_b_out
+        if compact and (type(layer) is not Linear or layer.bias is not None or not can_inline(layer)):
+            return (name, "vector_memory")
 
 
 def _attach(core, spec, programs, optimize, fuse_edges):
