@@ -31,18 +31,22 @@ def release(path, name):
     with Path(path).open("rb") as f:
         if hashlib.file_digest(f, "sha256").hexdigest() != RELEASES[name][1]:
             raise ValueError(f"Unexpected checkpoint for {name}")
-    return torch.load(path, weights_only=True, map_location="cpu", mmap=True)
+    checkpoint = torch.load(path, weights_only=True, map_location="cpu", mmap=True)
+    checkpoint["_release_sha256"] = RELEASES[name][1]
+    return checkpoint
 
 
 class MPTrj(nn.Module):
     """EquiformerV3 gradient model with the original readout and Gaussian width."""
 
+    @torch.random.fork_rng(devices=[])
     def __init__(self, checkpoint):
         super().__init__()
+        self.release_sha256 = checkpoint.get("_release_sha256")
         cfg = checkpoint["config"]["model"]
         self.cutoff = cfg["max_radius"]
         self.max_neighbors = cfg["max_neighbors"]
-        core = equiformer_v3(
+        self.core_params = dict(
             dim_embedding=cfg["num_channels"],
             num_rbf=cfg["num_radial_basis"],
             max_Za=cfg["max_num_elements"] - 1,
@@ -74,6 +78,7 @@ class MPTrj(nn.Module):
                 )
             },
         )
+        core = equiformer_v3(**self.core_params)
         self.sphere_embedding = nn.Embedding(cfg["max_num_elements"], cfg["num_channels"])
         self.distance_expansion = nn.Module()
         self.distance_expansion.register_buffer("offset", torch.empty(cfg["num_radial_basis"]))
@@ -98,6 +103,70 @@ class MPTrj(nn.Module):
         self.scale = checkpoint["normalizers"]["energy"]["rmsd"].item()
         if checkpoint["normalizers"]["energy"]["mean"].item() or cfg["avg_num_nodes"] != 1:
             raise ValueError("unexpected energy normalization")
+
+    def named(self, *, block_backend="recipe"):
+        """Map this fixed release into a complete named potential at its current dtype and device."""
+        from enerzyme.certification import load_model
+        from enerzyme.certification.inputs import model_digest
+        from enerzyme.models.mp.fusion import compile_layers
+
+        params = self.core_params.copy()
+        build = {k: params.pop(k) for k in ("num_rbf", "dim_embedding", "max_Za", "cutoff_sr")}
+        # The release's _mem suffix checkpoints the same gated grid product.
+        params["attn_activation"] = params["attn_activation"].removesuffix("_mem")
+        layers = [
+            dict(name="RangeSeparation"),
+            dict(name="GaussianRBF", params=dict(flavor="esen", apply_cutoff_fn=False)),
+            dict(name="RandomAtomEmbedding"),
+            dict(name="Core", params=params),
+            dict(name="SimpleReadout", params=dict(output_fields=["Ea"], head_type="two_layer",
+                                                    dim_hidden=params["ffn_hidden_channels"], activation_fn="silu")),
+            dict(name="AtomicAffine", params=dict(
+                max_Za=len(self.references) - 1, order="scale_then_shift",
+                shifts=dict(Ea=dict(values=0., learnable=False)), scales=dict(Ea=dict(values=self.scale, learnable=False)),
+            )),
+            dict(name="EnergyReduce"),
+            dict(name="Force"),
+        ]
+        entry = dict(architecture="equiformer_v3", build_params=dict(build, cutoff_fn="polynomial"), layers=layers)
+        weight = self.sphere_embedding.weight
+        net = load_model(dict(Modelhub=dict(internal_FFs=dict(FF01=entry))), init_seed=31,
+                         block_backend=block_backend, device=weight.device, dtype=weight.dtype)
+        # Widen just the species references. Adding them promotes the final
+        # reduction while leaving the learned readout in model precision.
+        net.post_sequence[1].shifts.double()
+        prefixes = {
+            "sphere_embedding.": "pre_sequence.3.embedding.",
+            "so3_rotation.": "embed.rotation.",
+            "edge_degree_embedding.": "embed.degree.",
+            "norm.": "head.norm.",
+            "energy_block.linear_1.": "post_sequence.0.head.0.",
+            "energy_block.linear_2.": "post_sequence.0.head.1.",
+            **{f"blocks.{i}.": f"blocks.{i}.module." for i in range(len(self.blocks))},
+        }
+        src = self.state_dict()
+        dst = {
+            "pre_sequence.2.center": src.pop("distance_expansion.offset"),
+            "pre_sequence.2.coeff": weight.new_tensor(self.coeff),
+            "pre_sequence.2.width": weight.new_tensor(-self.coeff),
+            "post_sequence.1.shifts.Ea": src.pop("references").double(),
+            "post_sequence.1.scales.Ea": weight.new_full((len(self.references),), self.scale),
+            # The published species embedding is already in the Core basis.
+            "embed.projection.weight": torch.eye(weight.shape[1], dtype=weight.dtype, device=weight.device),
+            "embed.projection.bias": weight.new_zeros(weight.shape[1]),
+        }
+        for key, tensor in src.items():
+            (name,) = [new + key[len(old):] for old, new in prefixes.items() if key.startswith(old)]
+            dst[name] = tensor
+        net.load_state_dict(dst, strict=True)
+        for name, tensor in net.state_dict().items():
+            if not torch.equal(tensor, dst[name]):
+                raise ValueError(f"MPTrj tensor changed during mapping: {name}")
+        net._certification_source["weights"] = "MPTrj gradient state_dict"
+        if self.release_sha256 is not None:
+            net._certification_source["release_sha256"] = self.release_sha256
+        net._certification_tensors_sha256 = model_digest(net)
+        return compile_layers(net.requires_grad_(False))
 
     def forward(self, z, edge_index, vector):
         # A deterministic transverse axis makes the frame of a surviving row

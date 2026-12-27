@@ -746,6 +746,41 @@ python -m scripts.benchmarks.architectures.bench_mptrj mptrj_gradient.pt \
     --dtype 64 --repeats 2 > mptrj-reference.jsonl
 ```
 
+The commands and timings here use the default `--route adapter`. To evaluate
+the complete named potential, add `--route native` or `--route recipe` to
+**both** the timed and FP64 commands and use separate output files. Both
+routes use `compile_layers` and include range selection, Gaussian expansion,
+species embedding, seven interaction blocks, atomic readout and reduction.
+The recipe route also lowers the interactions. The graph is still prebuilt.
+Each row identifies the route, release, fixture and source parameters.
+`named_tensors` additionally fingerprints the mapped parameters and all
+evaluation buffers. Recipe blocks carry nonpersistent local degree indices,
+so this digest can differ from native even with identical state dictionaries.
+
+To load the same frozen network directly from the verified release, select
+the device and model precision **before** calling `named`.
+
+```python
+import torch
+from scripts.audits.contacts.uno_crystal_models import MPTrj, release
+
+checkpoint = release("mptrj_gradient.pt", "mptrj")
+adapter = MPTrj(checkpoint).to(device="cpu", dtype=torch.float32)
+refs = checkpoint["elementrefs"]["energy"]["element_references"]
+adapter.references = refs.to(device=adapter.sphere_embedding.weight.device, dtype=torch.float64)
+potential = adapter.named(block_backend="recipe")
+```
+
+The release stores FP32 species energies. The named route adds each FP64
+reference to its scaled atomic prediction before summation. The fixture
+scales the sum of predictions and separately sums the FP64 references, so
+the two orders can round differently. Avoid a subsequent blanket
+`potential.float()`, which also narrows the reference table. For the
+fixture's `(source, target)` row order, pass `idx_i=source`, `idx_j=target`
+and negate its Cartesian source-image shifts to obtain the offsets of
+Enerzyme's second endpoint. The benchmark symmetrizes the full strain
+derivative for comparison with the fixture.
+
 The default proper rotation avoids the fixture's polar mask. Add
 `--pose original` or `--pose polar` to probe the original crystal axes
 or align a within-cell edge exactly with the positive local axis.

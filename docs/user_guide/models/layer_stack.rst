@@ -262,6 +262,17 @@ the Core require independent checks.
 Shared :code:`so3` primitives provide component-normalized
 grids, :code:`mmax < lmax` rotate-back rescale, and EquiformerV3 additions
 (merged LN, SwiGLU-S², :code:`PolynomialEnvelope` / :code:`GraphSoftmax`).
+
+**EquiformerV3 checkpoint compatibility.** The default ``edge_sign: 1``
+uses the displacement from the target to the source image, matching the
+`published periodic graph <https://github.com/atomicarchitects/equiformer_v3/blob/a7300c58df683dc99cb48027d5bfd4c887486c48/src/fairchem/core/common/utils.py#L586-L594>`__.
+Earlier Enerzyme configurations reversed that vector a second time after
+swapping endpoints. The sign affects predictions and is absent from the
+weight tensors. For a model trained with the earlier Enerzyme default,
+set ``edge_sign: -1`` in the named Core's ``params`` for either block backend.
+For a standalone recipe, retain ``sphere.edge_sign: -1`` in its definition.
+Keep the edge indices, image offsets and checkpoint tensors unchanged.
+
 E2Former additionally ports Wigner-6j tensor products under
 :code:`enerzyme/models/e2former/` and reuses EquiformerV2's S² FFN inside its
 transformer blocks. E2Former-V2 keeps the same package and Core class, switching

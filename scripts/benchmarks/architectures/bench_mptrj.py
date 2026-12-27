@@ -89,8 +89,30 @@ def _step(graph, stress):
     return predict
 
 
-def _pair(nets, graph, stress, warmup, repeats, reverse):
+def _named_step(graph, stress):
+    """Keep upstream row order, shifting the target instead of the source."""
+    from enerzyme.models.mp.stress import energy_forces_stress
+
+    x, z = graph["Ra"], graph["Za"]
+    src, dst = graph["edge"]
+    batch = dict(Ra=x.detach().requires_grad_(), Za=z, idx_i=src, idx_j=dst, offsets=-graph["offsets"],
+                 cell=graph["cell"], pbc=True, batch_seg=torch.zeros_like(z), N=[len(z)])
+
+    def predict(model):
+        out = energy_forces_stress(model, batch) if stress else model(dict(batch))
+        values = dict(E=out["E"].detach().reshape(()), Fa=out["Fa"].detach())
+        if stress:
+            # The fixture differentiates the symmetric part of its deformation.
+            s = out["stress"].detach()
+            values["stress"] = (s + s.T) * .5
+        return values
+
+    return predict
+
+
+def _pair(nets, graph, stress, warmup, repeats, reverse, *, named=False):
     run = _step(graph, stress)
+    predict = dict(upstream=run, uno=_named_step(graph, stress) if named else run)
     device = graph["Ra"].device
     times = {k: [] for k in nets}
     peak, examples, checks = {}, {}, []
@@ -105,7 +127,7 @@ def _pair(nets, graph, stress, warmup, repeats, reverse):
                 torch.cuda.reset_peak_memory_stats(device)
                 base = torch.cuda.memory_allocated(device)
             start = perf_counter()
-            out = run(nets[name])
+            out = predict[name](nets[name])
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             elapsed = (perf_counter() - start) * 1.e3
@@ -146,6 +168,8 @@ def main():
     parser.add_argument("--cells", type=int, nargs="+", default=[1])
     parser.add_argument("--pose", choices=("rotated", "original", "polar"), default="rotated")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--route", choices=("adapter", "native", "recipe"), default="adapter",
+                        help="run the audit adapter or a full named model with compile_layers")
     parser.add_argument("--dtype", type=int, choices=(32, 64), default=32)
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=6)
@@ -168,16 +192,21 @@ def main():
     # The upstream readout adds double-precision species references in either mode.
     refs = ck["elementrefs"]["energy"]
     nets["uno"].references = refs["element_references"] = refs["element_references"].to(device, torch.double)
+    del net
+    if args.route != "adapter":
+        nets["uno"] = nets["uno"].named(block_backend=args.route)
     fixture = Path(__file__).resolve().parents[3] / "test/fixtures/equiformer_v3_upstream/COMMIT_SHA"
     meta = dict(checkpoint=RELEASES["mptrj"][1], fixture=fixture.read_text().strip(), parameters=weights.pop(),
-                target=numerical_target(device), pose=args.pose, dtype=args.dtype, warmup=args.warmup,
+                target=numerical_target(device), route=args.route, pose=args.pose, dtype=args.dtype, warmup=args.warmup,
                 repeats=args.repeats, reverse=args.reverse, threads=torch.get_num_threads())
+    if args.route != "adapter":
+        meta["named_tensors"] = nets["uno"]._certification_tensors_sha256
     torch.set_default_dtype(dtype)  # The fixture allocates its Wigner tables in the default dtype.
     for source, atoms in _frames(args.trajectory, args.frames):
         for n in args.cells:
             graph, details = _graph(atoms.repeat(n), args.pose, device, dtype)
             for stress in (False, True):
-                result = _pair(nets, graph, stress, args.warmup, args.repeats, args.reverse)
+                result = _pair(nets, graph, stress, args.warmup, args.repeats, args.reverse, named=args.route != "adapter")
                 print(json.dumps(dict(**meta, **source, **details, cells=n, stress=stress, **result),
                                  allow_nan=False), flush=True)
 

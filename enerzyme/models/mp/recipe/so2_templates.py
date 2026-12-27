@@ -491,7 +491,7 @@ def make_template(core, cutoff):
     sphere = dict(
         lmax=core.lmax if v3 else core.lmax_list[0],
         mmax=core.mmax if v3 else core.mmax_list[0],
-        edge_sign=1 if smooth else -1,
+        edge_sign=core.requires.rotations[0].edge_sign,
     )
     spec = dict(
         schema=2,

@@ -101,6 +101,39 @@ def test_equiformer_v3_core_atom_feature_shape():
     assert torch.isfinite(out["atom_feature"]).all()
 
 
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_equiformer_v3_uses_the_periodic_source_vector(backend):
+    from enerzyme.certification import load_model
+    from enerzyme.models.mp.equivariant import init_edge_rot_mat
+
+    options = dict(init_seed=53, block_backend=backend, dtype=torch.double)
+    model = load_model("equiformer_v3", **options)
+    config = yaml.safe_load(EXAMPLE.read_text())
+    layers = config["Modelhub"]["internal_FFs"]["FF01"]["layers"]
+    next(layer for layer in layers if layer["name"] == "Core")["params"]["edge_sign"] = -1
+    old = load_model(config, **options)
+    old.load_state_dict(model.state_dict(), strict=True)
+
+    # The pinned fixture receives edge_index=(source, target) and a
+    # displacement to the periodic image of the source. Enerzyme's
+    # Distance layer shifts idx_j, which is the target for this Core.
+    x = torch.tensor([[4.8, .2, .1], [.3, .4, .6], [.7, .5, .1]], dtype=torch.double)
+    src, dst = torch.tensor([[0, 1, 2], [1, 2, 1]])
+    shifts = torch.zeros_like(x)
+    shifts[0, 0] = -5.
+    edge = x[src] - x[dst] + shifts
+    inputs = dict(Za=torch.tensor([8, 1, 6]), idx_i_sr=src, idx_j_sr=dst,
+                  vij_sr=x[dst] - x[src] - shifts, rbf=x.new_ones(3, model.num_rbf),
+                  atom_embedding=x.new_ones(3, model.dim_embedding))
+    outputs = []
+    for net, vector in ((model, edge), (old, -edge)):
+        actual = net.get_output(**inputs)["atom_sphere_feature"]
+        aligned = net.get_output(**inputs, edge_rot_mat=init_edge_rot_mat(vector))
+        torch.testing.assert_close(actual, aligned["atom_sphere_feature"])
+        outputs.append(actual)
+    assert not torch.allclose(*outputs)
+
+
 def test_equiformer_v3_simple_readout_resolves_feature_irreps():
     from enerzyme.models.layers import SimpleReadout
 

@@ -85,6 +85,60 @@ def test_joint_benchmark_includes_stress_loss_and_keeps_image_vectors(tmp_path):
             assert item["max_scaled"] < 1e-5
 
 
+@torch.random.fork_rng(devices=[])
+def test_mptrj_named_routes_preserve_weights_rng_and_periodic_derivatives():
+    from ase import Atoms
+    from enerzyme.certification.inputs import model_digest
+    from enerzyme.models.mp.recipe.receivers import MaskedReceivers
+    from enerzyme.models.presets.so2 import equiformer_v3
+    from scripts.audits.contacts.uno_crystal_models import MPTrj
+    from scripts.benchmarks.architectures import bench_mptrj
+
+    # Build a one-block source state with the release's aliases, energy scale
+    # and a reference table shorter than its learned embedding.
+    torch.random.default_generator.manual_seed(53)
+    common = dict(
+        num_layers=1, num_heads=2, attn_hidden_channels=8, attn_alpha_channels=4,
+        attn_value_channels=4, ffn_hidden_channels=16, edge_channels=8, lmax=2, mmax=1,
+        norm_type="merge_layer_norm", use_add_merge=False, use_rad_l_parametrization=True,
+        use_grid_mlp=True, use_attn_renorm=True, attn_activation="sep-merge_gates2_swiglu_mem",
+        ffn_activation="sep-merge_gates2_swiglu", softcap=None,
+    )
+    grid = [8, 8]
+    cfg = dict(common, num_channels=8, num_radial_basis=8, max_num_elements=16, max_neighbors=300,
+               max_radius=6., avg_num_nodes=1, attn_grid_resolution_list=grid, ffn_grid_resolution_list=grid)
+    base = equiformer_v3(**common, dim_embedding=8, num_rbf=8, max_Za=15, sphere_channels=8,
+                         attn_grid_resolution=grid, ffn_grid_resolution=grid, cutoff_sr=6.)
+    state = {"sphere_embedding.weight": torch.randn(16, 8), "distance_expansion.offset": torch.linspace(0., 6., 8)}
+    for root, module in [("so3_rotation", base.embed.rotation), ("edge_degree_embedding", base.embed.degree),
+                         ("blocks.0", base.blocks[0].module), ("norm", base.head.norm),
+                         ("energy_block.linear_1", torch.nn.Linear(8, 16)), ("energy_block.linear_2", torch.nn.Linear(16, 1))]:
+        state.update({f"{root}.{key}": x for key, x in module.state_dict().items()})
+    state.update({f"blocks.0.so3_rotation.{k}": v for k, v in base.embed.rotation.state_dict().items()})
+    refs = torch.linspace(-2., 2., 14)
+    ck = dict(config=dict(model=cfg), state_dict=state,
+              normalizers=dict(energy=dict(mean=torch.tensor(0.), rmsd=torch.tensor(.8125))),
+              elementrefs=dict(energy=dict(element_references=refs)))
+    rng = torch.get_rng_state()
+    atoms = Atoms("CO", positions=[[.2, .4, .1], [4.1, 3.3, 2.5]], cell=[5.3, 5.7, 5.6], pbc=True)
+    for backend, dtype in (("native", torch.float64), ("recipe", torch.float64), ("recipe", torch.float32)):
+        port = MPTrj(ck).to(dtype=dtype).eval().requires_grad_(False)
+        named = port.named(block_backend=backend)
+        port.references = refs.double()
+        assert torch.equal(rng, torch.get_rng_state())
+        assert named._certification_tensors_sha256 == model_digest(named)
+        assert "release_sha256" not in named._certification_source
+        assert named._certification_source["block_backend"] == backend
+        torch.testing.assert_close(named.post_sequence[1].shifts["Ea"], refs.double())
+        if backend == "recipe":
+            assert MaskedReceivers(named).expected == ["blocks.0"]
+        graph, _ = bench_mptrj._graph(atoms, "rotated", "cpu", dtype)
+        expected = bench_mptrj._step(graph, True)(port)
+        actual = bench_mptrj._named_step(graph, True)(named)
+        assert actual["E"].dtype == torch.double
+        torch.testing.assert_close(actual, expected, atol=1.e-10 if dtype == torch.double else 1.e-5, rtol=0.)
+
+
 def test_mptrj_self_image_work_and_paired_failures():
     from ase import Atoms
     from scripts.benchmarks.architectures import bench_mptrj

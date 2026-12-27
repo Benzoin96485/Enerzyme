@@ -7,6 +7,7 @@ from ..block import Block, BlockState
 from ..core import Embed
 from ..equivariant import CoefficientMapping, SO3_Embedding
 from ..equivariant.rotation.so3_rotation import DegreeRotation
+from ..graph import RotationRequest
 from ..head import Head
 from ..nn.guards import can_inline
 from ..nn.radial_projection import cached_projection
@@ -155,11 +156,15 @@ def channel_attention(layer, state, ctx):
 
 
 class FusedChannelEmbed(Embed):
-    def __init__(self, projection, lmax, rotation, degree, envelope):
+    def __init__(self, projection, lmax, rotation, degree, envelope, *, edge_sign=1):
         super().__init__()
+        if type(edge_sign) is not int or edge_sign not in (-1, 1):
+            raise ValueError("edge_sign must be 1 or -1")
         self.projection = projection
         self.lmax = lmax
         self.rotation = rotation
+        # GraphContext already points from the target to the periodic source image.
+        self.frame = RotationRequest(lmax, rotation, rotation.mmax, edge_sign, "edge_rot_mat")
         self.degree = degree
         self.envelope = envelope
 
@@ -168,8 +173,7 @@ class FusedChannelEmbed(Embed):
         z = inputs["Za"].long()
         batch = ctx.batch if ctx.batch is not None else z.new_zeros(ctx.num_nodes)
         edge = torch.stack((ctx.sender, ctx.receiver))
-        rotation = ctx.edge_rotation(self.lmax, self.rotation, mmax=self.rotation.mmax,
-                                     edge_sign=-1, frame_field="edge_rot_mat")
+        rotation = self.frame.prepare(ctx)
         window = inputs.get("edge_envelope_weight")
         if window is None and self.envelope is not None:
             window = self.envelope(ctx.edge_length())
