@@ -25,6 +25,8 @@ def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None):
     The peak includes other allocations in the same process. With replay_edges,
     time capture separately, compare every warmup frame to the original
     calculator and count replay hits and misses only during timed rounds.
+    A calculator returned by with_stress() also measures the six ASE
+    stress components, including image changes and conversion to eV/Å³.
     """
     import numpy as np
     import torch
@@ -49,6 +51,8 @@ def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None):
     if device.type not in ("cpu", "cuda"):
         raise ValueError("Use a CPU or CUDA calculator.")
     cuda = device.type == "cuda"
+    stress = getattr(calculator, "_joint_stress", False)
+    properties = ["energy", "forces", "stress"] if stress else ["energy", "forces"]
 
     def sync():
         if cuda:
@@ -56,7 +60,7 @@ def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None):
 
     def step(atoms):
         # The ASE property cache could otherwise skip identical geometries.
-        calculator.calculate(atoms, properties=["energy", "forces"])
+        calculator.calculate(atoms, properties=properties)
 
     sync()
     if cuda:
@@ -68,7 +72,7 @@ def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None):
         calculator = calculator.with_force_replay(frames[0], edge_capacity=replay_edges)
         sync()
         capture_ms = 1000 * (perf_counter() - start)
-        max_dE, max_dF = 0., 0.
+        max_dE = max_dF = max_dS = 0.
     start = perf_counter()
     step(frames[0])
     sync()
@@ -81,13 +85,20 @@ def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None):
                 or np.shape(result["forces"]) != (len(atoms), 3)
                 or not np.isfinite(result["energy"]).all() or not np.isfinite(result["forces"]).all()):
             raise ValueError(f"Expected finite energy and one force vector per atom on frame {i}.")
+        if stress and (np.shape(result.get("stress")) != (6,) or not np.isfinite(result["stress"]).all()):
+            raise ValueError(f"Expected six finite ASE stress components on frame {i}.")
         if reference is not None:
-            reference.calculate(atoms, properties=["energy", "forces"])
+            reference.calculate(atoms, properties=properties)
             de = np.max(np.abs(result["energy"] - reference.results["energy"]))
             df = np.max(np.abs(result["forces"] - reference.results["forces"]))
             if not np.isfinite(de) or not np.isfinite(df):
                 raise ValueError(f"Nonfinite comparison on frame {i}.")
             max_dE, max_dF = max(max_dE, float(de)), max(max_dF, float(df))
+            if stress:
+                ds = np.max(np.abs(result["stress"] - reference.results["stress"]))
+                if not np.isfinite(ds):
+                    raise ValueError(f"Nonfinite stress comparison on frame {i}.")
+                max_dS = max(max_dS, float(ds))
     if reference is not None:
         hits, misses = calculator.force_replay_counts
     times = []
@@ -108,6 +119,10 @@ def benchmark_ase(calculator, trajectory, *, rounds=5, replay_edges=None):
         report.update(replay=dict(edge_capacity=replay_edges, capture_ms=capture_ms,
                                   hits=end_hits - hits, misses=end_misses - misses,
                                   max_abs_energy_eV=max_dE, max_abs_force_eV_per_angstrom=max_dF))
+        if stress:
+            report["replay"]["max_abs_stress_eV_per_angstrom3"] = max_dS
+    if stress:
+        report["properties"] = properties
     if cuda:
         report.update(gpu=torch.cuda.get_device_name(device),
                       peak_allocated_GiB=torch.cuda.max_memory_allocated(device) / 2**30)
@@ -128,6 +143,7 @@ def add_arguments(subparsers):
     parser.add_argument("--skin", type=float, default=0., help="neighbor list skin in model length units")
     parser.add_argument("--md-edge-limit", type=int, default=0)
     parser.add_argument("--replay-edges", type=int, help="capture a CUDA force step with this candidate capacity")
+    parser.add_argument("--stress", action="store_true", help="also compute periodic stress with a cutoff neighbor list")
     parser.add_argument("--no-fused-kernels", action="store_true")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--json", action="store_true", help="print a JSON report")
@@ -152,6 +168,8 @@ def run(args):
                                   neighbor_list_type=args.neighbor_list, neighbor_list_cutoff=args.cutoff,
                                   neighbor_list_skin=args.skin, use_fused_kernels=not args.no_fused_kernels,
                                   md_edge_limit=args.md_edge_limit)
+            if args.stress:
+                calc = calc.with_stress()
             result = benchmark_ase(calc, args.trajectory, rounds=args.rounds, replay_edges=args.replay_edges)
         if args.output or args.json:
             text = json.dumps(result, allow_nan=False, indent=2)

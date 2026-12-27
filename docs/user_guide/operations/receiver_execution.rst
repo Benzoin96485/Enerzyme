@@ -460,6 +460,134 @@ times :math:`t_0,t_1` including misses, the estimated number of calls
 needed to recover setup is :math:`C/(t_0-t_1)` only when :math:`t_1<t_0`.
 Include pilot and neighbor construction times when budgeting an MD run.
 
+For example, we replayed frozen EquFlashV2 OAM on three 8-atom,
+1 fs trajectories. The first 16 frames supplied the modal and maximum
+candidate counts. Both captures started on the first modal frame.
+The next 85 frames gave the following counts on V100 with both
+PyTorch 2.5.1 and 2.13.0, in both capture orders.
+
+.. list-table:: Joint energy, force and stress evaluations
+   :header-rows: 1
+
+   * - Cell
+     - Modal / maximum
+     - Both hit
+     - Only capacity hit
+     - Both retried
+   * - Si
+     - 366 / 368
+     - 4
+     - 81
+     - 0
+   * - LiF
+     - 808 / 808
+     - 10
+     - 42
+     - 33
+   * - MgO
+     - 736 / 736
+     - 85
+     - 0
+     - 0
+
+On common hits, fixed time divided by capacity time was 0.989–0.998.
+The gain came from avoiding retries. For LiF the observed prefix
+maximum still missed 33 calls. Replacing an existing fixed capture
+over 85 LiF calls on 2.13.0 saved 0.19 s in one order and cost 0.05 s
+in the other. These paired timings start with prepared device inputs.
+Benchmark consecutive calls and the whole simulation separately.
+
+Share storage across frozen captures
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+By default each capture owns a private model. For multiple snapshots of
+a **read-only** model, ``share_frozen_weights=True`` may be set on
+``RadiusGraphReplay`` and ``PeriodicStressReplay``.
+
+.. code-block:: python
+
+   net.eval().requires_grad_(False)
+   with md_inference_kernels():
+       run = PeriodicStressReplay(
+           net, first, edge_capacity=capacity, share_frozen_weights=True
+       )
+
+The graph keeps its own module, buffers and parameter bindings. It
+borrows the storage of versioned parameters. Rebinding a parameter
+leaves the old snapshot active. An ordinary in-place update invalidates
+it on both hits and retries. Recapture after **any** model change.
+Never write through ``.data``, external pointers or aliases with
+independent version counters. Custom layers and hooks must leave these
+weights untouched, including during warmup. A detected write cannot
+be undone. Embeddings with ``max_norm`` renormalize their weights on
+lookup and are rejected. Serialize evaluations on one CUDA stream.
+
+With 135 frozen parameters occupying 171.25 MiB in EquFlashV2 OAM, this
+saved 172.6–172.9 MiB of incremental allocated memory at peak capture
+on V100. For 8-atom Si the peak dropped from about 383 to 211 MiB.
+For 64-atom LiF it dropped from about 1,704 to 1,532 MiB. The check
+cost 40–58 microseconds per call. Observed time ratios for private
+over shared storage were 0.992–0.999. A compact model saved only
+0.25 MiB. These are separate fixed-graph measurements on both stacks
+in both orders. They exclude the source model and cannot be subtracted
+from a different benchmark's process peak.
+
+Check periodic forces and stress in ASE
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For ASE, start with a single energy model in evaluation mode and a
+fully periodic ``Atoms`` object. Set ``neighbor_list_type="cutoff"`` on
+``ASECalculator`` or ``get_calculator``. Choose a radius in the model's
+length units that covers the Core and every pair energy. For example,
+a dispersion layer can extend beyond the message passing cutoff.
+
+.. code-block:: python
+
+   eager = calc.with_stress()
+   atoms.calc = eager
+   sigma = atoms.get_stress()
+   energy = atoms.get_potential_energy()
+   forces = atoms.get_forces()
+
+   # Choose a capacity including all candidate edges and the skin.
+   atoms.calc = eager.with_force_replay(atoms, edge_capacity=capacity)
+   replayed = atoms.get_stress()
+   print(atoms.calc.force_replay_counts)
+
+The first query computes all three quantities at one geometry. ASE
+returns energy in eV, forces in eV/Å and stress in eV/Å³, positive
+for tension, in ``xx, yy, zz, yz, xz, xy`` order. The shear entries
+average the transposed components. Changing only the cell invalidates
+the cache and updates the Cartesian image shifts. The CUDA snapshot
+uses ordinary evaluation on its frozen weights if the current list
+exceeds capacity. Counts refer to graph replays and eager retries.
+A cache hit adds neither, and the kernel setting alone does not
+establish which individual kernels ran.
+
+The copy exposes only these three quantities. Use the original calculator
+for auxiliary outputs. The stress path accepts atomic reference energies,
+unit conversion and total energy normalization in simulation mode.
+It excludes Q/S priors and delta transforms. Ordinary evaluations
+pass through charge and multiplicity. A model consuming these fields
+cannot use this masked replay.
+
+The same interface is available in the end-to-end timer. For a
+potential whose longest pair radius is 6 in model length units, try
+
+.. code-block:: bash
+
+   enerzyme benchmark-ase model_dir periodic.extxyz --device cuda --dtype float32 \
+     --stress --neighbor-list cutoff --cutoff 6 --json
+   enerzyme benchmark-ase model_dir periodic.extxyz --device cuda --dtype float32 \
+     --stress --neighbor-list cutoff --cutoff 6 --replay-edges 1024 --json
+
+Replace 1024 with a measured capacity for these frames. Use the same
+skin in both runs. The timer forces each evaluation even on identical
+frames, loads the trajectory before timing, and checks every warmup
+frame. With replay, read ``max_abs_stress_eV_per_angstrom3`` alongside
+the energy and force differences. Timed hit and miss counts exclude
+warmup. The reported peak covers all live allocations in the process.
+
 Train at fixed composition
 --------------------------
 

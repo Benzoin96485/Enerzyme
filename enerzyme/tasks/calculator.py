@@ -66,6 +66,7 @@ class ASECalculator(Calculator):
         )
         self.model = model
         self._force_replay = None
+        self._joint_stress = False
         self.positions = None
         self._full_input_key = None
         self._full_static_input = {}
@@ -142,6 +143,50 @@ class ASECalculator(Calculator):
         other._full_static_input = {}
         return other
 
+    def with_stress(self):
+        """Return a calculator for joint energy, forces and periodic stress.
+
+        Supply a cutoff list and a fully periodic cell. ASE returns tensile
+        stress in eV/Å³ in (xx, yy, zz, yz, xz, xy) order. Use this copy
+        directly or call its with_force_replay() for a CUDA snapshot.
+        Replay excludes models reading charge, spin or auxiliary inputs.
+        Stress supports affine energy transforms, not Q/S prior pipelines.
+        """
+        from copy import copy
+        from ..data.transform import AtomicEnergyTransform, EnergyUnitConversionTransform, TotalEnergyNormalization
+        from ..models.layers.gradient import _terminal_force
+        from ..models.mp.fusion import direct_range
+        from ..models.mp.recipe.continuity import explain_continuity
+
+        if (not self.use_internal_calculator or self.use_external_calculator or self.md_edge_limit
+                or self.uncertainty_calculator_config is not None or self.model.training
+                or _terminal_force(self.model) is None):
+            raise ValueError("Stress needs one eval potential with a terminal Force layer and no MD tiling.")
+        prefix = direct_range(self.model, allow_added_self=True)
+        if (self.neighbor_list_type != "cutoff" or prefix is None
+                or self.neighbor_list_cutoff < prefix[1].cutoff_sr):
+            raise ValueError("Stress needs a cutoff list covering the model's distance cutoff.")
+        # A local Core can still have a wider electrostatic or dispersion head.
+        boundary = explain_continuity(self.model)
+        if boundary.get("molecular_pair_outputs"):
+            raise ValueError("Molecular all-pair terms do not include periodic images.")
+        for reader in boundary.get("input_pair_consumers", ()):
+            if (reader.get("requires") == "one_direction_per_pair"
+                    or not 0 < (reader.get("radius") or 0) <= self.neighbor_list_cutoff):
+                raise ValueError(f"The periodic cutoff list must cover both directions for {reader['layer']}.")
+        t = self.transform
+        if t is not None and (
+                type(t) is not Transform or t.qs_deltas or t.xtb_qs_priors or t.pyscf_nao_qs_priors or t.uniform_qs_inits
+                or any(type(op) is not AtomicEnergyTransform for op in t.shifts)
+                or any(type(op) is not EnergyUnitConversionTransform for op in t.scales)
+                or any(type(op) is not TotalEnergyNormalization for op in t.normalizations)):
+            raise ValueError("Use simulation_mode with only atomic energy, unit and normalization transforms for stress.")
+        other = copy(self)
+        other.reset()
+        other._joint_stress = True
+        other.implemented_properties = ["energy", "forces", "stress"]
+        return other
+
     def with_force_replay(self, atoms, *, edge_capacity):
         """Return an independent, frozen CUDA calculator for one species sequence.
 
@@ -152,7 +197,7 @@ class ASECalculator(Calculator):
         calls and capture each concurrent trajectory independently.
         """
         from copy import copy
-        from ..models.mp.replay import RadiusGraphReplay
+        from ..models.mp.replay import PeriodicStressReplay, RadiusGraphReplay
 
         if (self.device is None or torch.device(self.device).type != "cuda" or type(edge_capacity) is not int
                 or edge_capacity <= 0 or self.md_edge_limit or self.uncertainty_calculator_config is not None
@@ -161,12 +206,17 @@ class ASECalculator(Calculator):
             raise ValueError("Replay needs one CUDA potential, a positive edge capacity and no other MD schedules.")
         other = copy(self)
         other.reset()
-        other.use_fused_kernels = False
         batch = other._prepare_input(atoms)
         # The masked schedule checks all actual readers before allowing an
-        # energy/force-only snapshot. Charge or topology inputs cannot be lost.
+        # snapshot. Models consuming charge or topology inputs are ineligible.
         inputs = {k: batch[k] for k in ("Ra", "Za", "idx_i", "idx_j", "batch_seg", "N", "offsets") if k in batch}
-        replay = RadiusGraphReplay(self.model, inputs, edge_capacity=edge_capacity)
+        if self._joint_stress:
+            inputs.update(cell=batch["cell"], pbc=batch["pbc"])
+            with md_inference_kernels(enabled=other.use_fused_kernels):
+                replay = PeriodicStressReplay(self.model, inputs, edge_capacity=edge_capacity)
+        else:
+            other.use_fused_kernels = False
+            replay = RadiusGraphReplay(self.model, inputs, edge_capacity=edge_capacity)
         if replay.energy.numel() != 1 or replay.forces.shape != batch["Ra"].shape:
             raise ValueError("Force replay requires one energy and one Cartesian force per atom.")
         if (self.neighbor_list_type == "cutoff"
@@ -175,7 +225,8 @@ class ASECalculator(Calculator):
         other.model = replay._model
         other._force_replay = replay
         other._replay_numbers = atoms.numbers.copy()
-        other.implemented_properties = ["energy", "forces"]
+        if not self._joint_stress:
+            other.implemented_properties = ["energy", "forces"]
         return other
 
     @property
@@ -270,6 +321,9 @@ class ASECalculator(Calculator):
         return angstroms * self.model_lengths_per_angstrom
 
     def _prepare_input(self, atoms: ase.Atoms) -> Dict[str, Any]:
+        if self._joint_stress and not atoms.pbc.all():
+            # The captured PBC flags stay fixed even when the lattice changes.
+            raise ValueError("Stress needs a fully periodic cell.")
         initial = self._initial_charges(atoms)
         charge = atoms.info.get("charge", 0)
         if initial is not None and "charge" not in atoms.info:
@@ -385,7 +439,7 @@ class ASECalculator(Calculator):
         return inputs
 
     def _energy_forces(self, net_input):
-        if self._force_replay is not None:
+        if self._force_replay is not None and not self._joint_stress:
             e, f = self._force_replay(net_input["Ra"], net_input["idx_i"], net_input["idx_j"], net_input.get("offsets"))
             return {"E": e, "Fa": f}
         edge_limit = self.md_edge_limit
@@ -404,6 +458,15 @@ class ASECalculator(Calculator):
         # Individual kernels check their supported devices. Disabling the
         # context on CPU would also veto measured portable contractions.
         with md_inference_kernels(edge_limit=edge_limit, enabled=self.use_fused_kernels and not self.model.training):
+            if self._joint_stress:
+                from ..models.mp.stress import energy_forces_stress
+
+                if self._force_replay is not None:
+                    e, f, stress = self._force_replay(net_input["Ra"], net_input["idx_i"], net_input["idx_j"],
+                                                      net_input["offsets"], net_input["cell"])
+                    return {"E": e, "Fa": f, "stress": stress}
+                with torch.enable_grad():
+                    return energy_forces_stress(self.model, net_input)
             mean_forces = self.uncertainty_calculator_config is None and (
                 self.transform is None or type(self.transform) is Transform
             )
@@ -428,6 +491,19 @@ class ASECalculator(Calculator):
         if self.uncertainty_calculator_config is None:
             results["energy"] = output["E"][0] * self.E_conversion_factor
             results["forces"] = output["Fa"][0] * self.F_conversion_factor
+            if self._joint_stress:
+                from ase.stress import full_3x3_to_voigt_6_stress
+
+                # Stress is outside the batch target registry. Only the
+                # multiplicative part of inverse energy transforms enters dE.
+                factor = self.E_conversion_factor * self.model_lengths_per_angstrom**3
+                if self.transform is not None:
+                    for op in self.transform.normalizations:
+                        factor *= op.scale
+                    for op in self.transform.scales:
+                        factor /= op.conversion_factor
+                tensor = net_output["stress"].detach().cpu().double().numpy()
+                results["stress"] = full_3x3_to_voigt_6_stress(tensor) * factor
             if "M2" in output:
                 results["dipole"] = output["M2"][0]
             if "Qa" in output:
@@ -471,7 +547,9 @@ class ASECalculator(Calculator):
             for property in external_calculator_properties:
                 external_results[property] = self.external_calculator.results[property]
 
-        if (self.use_internal_calculator and not self.use_external_calculator
+        if self._joint_stress:
+            properties = self.implemented_properties
+        elif (self.use_internal_calculator and not self.use_external_calculator
                 and ("energy" in properties or "forces" in properties)):
             # The internal step already produced both. Reading the energy
             # after a force call (e.g. the MD logger) needs no second step.

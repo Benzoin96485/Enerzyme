@@ -98,6 +98,19 @@ def test_missing_active_model(tmp_path):
         get_calculator(str(tmp_path), device="cpu")
 
 
+def test_cli_ase_stress_uses_periodic_energy_force_checkpoint(training_output, monkeypatch, capsys):
+    folder, data, atoms = training_output
+    atoms.set_pbc(True)
+    atoms.set_cell([10., 11., 12.])
+    write(data, [atoms, atoms.copy()])
+    monkeypatch.setattr(sys, "argv", ["enerzyme", "benchmark-ase", str(folder), str(data), "--rounds", "1",
+                                      "--neighbor-list", "cutoff", "--cutoff", "8", "--stress", "--json"])
+    assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["properties"] == ["energy", "forces", "stress"]
+    assert result["frames"] == 2 and result["median_ms_per_frame"] > 0
+
+
 def test_replay_on_cpu_and_invalid_capacity_are_rejected(training_output):
     folder, _, atoms = training_output
     calc = get_calculator(str(folder), device="cpu")
