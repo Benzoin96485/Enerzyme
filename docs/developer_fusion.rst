@@ -267,6 +267,70 @@ native FP32 and 1.66e-7 for the candidate. Check the seven-frame SCF
 trace and force errors alongside the timings. The double-reference run
 reused the earlier compiler cache.
 
+Pullbacks of scaled Swish
+-------------------------
+
+With channel parameters :math:`a,b`, let
+:math:`u=ax,\ s=\sigma(bx),\ r=1-s,\ y=us`.
+For incoming cotangent :math:`g` set :math:`h=gu`. The pullback is
+
+.. math::
+
+   \bar x=(gs)a+(hrs)b,\qquad
+   \bar a=\sum (gs)x,\qquad \bar b=\sum(hrs)x .
+
+Each sum reduces just the broadcast axes. Keep :math:`hrs` in this
+order. Forming :math:`x^2` first can overflow at a saturated input
+and then multiply infinity by zero. Preserve the two rounded products
+in :math:`\bar x` before adding them near a cancellation.
+
+A force loss often supplies a cotangent :math:`t` only for
+:math:`\bar x`. With :math:`p=(tb)rs,\ m=gp` and
+:math:`z=((ta)g+(tb)h(1-2s))rs` the next pullback gives
+
+.. math::
+
+   \begin{aligned}
+   D_g &= (ta)s + pu, & D_x &= ma + zb,\\
+   D_a &= \sum t(gs) + \sum mx, & D_b &= \sum t(hrs) + \sum zx.
+   \end{aligned}
+
+Reduce the two contributions independently before adding. The incoming
+:math:`g` can itself depend on :math:`x`. Return its derivative to the
+outer graph. For probes of other outputs, batched cotangents or higher
+derivatives, ``nn.guards.recompute_vjp`` rebuilds the ordinary formula
+on separate views. This preserves independent arguments even when
+they refer to the same tensor. Keep a missing partial derivative
+absent so the optimizer can skip that parameter.
+
+Use an explicit scope for eager CUDA, with the same model mode, frames,
+precision and loss on both sides. A force head must see differentiable
+positions. Compare all outputs and parameter gradients before timing.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.nn.md_kernels import scaled_swish_kernels
+
+   with scaled_swish_kernels() as calls:
+       out = model({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
+       if model.training:
+           (out["E"].square().mean() + out["Fa"].square().mean()).backward()
+   print(calls["executed"], calls["attempts"])
+
+These counters track forward calls. The scope leaves fixed SiLU alone.
+It respects a calculator's explicit kernel opt-out. Unsupported inputs
+retain ordinary execution. A receiver tile restores the forward choice
+when its backward recomputes the tile.
+
+On V100, an initialized PhysNet recipe with 128-channel learned Swish
+gave median frozen time ratios of 1.056 and 1.028 on PyTorch 2.13 and
+2.5.1. Each ratio compares the same recipe with and without the scope
+on a second pose across four molecules and both precisions. For the
+published SpookyNet weights the corresponding ratios were 1.029 and
+1.001. Training results were less consistent. Keep this scope opt-in
+and include a repeated ordinary control. The separate calibration
+experiment changed other recipe rewrites and could increase memory.
+
 Profiling results and remaining work
 ------------------------------------
 
