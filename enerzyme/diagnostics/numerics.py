@@ -13,6 +13,7 @@ import random
 import numpy as np
 import torch
 
+from enerzyme.certification.frames import DATASET_HELP
 from enerzyme.models.mp.calibration import (
     _check_training_branch,
     _copy_model,
@@ -407,7 +408,7 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, default=25)
     data_source = parser.add_mutually_exclusive_group()
     data_source.add_argument("--atoms", type=int, default=12)
-    data_source.add_argument("--dataset", type=Path, help="MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines")
+    data_source.add_argument("--dataset", type=Path, help=DATASET_HELP)
     _dataset_options(parser, components=("joint", *_TERMS, "frozen"))
     parser.add_argument("--core-params", type=json.loads)
     parser.add_argument("--block-backend", choices=("native", "recipe"), help="block implementation for --only")

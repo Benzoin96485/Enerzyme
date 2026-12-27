@@ -1329,6 +1329,15 @@ def test_certify_shows_only_options_for_the_chosen_method(capsys):
         assert ("--symmetry" in text) == (method in ("static", "sampled"))
         assert ("--max-probability" in text) == (method == "risk")
 
+    for check in (True, False, True):
+        with pytest.raises(SystemExit) as e:
+            parser.parse_args(["precision", *(["--check-budgets"] if check else []), "--help"])
+        assert e.value.code == 0
+        text = capsys.readouterr().out
+        assert "--change-tolerance" in text and "--tolerance" in text
+        assert ("--check-at" in text) == ("undetermined" in text) == check
+        assert ("--holdout-frames" in text) == ("--try-fp64-inputs" in text) == (not check)
+
 
 def test_near_cutoff_precision_can_change_the_graph_despite_safe_window():
     # The same two directed rows lie just inside in FP64 and exactly on

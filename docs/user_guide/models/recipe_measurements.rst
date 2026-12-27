@@ -352,11 +352,23 @@ moves each atom's value along with the atom. Avoid names such as
 for a dataset. A trajectory would need an interpolation rule for each
 extra field.
 
-For fixed graphs, ``certify`` with ``sampled``, ``risk`` or ``trace`` and
-the rotation ``precision`` command read the same fields from graph JSON
-or extended XYZ. Supply only model inputs in graph JSON. These checks
-keep all external scalars fixed for each frame, including during FP64
-controls and rotation tests.
+For fixed molecular graphs, ``benchmark``, ``precision`` and ``certify``
+(with ``sampled``, ``risk`` or ``trace``) read the same scalar fields
+from graph JSON, JSON Lines, extended XYZ and MD17 NPZ. The checks keep
+them fixed for each frame, including during FP64 controls and rotation
+tests. Files may contain energy and force labels. These commands do
+not use them for fitting or scoring. For example, the following two
+commands probe the same geometry from a labeled file.
+
+.. code-block:: console
+
+   enerzyme assess model.yaml --checkpoint model.pt --dataset heldout.npz --frames 7
+   enerzyme certify model.yaml --checkpoint model.pt --dataset heldout.npz --frames 7 --method sampled
+
+The second command tests rotations. Use ``assess`` to measure label
+error. For direct Python graph arguments to ``certify`` or ``benchmark``,
+pass only inputs. Use explicit edges with offsets for periodic graphs
+in fixed-graph checks. A cell alone cannot specify the chosen images.
 
 **What does the force mean?** For an external input :math:`s`,
 the reported force is the first term in

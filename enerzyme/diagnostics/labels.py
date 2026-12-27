@@ -2,7 +2,7 @@
 
 import math
 
-from ..certification.inputs import _embedding_graph, _real, molecular_graph
+from ..certification.inputs import _embedding_graph, _separate_labels, molecular_graph
 
 
 def label_arguments(parser, *, stress=False, components=()):
@@ -31,15 +31,10 @@ def units(energy_scale, energy_shift, normalization):
 
 
 def graph_and_labels(sample, observables, index, build=molecular_graph, *, needs_cell=False, scalars=None):
-    raw = dict(sample)
-    labels = {k: _real(raw.pop(k), k) for k in observables if k in raw}
+    raw, labels = _separate_labels(sample, observables, index)
     graph = _embedding_graph(raw, scalars, build=build, index=index)
     if needs_cell and "cell" not in graph and graph["offsets"].any():
         raise ValueError("This model reads the cell or PBC flags. Image offsets alone cannot describe the input.")
-    for key, y in labels.items():
-        if ((key == "E" and y.numel() != 1) or (key == "Fa" and y.shape != (len(graph["Za"]), 3))
-                or (key == "stress" and y.shape != (3, 3))):
-            raise ValueError(f"Wrong {key} label shape at frame {index}.")
     return graph, labels
 
 

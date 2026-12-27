@@ -74,6 +74,27 @@ def test_scalar_embedding_measurements(tmp_path):
     assert trained["metrics"]["device_dL"] == 0
 
 
+def test_one_labeled_file_for_fixed_geometry_checks(tmp_path):
+    from enerzyme.certification import certify_frames
+    from enerzyme.certification.frames import frames
+    from enerzyme.diagnostics import benchmark
+
+    rows = data()
+    path = tmp_path / "signals.npz"
+    np.savez(path, z=rows[0]["Za"], R=[r["Ra"] for r in rows], E=[-1., -2.], F=np.zeros((2, 3, 3)),
+             condition=[r["condition"] for r in rows], site=[r["site"] for r in rows])
+    net = load_model(network(), init_seed=147, dtype=torch.double)
+    checked, = certify_frames(net, path, method="sampled", pairs=1, indices=[1])
+    fields = checked.metadata["embedding_inputs"]
+    _, frame = next(frames(path, [1], False, scalars=fields))
+    assert set(frame) == set(rows[1])
+    for mode in ("eval", "train"):
+        measured = benchmark(net, frame, mode=mode, repeats=1, warmup=1)
+        assert measured["metadata"]["embedding_inputs"] == fields
+        assert measured["metadata"]["graph_sha256"] == checked.metadata["graph_sha256"]
+        assert not net.training
+
+
 def test_scalar_embedding_missing_or_bad_input():
     inputs = data()[0]
     bad = dict(inputs)

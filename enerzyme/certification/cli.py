@@ -7,7 +7,7 @@ from pathlib import Path
 from .._execution import deterministic_argument
 from .api import METHODS, METHOD_OPTIONS, certify
 from .inputs import _fixed_scope, _load_model as load_model, _with_precision, embedding_inputs
-from .frames import certify_frames, frames
+from .frames import DATASET_HELP, certify_frames, frames
 
 
 def _source_arguments(parser):
@@ -24,7 +24,7 @@ def _source_arguments(parser):
     model_arguments(parser)
 
 
-def model_arguments(parser, *, dataset_help="XYZ, extended XYZ, graph JSON or JSON Lines"):
+def model_arguments(parser):
     deterministic_argument(parser)
     parser.add_argument("source", help="preset name, Modelhub config or standalone recipe")
     parser.add_argument("--ff", default="FF01", help="Modelhub force field ID")
@@ -40,7 +40,7 @@ def model_arguments(parser, *, dataset_help="XYZ, extended XYZ, graph JSON or JS
                         help="match the test_only and test_exclude branches of enerzyme predict")
     parser.add_argument("--dtype", choices=("float32", "float64"), help="cast weights before evaluation")
     parser.add_argument("--device", default="cpu", help="sampling device, e.g. cpu or cuda")
-    parser.add_argument("--dataset", type=Path, help=dataset_help)
+    parser.add_argument("--dataset", type=Path, help=DATASET_HELP)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--frames", type=int, nargs="+", help="zero-based frame indices (default 0)")
     selection.add_argument("--all-frames", action="store_true", help="explicitly evaluate every frame")
@@ -56,6 +56,10 @@ def _model_options(args, dtype=None):
                 dtype=getattr(torch, dtype) if dtype else None)
 
 
+_SELECTION_ONLY = ("fp64_mode", "fp64_tolerance", "holdout_frames", "screen_pairs", "max_local",
+                   "quadrature_order", "repeats", "min_latency_gain", "no_downcast", "try_fp64_inputs")
+
+
 class _MethodHelp(argparse.Action):
     """Use the API's method table to keep unrelated options out of the help screen."""
 
@@ -64,7 +68,28 @@ class _MethodHelp(argparse.Action):
 
         # Notebook and test clients may reuse a parser after displaying help.
         parser = deepcopy(parser)
-        method = namespace.method
+        if hasattr(namespace, "method"):
+            method = namespace.method
+            hidden = self._hidden(method)
+            parser.description = (f"Options for {method}. Use 'enerzyme certify --method METHOD --help' for another "
+                                  "method. Start with 'enerzyme assess' for a fixed design and measured budgets.")
+        elif namespace.check_budgets:
+            hidden = _SELECTION_ONLY
+            parser.description = ("Test the original model for incompatible rotation and change limits. "
+                                  "A statistical conflict exits 1. Exit 0 means undetermined. "
+                                  "This check cannot establish feasibility or select a policy.")
+        else:
+            hidden = {"check_at"}
+            parser.description = ("Select a precision policy. Use 'enerzyme precision --check-budgets --help' "
+                                  "to check for incompatible limits first.")
+        for action in parser._actions:
+            if action.dest in hidden:
+                action.help = argparse.SUPPRESS
+        parser.print_help()
+        parser.exit()
+
+    @staticmethod
+    def _hidden(method):
         hidden = set().union(*METHOD_OPTIONS.values()) - set(METHOD_OPTIONS[method])
         if method == "static":
             hidden.update(("dataset", "frames", "all_frames", "resume"))
@@ -82,13 +107,7 @@ class _MethodHelp(argparse.Action):
             hidden.add("tolerance")
         if method not in ("sampled", "risk", "trace"):
             hidden.add("device")
-        for action in parser._actions:
-            if action.dest in hidden:
-                action.help = argparse.SUPPRESS
-        parser.description = (f"Options for {method}. Use 'enerzyme certify --method METHOD --help' for another "
-                              "method. Start with 'enerzyme assess' for a fixed design and measured budgets.")
-        parser.print_help()
-        parser.exit()
+        return hidden
 
 
 def add_arguments(subparsers):
@@ -164,7 +183,8 @@ def add_arguments(subparsers):
     group.add_argument("--joint-block-size", type=int,
                        help="track directions across both passes in blocks of 1 to 256 channels")
 
-    precision = subparsers.add_parser("precision", help="select an inference policy on independent rotations")
+    precision = subparsers.add_parser("precision", add_help=False, help="select an inference policy on independent rotations")
+    precision.add_argument("-h", "--help", action=_MethodHelp, nargs=0, help="show options for the selected task")
     _source_arguments(precision)
     precision.add_argument("--change-tolerance", action="append", default=[], metavar="FIELD=VALUE",
                            help="prediction drift budget against the original (default matches rotation limits)")
@@ -265,8 +285,7 @@ def _precision_output(args, report, scalars):
 def _check_budgets(args, model, tolerance, change):
     from ..models.mp.rotation_precision import check_rotation_budgets
 
-    for name in ("fp64_mode", "fp64_tolerance", "holdout_frames", "screen_pairs", "max_local", "quadrature_order",
-                 "repeats", "min_latency_gain", "no_downcast", "try_fp64_inputs"):
+    for name in _SELECTION_ONLY:
         if getattr(args, name) != args.certification_parser.get_default(name):
             raise ValueError(f"--{name.replace('_', '-')} does not apply to --check-budgets.")
     scalars = embedding_inputs(model)

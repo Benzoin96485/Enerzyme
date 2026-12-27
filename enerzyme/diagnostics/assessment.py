@@ -1592,8 +1592,7 @@ def add_arguments(subparsers):
                "      --all-frames --limit force_mae=0.1 --require-pass --json\n"
                "  enerzyme assess model.yaml --trajectory path.npz --cutoff 5 --max-neighbors 12",
     )
-    model_arguments(parser.add_argument_group("Model, frames and report"),
-                    dataset_help="MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines")
+    model_arguments(parser.add_argument_group("Model, frames and report"))
     controls = parser.add_argument_group("Observables and controls")
     controls.add_argument("--symmetry", choices=("E(3)", "SE(3)"), default="E(3)", help="E(3) includes inversion")
     controls.add_argument("--stress", action="store_true", help="include full stress on one periodic cell per step. "

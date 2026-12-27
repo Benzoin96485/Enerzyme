@@ -6,7 +6,9 @@ from contextlib import closing, nullcontext
 
 from ..certification.cli import _model_options, model_arguments
 from ..certification.frames import frames
-from ..certification.inputs import _construction, _with_precision, load_model, molecular_graph
+from ..certification.inputs import (
+    _construction, _embedding_graph, _fixed_scope, _with_precision, embedding_inputs, load_model, molecular_graph,
+)
 
 
 def benchmark_pair(reference, candidate, example, cycles=10, *, rtol=None, atol=None):
@@ -117,7 +119,7 @@ def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed
 
     _check_training_branch(model, mode == "train")
     net = _benchmark_copy(model, mode)
-    return _measure(net, molecular_graph(data), mode, repeats, warmup, seed, profile, breakdown)
+    return _measure(net, data, mode, repeats, warmup, seed, profile, breakdown)
 
 
 def _benchmark_copy(model, mode):
@@ -434,7 +436,7 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None, *,
 
 def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=None, *, compact=False, terms=None,
              stress=None):
-    """Measure a private model on a normalized graph. A stream can share both."""
+    """Measure a private model. Compact assessment streams supply an already prepared graph."""
     import torch
 
     from ..certification.api import _metadata
@@ -448,6 +450,10 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
         raise ValueError("Use breakdown='layers' or 'stages' on a CUDA model with Kineto support.")
     if mode == "train":
         net.train()
+    if not compact:
+        # The training and evaluation paths may read different embeddings.
+        scalars = embedding_inputs(net)
+        data = _embedding_graph(data, scalars)
     batch = _prepare(data, device, dtype, torch.eye(3, dtype=torch.double))
     periodic = "cell" in batch if stress is None else stress
     targets = _targets(terms, device, dtype, batch)
@@ -498,6 +504,8 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
             with torch.cuda.device(device):
                 torch.cuda.manual_seed(seed)
         meta = None if compact else _metadata(net, data)
+        if not compact and scalars:
+            meta["embedding_inputs"] = scalars
         memory = {}
         median, peak, (energy, forces, *extra) = measure_steps(
             run, device, repeats, warmup=warmup, samples=samples, memory_stats=memory,
@@ -546,7 +554,9 @@ def add_arguments(subparsers):
 
 def _inputs(args, model):
     if args.atoms is None:
-        yield from frames(args.dataset, None if args.all_frames else args.frames or [0], args.all_frames)
+        model.train(args.mode == "train")
+        yield from frames(args.dataset, None if args.all_frames else args.frames or [0], args.all_frames,
+                          scalars=embedding_inputs(model))
     else:
         from .harness import random_molecules, role_probe_inputs
 
@@ -575,7 +585,7 @@ def run(args):
                     print(json.dumps(result, allow_nan=False), file=file, flush=True)
                 else:
                     print(f"{meta['architecture']} [{frame}]  {args.mode}  {result['median_ms']:.4g} ms median  "
-                          f"{args.repeats} steps  {meta['weights']}")
+                          f"{args.repeats} steps  {meta['weights']}" + _fixed_scope(meta.get("embedding_inputs")))
                     if result["process_peak_mib"] is not None:
                         print(f"Process peak  {result['process_peak_mib']:.4g} MiB allocated")
                     if args.profile:

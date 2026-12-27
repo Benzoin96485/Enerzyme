@@ -14,6 +14,34 @@ PAIR = dict(Za=[1, 1], Ra=[[0., 0., 0.], [.76, .04, 0.]])
 SETTINGS = dict(method="sampled", pairs=1, init_seed=105, dtype=torch.double)
 
 
+def test_fixed_graph_files_separate_labels_but_do_not_relax_python_inputs(tmp_path):
+    import numpy as np
+
+    from enerzyme.certification.frames import frames
+    from enerzyme.certification.inputs import molecular_graph
+
+    sample = dict(PAIR, E=1., Fa=[[1., 0., 0.], [-1., 0., 0.]])
+    path = tmp_path / "poses.jsonl"
+    path.write_text(json.dumps(sample) + "\n")
+    array = path.with_suffix(".npz")
+    np.savez(array, z=PAIR["Za"], R=[PAIR["Ra"]], E=[[1.]], F=[sample["Fa"]])
+    model = load_model("schnet", init_seed=105, dtype=torch.double)
+    expected = certify(model, PAIR, method="sampled", pairs=1)
+    for dataset in (path, array):
+        report, = certify_frames(model, dataset, method="sampled", pairs=1)
+        assert report.metadata["graph_sha256"] == expected.metadata["graph_sha256"]
+    with pytest.raises(ValueError, match="unsupported input"):
+        list(certify_frames(model, [sample], method="sampled", pairs=1))
+    for field, changed, match in (("E", [1., 2.], "E label"), ("Fa", [[1., 0., 0.]], "Fa label"),
+                                  ("Fa", [[float("nan")]*3]*2, "finite"), ("Dij", [1., 1.], "unsupported input")):
+        path.write_text(json.dumps({**sample, field: changed}))
+        with pytest.raises(ValueError, match=match):
+            molecular_graph(next(frames(path, [0], False))[1])
+    np.savez(array, z=PAIR["Za"], R=[PAIR["Ra"]], cell=np.eye(3))
+    with pytest.raises(ValueError, match="graph_radius"):
+        next(frames(array, [0], False))
+
+
 def test_one_build_reuse_and_report_recovery(tmp_path, monkeypatch):
     from enerzyme.certification import api, frames
 

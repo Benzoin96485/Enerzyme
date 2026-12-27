@@ -164,8 +164,11 @@ Use your own model and data
   :math:`2^{32}-1`. Larger CPU seeds can repeat a rotation stream. A
   second run with the same seed is a replay, so counting both runs
   would overstate the amount of independent evidence.
-* **Frames.** Provide a nonperiodic XYZ or extended XYZ file. The reader
-  accepts ``charge`` and ``multiplicity`` (alias ``spin`` for multiplicity)
+* **Frames.** Reuse a nonperiodic :ref:`assessment dataset <assessment-inputs>`
+  in MD17 NPZ, XYZ, extended XYZ or graph JSON format. Energy and force
+  labels in a file stay out of the graph and the rotation check.
+  The extended XYZ reader accepts ``charge`` and ``multiplicity``
+  (alias ``spin`` for multiplicity)
   and maps positive integer multiplicity to ``S = multiplicity - 1``.
   Both fields must agree if present. Specify
   ``--frames 0 2`` or ``--all-frames`` to change the selection. Inputs

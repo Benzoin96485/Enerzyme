@@ -22,7 +22,7 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import DEFAULT_MAX_VARIANTS, FORMAT, SEARCH_STRATEGIES, FusionPolicy, trace_fusions
 from enerzyme.models.mp.precision_identity import numerical_target
 from enerzyme.models.mp.precision_tables import _control_double
-from enerzyme.certification.frames import frames
+from enerzyme.certification.frames import DATASET_HELP, frames
 from enerzyme.certification.cli import _limits
 from enerzyme.certification.inputs import _load_checkpoint, edge_multiset_digest, model_digest, tensor_digest
 from enerzyme.diagnostics.harness import (
@@ -423,7 +423,7 @@ def main(argv=None):
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--atoms", type=int, default=64)
     source.add_argument("--hcg-frame", type=int, choices=range(7))
-    source.add_argument("--dataset", type=Path, help="MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines")
+    source.add_argument("--dataset", type=Path, help=DATASET_HELP)
     _dataset_options(parser)
     parser.add_argument("--hcg-data", type=Path, help="path to the historical HcgC benchmark NPZ")
     parser.add_argument("--holdout", type=int, nargs="+", help="replay on separate dataset or HcgC frames")

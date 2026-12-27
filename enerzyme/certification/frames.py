@@ -6,8 +6,11 @@ from os import PathLike
 from pathlib import Path
 
 from .api import _evaluate, _graph_metadata, _resolve, _validate_options, certify
-from .inputs import _ATOM_INPUTS, _embedding_graph, _npz_inputs, embedding_inputs
+from .inputs import _ATOM_INPUTS, _embedding_graph, _npz_inputs, _separate_labels, embedding_inputs
 from .journal import _decode, _digest
+
+
+DATASET_HELP = "MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines"
 
 
 def _npz_graphs(path, sparse, stress=False, source_ids=None, scalars=None):
@@ -59,7 +62,7 @@ def _stress_header(line):
 
 def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None, scalars=None):
     suffix = path.suffix.lower()
-    if suffix == ".npz" and with_labels:
+    if suffix == ".npz":
         yield from _npz_graphs(path, sparse, stress, source_ids, scalars)
     elif suffix == ".json":
         frames = json.loads(path.read_text())
@@ -101,7 +104,7 @@ def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None, 
                     frame[key] = values[key]
             yield frame
     else:
-        raise ValueError("Use XYZ, extended XYZ, graph JSON or JSON Lines.")
+        raise ValueError(f"Use {DATASET_HELP}.")
 
 
 def _radius_graph(frame, radius, allow_images, keep_cell=False):
@@ -141,11 +144,15 @@ def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, 
     seen = False
     if isinstance(path, dict):
         path = [path]
-    source = (_read(Path(path), with_labels, graph_radius is not None, stress, source_ids, scalars)
-              if isinstance(path, (str, PathLike)) else path)
+    file_input = isinstance(path, (str, PathLike))
+    source = _read(Path(path), with_labels, graph_radius is not None, stress, source_ids, scalars) if file_input else path
     for index, frame in enumerate(source):
         seen = True
         if all_frames or index in pending:
+            if file_input and not with_labels:
+                # A geometry-only check can use the assessment dataset. Keep
+                # in-memory graph APIs strict and leave all other keys intact.
+                frame, _ = _separate_labels(frame, ("E", "Fa"), index)
             if periodic_frames is not None and not periodic_frames and isinstance(frame, dict):
                 # A cell can contribute no images at this pose. Capture the
                 # periodic intent before reducing the graph to edge offsets.
