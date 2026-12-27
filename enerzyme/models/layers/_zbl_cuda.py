@@ -14,7 +14,7 @@ import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
 from ..mp.basis.envelope import polynomial_envelope
-from ..mp.ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ..mp.ops.triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
 from ._zbl import _native
 
 
@@ -171,6 +171,7 @@ def _screened_pair(Z, P, D, E, RECEIVER, SENDER, S, C, B, G, Y, DP, DD, DE, PART
 
 
 def _evaluate(inputs, settings, order, probes=None):
+    inputs = resolve_neg(*inputs, contiguous=True)
     z, p, d, env, i, j, s, c, b, grad = inputs
     half, fixed_scale, exponent = settings
     covalent = exponent is not None
@@ -188,7 +189,7 @@ def _evaluate(inputs, settings, order, probes=None):
     if probes is None:
         probes = (None,) * 6
     else:
-        probes = tuple(t.contiguous() if t is not None else None for t in probes)
+        probes = resolve_neg(*probes, contiguous=True)
     with torch.cuda.device(z.device):
         _screened_pair[(groups,)](
             *inputs, y, dp, dd, de, partial, *probes, z.numel(), d.numel(),
@@ -211,6 +212,7 @@ def _higher_derivatives(inputs, settings, probes):
     for k in (*slots, 9):
         fields[k] = fields[k].clone().requires_grad_(True)
     z, p, d, env, i, j, scale, c, b, grad = fields
+    i, j = resolve_neg(i, j)
     if exponent is not None:
         env = polynomial_envelope(d, (env[i] + env[j]).clamp_min(1e-6), exponent)
     y = _native(z, p, d, env, i, j, fixed_scale if scale is None else scale, c, b, half, exponent is not None)
@@ -248,7 +250,7 @@ class _ZBL(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
-        dp, dd, de, ds, dc, db = _Pullback.apply(ctx.settings, *ctx.saved_tensors, grad.contiguous())
+        dp, dd, de, ds, dc, db = _Pullback.apply(ctx.settings, *ctx.saved_tensors, grad)
         return None, None, dp, dd, de, None, None, ds, dc, db
 
 

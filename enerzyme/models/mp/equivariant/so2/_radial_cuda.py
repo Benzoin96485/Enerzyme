@@ -4,7 +4,7 @@ import torch
 import triton
 import triton.language as tl
 
-from ...ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ...ops.triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
 
 
 @triton.jit
@@ -103,6 +103,8 @@ def _radial(
 
 
 def _launch(inputs, grad=None, needs=(False, False, False), tangent=None, output=False):
+    # Saved tensor hooks may restore different strides or lazy signs.
+    inputs = resolve_neg(*inputs, contiguous=True)
     x, g, a, degree, first, second = inputs
     edges, local, full = a.shape
     channels = x.shape[-1]
@@ -110,15 +112,13 @@ def _launch(inputs, grad=None, needs=(False, False, False), tangent=None, output
     dx = torch.zeros_like(x) if needs[0] else None
     dg = torch.empty_like(g) if needs[1] else None
     da = torch.zeros_like(a) if needs[2] else None
-    vectors = (
-        (None, None, None) if tangent is None else tuple(t.contiguous() if t is not None else None for t in tangent)
-    )
+    vectors = (None, None, None) if tangent is None else resolve_neg(*tangent, contiguous=True)
     block = 64 if channels % 64 == 0 else 32
     with torch.cuda.device(x.device):
         _radial[(edges, triton.cdiv(channels, block), 2 if second is not None else 1)](
             *inputs,
             y,
-            grad,
+            grad.contiguous().resolve_neg() if grad is not None else None,
             dx,
             dg,
             da,

@@ -11,6 +11,7 @@ import triton.language as tl
 
 
 from ..ops._csr_cuda import reduce_rows
+from ..ops.triton_support import resolve_neg
 
 
 @triton.jit
@@ -213,7 +214,7 @@ class HybridPairs(torch.autograd.Function):
             raise ValueError("expected one fixed softening radius per edge and 3D positions")
         alpha, centers, betas, freqs, inv_max, radius = basis
         h = centers.numel()
-        radii = radii.contiguous()
+        mu, radii, centers, betas, freqs = resolve_neg(mu, radii, centers, betas, freqs, contiguous=True)
         args = h, triton.next_power_of_2(h)
         delta = mu.new_empty((n, 3))
         unit = torch.empty_like(delta)
@@ -222,7 +223,7 @@ class HybridPairs(torch.autograd.Function):
         outputs = delta, r2, soft, dist, unit, norm, radial, env
         if n:
             _edge_kinematics_rbf_fwd_kernel[n,](
-                mu.contiguous(),
+                mu,
                 graph.i,
                 graph.j,
                 radii,
@@ -247,9 +248,9 @@ class HybridPairs(torch.autograd.Function):
     def backward(ctx, *grads):
         delta, r2, radii = ctx.saved_tensors
         g = ctx.graph
-        dd = torch.empty_like(delta)
+        dd = delta.new_empty(delta.shape)
         if r2.numel():
             _edge_kinematics_rbf_bwd_kernel[len(r2),](
-                *(x.contiguous() for x in grads), delta, r2, radii, *ctx.parameters, dd, *ctx.args, num_warps=1
+                *resolve_neg(*grads, delta, r2, radii, contiguous=True), *ctx.parameters, dd, *ctx.args, num_warps=1
             )
         return reduce_rows(dd, g) - reduce_rows(dd, g, True), None, None, None

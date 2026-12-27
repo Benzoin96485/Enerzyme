@@ -150,6 +150,7 @@ def polar_update(b, gates, env, u, bi, bj, qi, qj, projection):
 
 def projected_update(graph, b, gates, env, u, vi, vj, qi, qj, projection):
     """Fixed-graph variant of polar_update with node-resident endpoint fields."""
+    from ..backend_precision import full_precision_matmul
     from ..nn.guards import can_inline
 
     if (
@@ -158,6 +159,7 @@ def projected_update(graph, b, gates, env, u, vi, vj, qi, qj, projection):
         and projection.bias is None
         and can_inline(projection)
         and b.size(-1) <= 32
+        and full_precision_matmul()
         and graph.use_triton(b, gates, env, u, vi, vj, qi, qj, projection.weight, atomic=True, tuples=True)
     ):
         from ._vector_memory_cuda import VectorMemory

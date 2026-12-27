@@ -150,6 +150,7 @@ class MolecularUMA(nn.Module):
     def forward(self, numbers, pos, src, dst, charge):
         if self._prepared is None:
             raise RuntimeError("Prepare the UMA experts for the molecular composition and electronic state first")
+        numbers, src, dst = numbers.resolve_neg(), src.resolve_neg(), dst.resolve_neg()
         result = self.core.get_output(Za=numbers, Q=charge, condition=self.condition,
                                       idx_i_sr=dst, idx_j_sr=src, vij_sr=pos[src] - pos[dst])
         return result["Ea"].double().sum() * self.scale + self.references[numbers].sum()

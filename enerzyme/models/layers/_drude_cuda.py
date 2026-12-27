@@ -11,24 +11,28 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
-from ..mp.ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ..mp.ops.triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
 from .u_series import _FIELD, _POTENTIAL
 
 
 @triton.jit
 def _series(x, COEFS: tl.constexpr, DERIVATIVE: tl.constexpr):
     # The existing u-series and its derivative share all Gaussian evaluations.
-    v = COEFS[8] + x * 0.
+    # Index the Python tuple at compile time. Older Triton cannot
+    # subscript the constexpr wrapper, or infer f64 from these literals.
+    v = tl.full((), COEFS.value[8], x.dtype) + x * 0.
     dv = x * 0.
     for k in tl.static_range(8):
         if DERIVATIVE:
             dv = v + x * dv
-        v = COEFS[7 - k] + x * v
+        v = tl.full((), COEFS.value[7 - k], x.dtype) + x * v
     for k in tl.static_range(4):
-        term = COEFS[9 + 2 * k] * libdevice.exp(COEFS[10 + 2 * k] * x)
+        weight = tl.full((), COEFS.value[9 + 2 * k], x.dtype)
+        exponent = tl.full((), COEFS.value[10 + 2 * k], x.dtype)
+        term = weight * libdevice.exp(exponent * x)
         v += term
         if DERIVATIVE:
-            dv += COEFS[10 + 2 * k] * term
+            dv += exponent * term
     return v, dv
 
 
@@ -80,7 +84,7 @@ def _hard(r2, wi, wj, core_i, core_j, dot, vi, vj, ORDER: tl.constexpr):
         r_inv3 = 1. / (r * r * r)
         a = tl.where(r2 >= floor, (x * df - f) * r_inv3, 0.)
         mask = width >= floor
-        invmix = 0.5 / tl.maximum(mixed, 1.e-20)
+        invmix = 0.5 / tl.maximum(mixed, tl.full((), 1.e-20, mixed.dtype))
         ah = tl.where(core_i, 0., tl.where(core_j, 1., wi * invmix))
         dw = tl.where(mask, -df / (w * w), 0.)
         b = dw * ah
@@ -214,9 +218,8 @@ def _evaluate(p, x, q, w, split, order, g=None, vx=None, vq=None, vw=None):
     # The five site contributions nearly cancel for neutral atoms. Promote
     # the O(N) inputs before subtracting and round once per output.
     dtype = q.dtype
-    p, x, q, w, g, vx, vq, vw = (
-        t.double() if t is not None else None for t in (p, x, q, w, g, vx, vq, vw)
-    )
+    inputs = resolve_neg(p, x, q, w, g, vx, vq, vw, contiguous=True)
+    p, x, q, w, g, vx, vq, vw = (t.double() if t is not None else None for t in inputs)
     field = order == -1
     size = n * (sites - int(field))
     out = torch.empty_like(q) if order == 0 or (order == 2 and g is not None) else None
@@ -239,7 +242,7 @@ class _PairEnergy(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
-        dx, dq, dw = _PairGradient.apply(*ctx.saved_tensors, grad.contiguous(), ctx.layer)
+        dx, dq, dw = _PairGradient.apply(*ctx.saved_tensors, grad, ctx.layer)
         return dx.sum(1), dx, dq, dw, None
 
 
@@ -255,8 +258,7 @@ class _PairGradient(torch.autograd.Function):
         p, x, q, w, g = ctx.saved_tensors
         if torch.is_grad_enabled():
             return _higher(ctx.layer, p, x, q, w, g, vx, vq, vw)
-        dg, dx, dq, dw = _evaluate(p, x, q, w, ctx.layer.split, 2, g, vx.contiguous(),
-                                   vq.contiguous(), None if vw is None else vw.contiguous())
+        dg, dx, dq, dw = _evaluate(p, x, q, w, ctx.layer.split, 2, g, vx, vq, vw)
         return dx.sum(1), dx, dq, dw, dg, None
 
 
@@ -284,7 +286,7 @@ class _SoftHessian(torch.autograd.Function):
     def forward(ctx, p, x, q, split, vx, vq):
         ctx.save_for_backward(p, x, q)
         ctx.split = split
-        return _evaluate(p, x, q, None, split, 2, None, vx.contiguous(), vq.contiguous())[1:3]
+        return _evaluate(p, x, q, None, split, 2, None, vx, vq)[1:3]
 
     @staticmethod
     def backward(ctx, gx, gq):

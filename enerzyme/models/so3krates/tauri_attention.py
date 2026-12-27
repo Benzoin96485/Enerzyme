@@ -7,6 +7,8 @@ import triton
 import triton.language as tl
 from torch.autograd.function import once_differentiable
 
+from ..mp.ops.triton_support import resolve_neg
+
 
 def _heads(features, n, e):
     """Validate the flat feature, filter and harmonic rows addressed by Triton."""
@@ -132,24 +134,25 @@ class PairScores(torch.autograd.Function):
                        for t in (key, weight))
                 or not isinstance(norm, (int, float)) or not math.isfinite(norm) or norm <= 0):
             raise ValueError("Incompatible query, key, pair filters or normalization")
-        q, k, w = query.contiguous(), key.contiguous(), weight.contiguous()
+        q, k, w, sender = resolve_neg(query, key, weight, sender, contiguous=True)
+        endpoints, edges, slots, offsets = resolve_neg(layout.endpoints, layout.edges, layout.edge_to_slot,
+                                                       layout.offsets)
         out = w.new_empty((e, heads))
         rows = 1024 // (heads * dim)
         if len(w):
             _pair_scores[(triton.cdiv(len(w), rows),)](
-                q, k, w, layout.endpoints, layout.edges, out, w, len(w), norm, False, rows, heads, dim)
-        ctx.save_for_backward(q, k, w, sender.contiguous(), layout.endpoints, layout.edges,
-                              layout.edge_to_slot, layout.offsets)
+                q, k, w, endpoints, edges, out, w, len(w), norm, False, rows, heads, dim)
+        ctx.save_for_backward(q, k, w, sender, endpoints, edges, slots, offsets)
         ctx.norm, ctx.rows = norm, rows
         return out
 
     @staticmethod
     @once_differentiable
     def backward(ctx, grad):
-        q, k, w, neighbors, endpoints, edges, slots, offsets = ctx.saved_tensors
+        q, k, w, neighbors, endpoints, edges, slots, offsets = resolve_neg(*ctx.saved_tensors, contiguous=True)
         _, heads, dim = q.shape
         rows = ctx.rows
-        g = grad.contiguous()
+        g = grad.resolve_neg().contiguous()
         dq, dk, dw = torch.empty_like(q), torch.empty_like(k), torch.empty_like(w)
         if len(w):
             _pair_scores[(triton.cdiv(len(w), rows),)](

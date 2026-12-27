@@ -15,6 +15,25 @@ from enerzyme.models.layers.gto_electrostatics import (
 )
 
 
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.cuda is None, reason="requires CUDA")
+def test_gaussian_site_projection_retains_double_constants():
+    pytest.importorskip("triton")
+    from enerzyme.models.layers.gto_md import _torch_projection
+    from enerzyme.models.layers.gto_md_triton import fused_projection
+
+    # The near pair probes the denominator. At ordinary separations the
+    # position pullback is sensitive to the Gaussian derivative coefficient.
+    p = torch.tensor([[0., 0., 0.], [1.e-6, 0., 0.], [0., .8, .7]], device="cuda", dtype=torch.double)
+    q = p.new_tensor([[.4], [.7], [-.3]])
+    w = p.new_tensor([.6, 1.1])
+    batch = torch.zeros(3, dtype=torch.long, device=p.device)
+    for grad in (None, torch.arange(6, device=p.device, dtype=p.dtype).reshape(3, 2, 1)):
+        reference = _torch_projection(p, q, batch, w, 1, grad)
+        fused = fused_projection(p, q, batch, w, 1, grad)
+        assert fused is not None
+        torch.testing.assert_close(fused, reference, rtol=3.e-12, atol=3.e-12)
+
+
 def _pair_energy(q1: float, q2: float, distance: float, sigma: float) -> float:
     kernel = math.erf(distance / (2.0 * sigma)) / distance
     return coulomb_prefactor() * q1 * q2 * kernel

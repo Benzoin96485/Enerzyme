@@ -49,6 +49,8 @@ def lammps_metal_sum(z, distance, i, j, cutoff, exponent):
     # Match the published mixed-precision path: Z powers and the final
     # window use model precision, lengths and the screen retain geometry
     # precision. There is no short-distance floor in this potential.
+    # Advanced indexing can consume the storage of a lazy negative index.
+    i, j = i.resolve_neg(), j.resolve_neg()
     zi, zj = z[i], z[j]
     x = ((zi.pow(0.23) + zj.pow(0.23)) * distance) / 0.46850
     phi = _screen((0.02817, 0.28022, 0.50986, 0.18175),
@@ -91,7 +93,7 @@ def zbl_sum(numbers, distance, i, j, power, scale, coefs, exponents, kehalf, *,
         table = covalent_radii.to(dtype=z.dtype)
         if bohr != Bohr:
             table = table * (bohr / Bohr)
-        radii = table[numbers]
+        radii = table[numbers.resolve_neg()]
     if (distance.is_cuda and not torch.compiler.is_compiling() and not torch.jit.is_scripting()
             and not torch.jit.is_tracing() and distance.numel() >= MIN_FUSED_EDGES and allow_eager_kernels()):
         backend = _cuda_backend()
@@ -100,6 +102,7 @@ def zbl_sum(numbers, distance, i, j, power, scale, coefs, exponents, kehalf, *,
                              scale, coefs, exponents, kehalf, envelope_p)
             if result is not None:
                 return result
+    i, j = i.resolve_neg(), j.resolve_neg()
     if covalent:
         radius = (radii[i] + radii[j]).clamp_min(1e-6)
         distance, i, j, radius = compact_cpu(distance, i, j, radius, radius)

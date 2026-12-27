@@ -62,7 +62,11 @@ class FrozenCSR:
             or j.max() >= size
         ):
             raise ValueError("expected valid node indices in receiver order")
-        self.i, self.j, self.size = i.long().contiguous(), j.long().contiguous(), size
+        # Both advanced indexing and raw pointers can miss the negative
+        # bit of an already contiguous integer view.
+        self.i = i.long().contiguous().resolve_neg()
+        self.j = j.long().contiguous().resolve_neg()
+        self.size = size
         self.perm = None
         if unsorted:
             _, self.offsets, self.perm = receiver_csr(self.i, size)

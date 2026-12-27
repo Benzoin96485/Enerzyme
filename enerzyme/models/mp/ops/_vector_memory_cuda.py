@@ -10,6 +10,8 @@ from torch.autograd.function import once_differentiable
 import triton
 import triton.language as tl
 
+from .triton_support import resolve_neg, row_input
+
 
 @triton.jit
 def _update(
@@ -112,8 +114,8 @@ class VectorMemory(torch.autograd.Function):
             or qj.shape != qi.shape
         ):
             raise ValueError("invalid frozen vector projection shapes or weights")
-        gates = gates if gates.stride(-1) == 1 else gates.contiguous()
-        fields = tuple(x.contiguous() for x in (env, u, left, right, qi, qj, weight))
+        gates = row_input(gates)
+        fields = resolve_neg(env, u, left, right, qi, qj, weight, contiguous=True)
         ctx.save_for_backward(gates, *fields)
         ctx.graph = graph
         ctx.opts = n, c, q, max(16, triton.next_power_of_2(c)), 64
@@ -125,7 +127,7 @@ class VectorMemory(torch.autograd.Function):
                 *fields,
                 graph.i,
                 graph.j,
-                b.contiguous(),
+                b.contiguous().resolve_neg(),
                 out,
                 None,
                 None,
@@ -141,7 +143,9 @@ class VectorMemory(torch.autograd.Function):
     @staticmethod
     @once_differentiable
     def backward(ctx, dy):
-        gates, env, u, left, right, qi, qj, weight = ctx.saved_tensors
+        gates, *fields = ctx.saved_tensors
+        gates = row_input(gates)
+        env, u, left, right, qi, qj, weight = resolve_neg(*fields, contiguous=True)
         graph = ctx.graph
         n = len(graph.i)
         dg, de, du = gates.new_empty(gates.shape), torch.empty_like(env), torch.empty_like(u)
@@ -159,7 +163,7 @@ class VectorMemory(torch.autograd.Function):
                 weight,
                 graph.i,
                 graph.j,
-                dy.contiguous(),
+                dy.contiguous().resolve_neg(),
                 None,
                 dg,
                 de,

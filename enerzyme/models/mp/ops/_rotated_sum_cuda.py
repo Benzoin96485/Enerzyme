@@ -6,7 +6,8 @@ import triton.language as tl
 
 from .attention import head_mul
 from .scatter import scatter_sum
-from .triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ..backend_precision import full_precision_matmul
+from .triton_support import LAUNCH_ERRORS, resolve_neg, row_input, toolchain_unavailable
 
 
 @triton.jit
@@ -82,12 +83,14 @@ def _sizes(w, x, a):
 
 
 def _vjp(w, x, a, i, g, probes=None):
+    w, x, a = row_input(w), row_input(x), a.resolve_neg()
+    i, g = resolve_neg(i, g, contiguous=True)
     outputs = [v.new_empty(v.shape) for v in (w, x, a)]
     dg = None
     if probes is None:
         inputs = (None, None, None)
     else:
-        inputs = tuple(v.contiguous() for v in probes)
+        inputs = resolve_neg(*probes, contiguous=True)
         dg = torch.zeros_like(g)
     with torch.cuda.device(x.device):
         # A single warp keeps the reductions across components and channels local.
@@ -127,6 +130,7 @@ class _RotatedSum(torch.autograd.Function):
     @staticmethod
     def forward(ctx, w, x, a, i, n):
         ctx.save_for_backward(w, x, a, i)
+        w, x, a, i = resolve_neg(w, x, a, i)
         y = x.new_zeros((n, a.shape[1], x.shape[2]))
         with torch.cuda.device(x.device):
             _rotate[(x.shape[0],)](w, x, a, i, y, n, *_sizes(w, x, a), debug=True)
@@ -134,7 +138,7 @@ class _RotatedSum(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
-        return (*_Pullback.apply(*ctx.saved_tensors, grad.contiguous()), None, None)
+        return (*_Pullback.apply(*ctx.saved_tensors, grad), None, None)
 
 
 _failed = set()
@@ -142,7 +146,7 @@ _failed = set()
 
 def fused(w, x, a, i, n):
     if (w.dtype != torch.float32 or x.dtype != w.dtype or a.dtype != w.dtype
-            or torch.version.cuda is None or torch.is_autocast_enabled()
+            or torch.version.cuda is None or torch.is_autocast_enabled() or not full_precision_matmul()
             or torch.are_deterministic_algorithms_enabled() or torch._C._are_functorch_transforms_active()
             or getattr(torch.autograd.forward_ad, "_current_level", 0) >= 0):
         return None

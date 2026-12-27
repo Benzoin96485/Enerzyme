@@ -4,6 +4,7 @@ import triton
 import triton.language as tl
 from torch.autograd.function import once_differentiable
 
+from ..mp.ops.triton_support import resolve_neg
 from .tauri_attention import _heads, _indices
 
 
@@ -98,27 +99,27 @@ class WeightedMessages(torch.autograd.Function):
                 or any(x.device != values.device or x.dtype != values.dtype or x.layout != torch.strided
                        for x in (inv, angular, harmonics))):
             raise ValueError("Incompatible per-node values, frozen species table, attention or harmonics")
-        inv, angular, values, harmonics = (x.contiguous() for x in (inv, angular, values, harmonics))
-        ids, receiver = ids.contiguous(), receiver.contiguous()
+        inv, angular, values, harmonics, ids, receiver = resolve_neg(
+            inv, angular, values, harmonics, ids, receiver, contiguous=True)
+        offsets, slots, edges = resolve_neg(layout.offsets, layout.edge_to_slot, layout.edges)
         dx = values.new_empty((n, heads * dim))
         de = values.new_empty((n, harmonics.shape[1]))
         rows = 1024 // (heads * dim)
         if n:
-            _reduce_values[(n,)](values, ids, inv, layout.offsets, dx, layout.edge_to_slot,
-                                 layout.edges, False, 2 * rows, heads, dim)
-            _reduce_harmonics[(n,)](harmonics, angular, layout.offsets, de, 4 * rows, heads)
-        ctx.save_for_backward(inv, angular, values, ids, receiver, harmonics, layout.offsets,
-                              layout.edge_to_slot, layout.edges)
+            _reduce_values[(n,)](values, ids, inv, offsets, dx, slots, edges, False, 2 * rows, heads, dim)
+            _reduce_harmonics[(n,)](harmonics, angular, offsets, de, 4 * rows, heads)
+        ctx.save_for_backward(inv, angular, values, ids, receiver, harmonics, offsets, slots, edges)
         ctx.rows = rows
         return dx, de
 
     @staticmethod
     @once_differentiable
     def backward(ctx, gx, gy):
-        inv, angular, values, ids, recv, harmonics, offsets, slots, edges = ctx.saved_tensors
+        inv, angular, values, ids, recv, harmonics, offsets, slots, edges = resolve_neg(
+            *ctx.saved_tensors, contiguous=True)
         _, heads, dim = values.shape
         rows = ctx.rows
-        gx, gy = gx.contiguous(), gy.contiguous()
+        gx, gy = resolve_neg(gx, gy, contiguous=True)
         di, da, dh = (torch.empty_like(t) for t in (inv, angular, harmonics))
         if len(ids):
             _message_vjp[(triton.cdiv(len(ids), rows),)](

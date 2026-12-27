@@ -64,6 +64,7 @@ def can_pack_pair(linear, x):
         and linear.bias is None
         and 32 <= linear.in_features <= 256
         and 64 <= linear.out_features <= 512
+        and full_precision_matmul()
         and can_inline(linear)
     )
 
@@ -113,6 +114,7 @@ def frozen_order_input(linear, x):
             and x.dtype in (torch.float32, torch.float64) and x.ndim == 3 and x.shape[1] == 2
             and not x.is_contiguous() and x.stride(0) != 2 * x.stride(1)
             and not torch.is_autocast_enabled(x.device.type) and allow_eager_kernels()
+            and (x.dtype != torch.float32 or full_precision_matmul())
             and type(linear) is torch.nn.Linear and not linear.weight.requires_grad and can_inline(linear)):
         return x.contiguous()
     return x

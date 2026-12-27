@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parents[2] / "enerzyme/config/recipes"
 CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
 
-def _compare_gather(device, dtype, n_edges, lmax, local, channels, pair, require, expect_cuda):
+def _compare_gather(device, dtype, n_edges, lmax, local, channels, pair, require, expect_cuda, *, signed=False):
     torch.manual_seed(314)
     n, full = 53, (lmax + 1) ** 2
     width = channels * (1 + int(pair))
@@ -31,8 +31,13 @@ def _compare_gather(device, dtype, n_edges, lmax, local, channels, pair, require
     g = tensor(n_edges, lmax + 1, width + 2)[..., 1:-1]
     a = tensor(n_edges, full, local).transpose(1, 2)
     upstream = tensor(n_edges, local, width).requires_grad_()
+    if signed:
+        x, g, a, upstream = (torch._neg_view(t.contiguous()).detach() for t in (x, g, a, upstream))
+        upstream.requires_grad_()
     fields = tuple(t.requires_grad_() for t, needed in zip((x, g, a), require) if needed)
     probes = tuple(tensor(*t.shape) for t in fields)
+    if signed:
+        probes = tuple(map(torch._neg_view, probes))
 
     def run(fast):
         out = gather_degree_rotate(x, g, a, index, *ids, optimize=fast)
@@ -66,6 +71,39 @@ def test_gather_fallback(edges):
 def test_gather_cuda(lmax, local, channels, pair, require):
     pytest.importorskip("triton")
     _compare_gather("cuda", torch.float32, 1031, lmax, local, channels, pair, require, True)
+
+
+def test_gather_launch_uses_logical_sign_and_dense_rows(monkeypatch):
+    from contextlib import nullcontext
+
+    pytest.importorskip("triton")
+    from enerzyme.models.mp.equivariant.so2 import _radial_cuda as kernel
+
+    # Check the raw inputs to a second pullback, including restored index views.
+    x = torch._neg_view(torch.ones(2, 2, 1))
+    idx = torch._neg_view(torch.tensor([0, 2, -1, 2])[::2])
+    inputs = (x, x.expand(2, 2, 2), x.expand(2, 2, 2), idx, idx, idx)
+    grad = torch._neg_view(torch.ones(2, 2, 2))
+
+    class Check:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                values = (*args[:6], args[7], *args[11:14])
+                for t, expected in zip(values, (*inputs, grad, *inputs[:3]), strict=True):
+                    assert t.is_contiguous() and not t.is_neg()
+                    torch.testing.assert_close(t, expected)
+
+            return launch
+
+    monkeypatch.setattr(torch.cuda, "device", lambda _: nullcontext())
+    monkeypatch.setattr(kernel, "_radial", Check())
+    kernel._launch(inputs, grad, (True,) * 3, inputs[:3], True)
+
+
+@CUDA
+def test_gather_lazy_signs_including_cotangents():
+    pytest.importorskip("triton")
+    _compare_gather("cuda", torch.float32, 512, 1, 3, 32, True, (True,) * 3, True, signed=True)
 
 
 @CUDA

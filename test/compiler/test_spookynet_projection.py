@@ -12,6 +12,40 @@ from enerzyme.models.presets import default_params
 from enerzyme.models.spookynet import fused, interaction
 
 
+def test_eager_messages_read_logical_indices_and_keep_negative_subscripts():
+    # The two middle rows must select node 1, the last one uses Python's -1.
+    idx = torch._neg_view(torch.tensor([0, -1, -1, 1]))
+    x = torch.arange(4.).view(-1, 1).requires_grad_()
+    out = fused._eager_messages(torch.ones(4, 3), torch.ones(4, 3), torch.ones(4, 5),
+                                x, x, x, idx, torch.arange(5))
+    torch.testing.assert_close(out[0].flatten(), torch.tensor([0., 1., 1., 3.]))
+    grad, = torch.autograd.grad(out[0].sum(), x)
+    torch.testing.assert_close(grad.flatten(), torch.tensor([1., 2., 0., 1.]))
+
+
+@pytest.mark.skipif(not (torch.cuda.is_available() and fused.TRITON_AVAILABLE), reason="requires CUDA and Triton")
+def test_fused_local_views_keep_the_force_training_graph():
+    # Save the original views for higher derivatives, even though the CUDA
+    # forward and first derivative need materialized signs.
+    device = "cuda"
+    rng = torch.Generator(device=device).manual_seed(849)
+    idx = torch.tensor([1, 2, 0, 1], device=device)
+    offsets = torch.tensor([0, 2, 3, 4], device=device)
+    shapes = [(4, 24), (4, 3), (4, 5), (3, 8), (3, 8), (3, 8)]
+    leaves = [torch.randn(s, generator=rng, device=device, dtype=torch.double, requires_grad=True) for s in shapes]
+    probes = [torch._neg_view(torch.randn(s, generator=rng, device=device, dtype=torch.double))
+              for s in [(3, 8), (3, 3, 8), (3, 5, 8)]]
+
+    def derivatives(op):
+        out = op(torch._neg_view(leaves[0]), *leaves[1:], idx, offsets)
+        first = torch.autograd.grad(out, leaves, probes, retain_graph=True)
+        train = torch.autograd.grad(out, leaves, probes, create_graph=True)
+        second = torch.autograd.grad(sum(g.square().sum() for g in train), leaves)
+        return out, first, second
+
+    torch.testing.assert_close(derivatives(fused.FusedLocalMessage.apply), derivatives(fused._eager_messages))
+
+
 def _model(use_irreps=True):
     params, layers = default_params("spookynet")
     params.update(dim_embedding=16, num_rbf=6)

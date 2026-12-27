@@ -4,7 +4,7 @@ import torch
 import triton
 import triton.language as tl
 
-from ..ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ..ops.triton_support import LAUNCH_ERRORS, resolve_neg, row_input, toolchain_unavailable
 
 
 @triton.jit
@@ -141,6 +141,12 @@ def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
 
 
 def _launch(x, h, w, i, source, layout, out, dx=None, dh=None, dw=None, *, probes=(None,) * 4):
+    x, h, w = row_input(x), row_input(h), row_input(w)
+    i, source = resolve_neg(i, source, contiguous=True)
+    if dx is not None:
+        out = out.contiguous().resolve_neg()  # upstream derivative
+        if probes[0] is not None:
+            probes = (*resolve_neg(*probes[:3], contiguous=True), probes[-1])
     with torch.cuda.device(x.device):
         # Reorder node rows once for all incident edges. Keep saved
         # tensors and the higher-derivative PyTorch fallback in native order.
@@ -226,7 +232,7 @@ def _vjp(x, y, w, i, layout, bank, source, grad):
     h = _project(y, bank, layout)
     dx, dh, dw = x.new_zeros(x.shape), torch.empty_like(h), w.new_empty(w.shape)
     try:
-        dx, _ = _launch(x, h, w, i, source, layout, grad.contiguous(), dx, dh, dw)
+        dx, _ = _launch(x, h, w, i, source, layout, grad, dx, dh, dw)
     except LAUNCH_ERRORS as exc:
         if not toolchain_unavailable(exc):
             raise
@@ -249,9 +255,9 @@ class _VJP(torch.autograd.Function):
             h = _project(y, bank, layout)
             dx, dh, dw = x.new_zeros(x.shape), torch.empty_like(h), w.new_empty(w.shape)
             dg = grad.new_zeros(grad.shape)
-            probes = p.contiguous(), _project(q, bank, layout), r.contiguous(), dg
+            probes = p, _project(q, bank, layout), r, dg
             try:
-                dx, dg = _launch(x, h, w, i, source, layout, grad.contiguous(), dx, dh, dw, probes=probes)
+                dx, dg = _launch(x, h, w, i, source, layout, grad, dx, dh, dw, probes=probes)
                 return dx, _unproject(dh, y, bank, layout), dw, None, None, None, None, dg
             except LAUNCH_ERRORS as exc:
                 if not toolchain_unavailable(exc):

@@ -17,6 +17,7 @@ class TauriAttentionTables(NamedTuple):
     degrees: tuple[int, ...]
 
     def messages(self, radius, send, recv, harmonics, cutoff, layout=None):
+        send, recv = send.resolve_neg(), recv.resolve_neg()
         pair = self.types[recv] * len(self.values) + self.types[send]
         heads = cutoff[:, None] * hermite_values(radius, self.coefficients, self.spacing, pair)
         inv, ev = heads.chunk(2, dim=-1)
@@ -53,7 +54,7 @@ def radial_values(radius, coefficients, spacing):
 def build_attention_tables(model, z, charge, spin, representatives, types):
     # All atoms of a species share the initial features in this fixed molecule.
     # Compute the electronic embedding on the complete system for its normalization.
-    x0 = model.initial_features(z, charge, spin)[representatives]
+    x0 = model.initial_features(z, charge, spin)[representatives.resolve_neg()]
     x = model.resid_lambdas[0] * x0 + model.x0_lambdas[0] * x0
     block = model.layers[0].attention
     ids = torch.arange(len(x), device=z.device)

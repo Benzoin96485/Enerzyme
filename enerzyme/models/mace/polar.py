@@ -265,7 +265,7 @@ class PolarFieldLayer(BaseFFLayer):
     def _batch(positions: Tensor, batch: Optional[Tensor]) -> Tensor:
         if batch is None:
             return torch.zeros(positions.shape[0], dtype=torch.long, device=positions.device)
-        return batch.to(dtype=torch.long, device=positions.device)
+        return batch.to(dtype=torch.long, device=positions.device).resolve_neg()
 
     @staticmethod
     def _check_boundary(pbc: Optional[Tensor]) -> None:

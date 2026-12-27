@@ -26,6 +26,8 @@ def test_grid_product_cuda(lmax, mmax, resolution, channels):
     gen = torch.Generator(device="cuda").manual_seed(44)
     x = torch.randn(261, grid.n_coeff, channels * 2 + 1, generator=gen, device="cuda")[:, :, 1:].requires_grad_()
     probe = torch.randn(x.shape, generator=gen, device="cuda")
+    if channels == 37:
+        x, probe = x._neg_view(), probe._neg_view()
     assert fused_product(x, grid) is not None
     actual = derivatives(x, grid, probe, True)
     expected = derivatives(x, grid, probe, False)

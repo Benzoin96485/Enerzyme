@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
-from ..ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ..ops.triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
 
 
 @triton.jit
@@ -91,6 +91,7 @@ def _launch(mode, z, center, coeff, window, g=None, a=None, b=None, mu_tangent=N
     key = z.device, z.dtype, channels, coeff.numel(), window is not None, learned
     if key in _failed:
         return None
+    inputs = resolve_neg(z, center, coeff, window, g, a, b, mu_tangent, coeff_tangent, contiguous=True)
     out = z.new_empty((n, channels)) if mode != 1 else None
     dz = torch.empty_like(z) if mode else None
     dw = torch.empty_like(window) if mode and window is not None else None
@@ -101,7 +102,7 @@ def _launch(mode, z, center, coeff, window, g=None, a=None, b=None, mu_tangent=N
     try:
         with torch.cuda.device(z.device):
             _gaussian[(tiles,)](
-                z, center, coeff, window, g, a, b, mu_tangent, coeff_tangent,
+                *inputs,
                 out, dz, dw, partial, n, channels,
                 coeff.numel() == 1, mode, rows, tile, num_warps=4, enable_fp_fusion=False,
             )
@@ -139,10 +140,7 @@ class _Pullback(torch.autograd.Function):
     def backward(ctx, a, mu_tangent, coeff_tangent, b):
         z, center, coeff, window, g = ctx.saved_tensors
         if not torch.is_grad_enabled():
-            result = _launch(2, z, center, coeff, window, g, a.contiguous(),
-                             None if b is None else b.contiguous(),
-                             None if mu_tangent is None else mu_tangent.contiguous(),
-                             None if coeff_tangent is None else coeff_tangent.contiguous())
+            result = _launch(2, z, center, coeff, window, g, a, b, mu_tangent, coeff_tangent)
             if result is not None:
                 dg, dz, dc, dq, dw = result
                 return dz, dc, dq, dw, dg
@@ -178,7 +176,7 @@ class _Expansion(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad):
         z, center, coeff, window = ctx.saved_tensors
-        return _Pullback.apply(z, center, coeff, window, grad.contiguous())
+        return _Pullback.apply(z, center, coeff, window, grad)
 
 
 def fused_gaussian(z, center, coeff, window, *, learned_shapes=False):

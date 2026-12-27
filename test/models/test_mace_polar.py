@@ -172,6 +172,13 @@ def test_polar_conserves_charge_and_spin_per_molecule():
         mask = batch == graph
         assert torch.allclose(out["Qa"][mask].sum(), charge[graph], atol=1e-6)
         assert torch.allclose(out["Sa"][mask].sum(), spin[graph], atol=1e-6)
+    # With three molecules the backing indices -1 and -2 would exchange
+    # the two single-atom targets, which a two-molecule check cannot detect.
+    q, s = charge.new_tensor([1., -2., 3.]), spin.new_tensor([1., 0., 2.])
+    lazy = layer.get_output(atom_feature=features, Za=atomic_numbers, Ra=positions,
+                            batch_seg=torch._neg_view(torch.tensor([0, 0, -1, -2])), Q=q, S=s)
+    torch.testing.assert_close(lazy["Qa"][2:], q[1:])
+    torch.testing.assert_close(lazy["Sa"][2:], s[1:])
     per_atom_charge = torch.tensor([1.0, 1.0, -2.0, -2.0], dtype=torch.float64)
     repeated = layer.get_output(
         atom_feature=features,

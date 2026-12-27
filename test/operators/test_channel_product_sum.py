@@ -738,13 +738,17 @@ def test_receiver_bmm_calibration_checks_live_workspace():
 
 @CUDA
 @pytest.mark.parametrize("schedule", ["joint", "grouped", "channels_last", "segmented"])
-def test_unequal_channel_widths_and_multiple_right_channels(schedule):
+@pytest.mark.parametrize("signed", [False, True])
+def test_unequal_channel_widths_and_multiple_right_channels(schedule, signed):
     pytest.importorskip("triton")
     torch.manual_seed(152)
     tp = _mixed().train().cuda()
     x, y, w = _inputs(tp, 61, "cuda", gather=True)
     i, j = torch.randint(7, (61,), device="cuda"), torch.randint(5, (61,), device="cuda")
     p = torch.randn(7, tp.irreps_out.dim, device="cuda").requires_grad_()
+    if signed:
+        x, w, p = (t._neg_view() for t in (x, w, p))
+        i, j = (-i)._neg_view(), (-j)._neg_view()
     args = x, y, w
 
     def derivatives(higher):

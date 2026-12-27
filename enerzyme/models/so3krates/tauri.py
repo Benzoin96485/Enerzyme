@@ -124,7 +124,7 @@ class TauriLayer(nn.Module):
         block = self.attention
         first, second = (sender, receiver) if layout is None else (layout.first, layout.second)
         radial_inv, radial_ev = radial_values(radius, coefficients, spacing).chunk(2, dim=-1)
-        differences = block.so3_conv_invariants(ev[first] - ev[second])
+        differences = block.so3_conv_invariants(ev[first.resolve_neg()] - ev[second.resolve_neg()])
         w_inv = radial_inv + block.filter_net_inv.mlp_ev(differences)
         w_ev = radial_ev + block.filter_net_ev.mlp_ev(differences)
         if layout is None:
@@ -277,8 +277,10 @@ class Tauri(nn.Module):
             raise ValueError("The Tauri dispersion tables require nuclei with Z=1..86")
         if pair_layout is not None and attention_tables is None:
             raise ValueError("Paired Tauri attention requires frozen attention tables")
+        z, sender, receiver = z.resolve_neg(), sender.resolve_neg(), receiver.resolve_neg()
         x0 = self.initial_features(z, charge, spin)
         first, second = (sender, receiver) if pair_layout is None else (pair_layout.first, pair_layout.second)
+        first, second = first.resolve_neg(), second.resolve_neg()
         delta = (pos[first] - pos[second]).to(x0)
         r = delta.norm(dim=-1)
         sh = self.sh(delta)

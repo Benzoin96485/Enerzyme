@@ -170,21 +170,21 @@ _CHANNELS = 128
 _WARPS = 1
 
 
-def forward_tile(x, w, src, dst, radius, env, pairs, plan, pre, local, out):
+def forward_tile(x, w, src, dst, radius, env, pairs, plan, table, pre, local, out):
     rows = len(src)
     order = arrays(x, rows, (768, 1024, 512))
-    _rotate[(rows, 256 // _CHANNELS)](x, w, src, dst, plan.table, radius, pairs, *order, x, w, radius,
-                       plan.table.shape[1], "inputs", _CHANNELS, num_warps=_WARPS)
+    _rotate[(rows, 256 // _CHANNELS)](x, w, src, dst, table, radius, pairs, *order, x, w, radius,
+                                     table.shape[1], "inputs", _CHANNELS, num_warps=_WARPS)
     linears(order, plan.first, plan.bias1, pre)
     linears(gate(pre), plan.second, plan.bias2, local)
     _inverse[(rows, 128 // _CHANNELS)](*local, w, env, dst, out, x, w, radius, *local, False, _CHANNELS, num_warps=_WARPS)
 
 
-def backward_tile(x, w, src, dst, radius, env, pairs, plan, pre, local, grad, dx, dw, dr, de):
+def backward_tile(x, w, src, dst, radius, env, pairs, plan, table, pre, local, grad, dx, dw, dr, de):
     rows = len(src)
     dlocal = arrays(x, rows, (384, 512, 256))
     _inverse[(rows, 128 // _CHANNELS)](*local, w, env, dst, dx, grad, dw, de, *dlocal, True, _CHANNELS, num_warps=_WARPS)
     dh = [a @ weight for a, weight in zip(dlocal, plan.second)]
     order = [a @ weight for a, weight in zip(gate(pre, dh), plan.first)]
-    _rotate[(rows, 256 // _CHANNELS)](x, w, src, dst, plan.table, radius, pairs, *order, dx, dw, dr,
-                       plan.table.shape[1], "vjp", _CHANNELS, num_warps=_WARPS)
+    _rotate[(rows, 256 // _CHANNELS)](x, w, src, dst, table, radius, pairs, *order, dx, dw, dr,
+                                     table.shape[1], "vjp", _CHANNELS, num_warps=_WARPS)

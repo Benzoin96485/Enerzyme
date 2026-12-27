@@ -8,6 +8,8 @@ import torch
 import triton
 import triton.language as tl
 
+from ...ops.triton_support import resolve_neg
+
 # -----------------------
 
 # -----------------------
@@ -219,12 +221,12 @@ class SparseQK_N_Tiled_Fn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, query, key, idx, gate, scale: float):
         assert query.is_cuda and key.is_cuda and gate.is_cuda and idx.is_cuda
-        idx = idx.int()
+        idx = idx.int().resolve_neg()
 
         assert idx.dtype == torch.int32
         N, H, D = query.shape
         Kdim = idx.shape[1]
-        q, k, g = query.contiguous(), key.contiguous(), gate.contiguous()
+        q, k, g = resolve_neg(query, key, gate, contiguous=True)
 
         out = torch.empty((N, Kdim, H), dtype=q.dtype, device=q.device)
         dot = torch.empty((N, Kdim, H), dtype=torch.float32, device=q.device)
@@ -282,6 +284,7 @@ class SparseQK_N_Tiled_Fn(torch.autograd.Function):
             )
             dgate = upstream * (queries * keys).sum(dim=-1) * scale
         else:
+            q, k, idx = resolve_neg(q, k, idx)
             alpha = (g * grad_out * scale).to(torch.float32)
             dQ = torch.empty_like(q, dtype=torch.float32)
             dK = torch.zeros_like(k, dtype=torch.float32)

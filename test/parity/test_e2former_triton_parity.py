@@ -125,6 +125,22 @@ def test_sparse_qk_matches_qk_alpha_gather_convention():
     assert not torch.allclose(wrong, ref, atol=1e-5)
 
 
+def test_negative_bit_on_indices_selects_logical_neighbors():
+    from enerzyme.models.mp.equivariant.kernels import sparse_qk, sparse_v_agg
+
+    # Using advanced indexing with the lazy view as the reference could
+    # repeat the same missed sign. Compare to ordinary positive indices.
+    z = torch.tensor([11., 22., 33.]).view(3, 1, 1).requires_grad_()
+    idx = torch.tensor([[0, 1], [1, 2], [0, 2]])
+    weights = torch.ones(3, 2, 1)
+    def evaluate(ids):
+        dots = sparse_qk(z, z, ids, weights, 1., use_triton=False)
+        total = sparse_v_agg(z, weights, ids, use_triton=False)
+        return dots, total, torch.autograd.grad((dots.sum() + total.sum()), z)[0]
+
+    torch.testing.assert_close(evaluate((-idx)._neg_view()), evaluate(idx))
+
+
 def test_want_triton_cpu_fallback_matches_pytorch_sparse_ops():
     """With want_triton but no CUDA, sparse_qk/v must equal explicit use_triton=False."""
     from enerzyme.models.e2former.triton_sparse import (
@@ -155,7 +171,8 @@ def test_want_triton_cpu_fallback_matches_pytorch_sparse_ops():
 
 
 @pytest.mark.skipif(not _cuda_triton_ready(), reason="CUDA + Triton required")
-def test_triton_sparse_qk_v_match_pytorch_on_cuda():
+@pytest.mark.parametrize("signed", [False, True])
+def test_triton_sparse_qk_v_match_pytorch_on_cuda(signed):
     from enerzyme.models.e2former.triton_sparse import sparse_qk, sparse_v_agg
 
     torch.manual_seed(0)
@@ -166,6 +183,8 @@ def test_triton_sparse_qk_v_match_pytorch_on_cuda():
     idx = torch.randint(0, n, (n, k), device=device)
     gate = torch.randn(n, k, h, device=device)
     scale = 0.25
+    if signed:
+        query, idx = query._neg_view(), (-idx)._neg_view()
 
     qk_ref = sparse_qk(query, key, idx, gate, scale, use_triton=False)
     qk_tri = sparse_qk(query, key, idx, gate, scale, use_triton=True)
@@ -177,6 +196,8 @@ def test_triton_sparse_qk_v_match_pytorch_on_cuda():
     )
 
     value = torch.randn(n, feat, h, device=device)
+    if signed:
+        value = value._neg_view()
     alpha = torch.softmax(qk_ref, dim=1)
     v_ref = sparse_v_agg(value, alpha, idx, use_triton=False)
     v_tri = sparse_v_agg(value, alpha, idx, use_triton=True)

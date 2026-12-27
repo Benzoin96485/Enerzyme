@@ -94,14 +94,14 @@ def test_hopper_coordinate_kernels():
         plan = PackedConvolution(core.blocks[0].module.edge_wise, torch.float16)
         rows, nodes = 37, 11
         elements = torch.tensor([1], device="cuda")
-        plan.table = radial_table(plan.radial, core.embed, elements)
+        plan.table = torch._neg_view(-radial_table(plan.radial, core.embed, elements))
         src, dst = torch.randint(nodes, (2, rows), device="cuda")
         pair = torch.zeros_like(src)
         x = torch.randn(nodes, 9, 128, device="cuda").requires_grad_()
         w = (torch.randn(rows, 9, 9, device="cuda") * 0.3).requires_grad_()
         radius = (torch.rand(rows, device="cuda") * 6).requires_grad_()
         envelope = torch.rand(rows, device="cuda").requires_grad_()
-        grad = torch.randn_like(x) * 0.1
+        grad = torch._neg_view(torch.randn_like(x) * 0.1)
     args = (x, w, radius, envelope)
 
     exact_inputs = torch.cat((core.embed.basis(radius), core.embed.source(elements).expand(rows, -1),
@@ -135,7 +135,7 @@ def test_hopper_degree_embedding_and_coordinate_gradients():
         envelope = torch.rand(rows, device="cuda").requires_grad_()
         radius = (torch.rand(rows, device="cuda") * 6).requires_grad_()
         grad = torch.randn(nodes, 9, 128, device="cuda")
-    selected_rows = rotation * mask
+    selected_rows = torch._neg_view(rotation * mask)
     coord = radius * (intervals / 6)
     knot = coord.long().clamp(0, intervals - 1)
     t = (coord - knot)[:, None]

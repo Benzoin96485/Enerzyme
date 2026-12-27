@@ -11,6 +11,8 @@ from torch.autograd.function import once_differentiable
 import triton
 import triton.language as tl
 
+from .triton_support import resolve_neg
+
 
 @triton.jit
 def _read(ptr, stride: tl.constexpr, mask):
@@ -272,7 +274,7 @@ class PairMoments(torch.autograd.Function):
             or u.shape != (n, 3)
         ):
             raise ValueError("invalid polar or quadrupole channel bank")
-        fields = tuple(x.contiguous() for x in (v, q, bn, b, u))
+        fields = resolve_neg(v, q, bn, b, u, contiguous=True)
         ctx.save_for_backward(*fields)
         ctx.graph = graph
         ctx.opts = torsion, shells, eq, db, width, triple, triton.next_power_of_2(tile)
@@ -289,7 +291,7 @@ class PairMoments(torch.autograd.Function):
     @once_differentiable
     def backward(ctx, *grads):
         g = ctx.graph
-        v, q, bn, b, u = ctx.saved_tensors
+        v, q, bn, b, u = resolve_neg(*ctx.saved_tensors, contiguous=True)
         result = (
             torch.zeros_like(v),
             torch.zeros_like(q),
@@ -306,7 +308,7 @@ class PairMoments(torch.autograd.Function):
                 u,
                 g.i,
                 g.j,
-                *(x.contiguous() for x in grads),
+                *resolve_neg(*grads, contiguous=True),
                 *result,
                 *ctx.opts,
                 True,

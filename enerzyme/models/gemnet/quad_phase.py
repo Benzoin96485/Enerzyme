@@ -1,7 +1,7 @@
 """Unsigned GemNet dihedral Fourier factors and their coordinate derivative."""
 import torch
 
-from ..mp.ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ..mp.ops.triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
 from ..mp.quadruplets import angle_between
 
 try:
@@ -113,9 +113,10 @@ class _DihedralPhase(torch.autograd.Function):
         higher = torch.is_grad_enabled()
         if not higher and (left.device, left.dtype) not in _unavailable:
             try:
+                left, right, c, d, grad = resolve_neg(left, right, c, d, grad, contiguous=True)
                 dl = torch.zeros_like(left)
                 dr = torch.zeros_like(right)
-                _launch(left, right, c, d, ctx.order, grad, grad.contiguous(), dl, dr, True)
+                _launch(left, right, c, d, ctx.order, grad, grad, dl, dr, True)
                 return dl, dr, None, None, None
             except LAUNCH_ERRORS as exc:
                 if not toolchain_unavailable(exc):
@@ -133,7 +134,8 @@ def dihedral_phase(left, right, c, d, order):
             and 1 < order <= 8 and not torch.are_deterministic_algorithms_enabled()
             and (left.device, left.dtype) not in _unavailable):
         try:
-            return _DihedralPhase.apply(left.contiguous(), right.contiguous(), c.contiguous(), d.contiguous(), order)
+            # Keep materialization in the autograd graph for force training.
+            return _DihedralPhase.apply(*resolve_neg(left, right, c, d, contiguous=True), order)
         except LAUNCH_ERRORS as exc:
             if not toolchain_unavailable(exc):
                 raise

@@ -489,7 +489,7 @@ def product_sum(tp, x, y, weights, index, size, source=None, *, python_index=Tru
     if atomic or budget is not None:
         decline_product(atomic)
     if source is not None:
-        x = x[source] if python_index else gather_sender(x, source)
+        x = x[source.resolve_neg()] if python_index else gather_sender(x, source)
     message = tp(x, y, weights)
     return scatter_sum(message if post_scale is None else message * post_scale, index, size)
 
@@ -635,7 +635,7 @@ def channel_product(tp, x, y, weights=None, *, budget=None, schedule="joint", ri
                     atomic=False):
     """Row-local channel product, optionally reading a private endpoint."""
     def gather():
-        return y[right_index] if python_index else gather_sender(y, right_index)
+        return y[right_index.resolve_neg()] if python_index else gather_sender(y, right_index)
 
     direct = (not torch.compiler.is_compiling()
               and (schedule if budget is not None else channel_schedule()) in ("direct", "polynomial"))

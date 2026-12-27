@@ -14,6 +14,7 @@ from typing import Tuple
 import torch
 from torch import Tensor
 from ..mp.nn.md_kernels import compiler_unavailable
+from ..mp.ops.triton_support import resolve_neg
 
 try:
     import triton
@@ -161,6 +162,8 @@ def _eager_messages(R, pij, dij, xs, xp, xd, idx_j, offsets):
         out = message.new_zeros((xs.shape[0], *message.shape[1:]))
         return out.index_add(0, receivers, message)
 
+    # Advanced indexing can read the backing signs of a lazy integer view.
+    idx_j = idx_j.resolve_neg()
     return (reduce(rs * xs[idx_j]),
             reduce((rp * xp[idx_j]).unsqueeze(1) * pij.unsqueeze(-1)),
             reduce((rd * xd[idx_j]).unsqueeze(1) * dij.unsqueeze(-1)))
@@ -183,10 +186,11 @@ class FusedLocalMessage(torch.autograd.Function):
         idx_j: Tensor, offsets: Tensor
     ) -> Tuple[Tensor, Tensor, Tensor]:
         """Sum local scalar, vector and degree-two messages at each receiver."""
-        ctx.save_for_backward(R, pij, dij, xs, xp, xd, idx_j, offsets)
+        # Higher derivatives need the original views, including their history.
+        inputs = R, pij, dij, xs, xp, xd, idx_j, offsets
+        ctx.save_for_backward(*inputs)
         N, F = xs.shape
-        R, pij, dij = R.contiguous(), pij.contiguous(), dij.contiguous()
-        xs, xp, xd = xs.contiguous(), xp.contiguous(), xd.contiguous()
+        R, pij, dij, xs, xp, xd, idx_j, offsets = resolve_neg(*inputs, contiguous=True)
         s = xs.new_empty(N, F)
         p = xs.new_empty(N, 3, F)
         d = xs.new_empty(N, 5, F)
@@ -201,15 +205,17 @@ class FusedLocalMessage(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, gs: Tensor, gp: Tensor, gd: Tensor):
-        R, pij, dij, xs, xp, xd, idx_j, offsets = ctx.saved_tensors
         if torch.is_grad_enabled():
             return _eager_backward(ctx.saved_tensors, (gs, gp, gd))
-        R, pij, dij = R.contiguous(), pij.contiguous(), dij.contiguous()
-        xs, xp, xd = xs.contiguous(), xp.contiguous(), xd.contiguous()
+        R, pij, dij, xs, xp, xd, idx_j, offsets = resolve_neg(*ctx.saved_tensors, contiguous=True)
         N, F = xs.shape
-        gs = torch.zeros_like(xs) if gs is None else gs.contiguous()
-        gp = xs.new_zeros(N, 3, F) if gp is None else gp.contiguous()
-        gd = xs.new_zeros(N, 5, F) if gd is None else gd.contiguous()
+        gs, gp, gd = resolve_neg(gs, gp, gd, contiguous=True)
+        if gs is None:
+            gs = torch.zeros_like(xs)
+        if gp is None:
+            gp = xs.new_zeros(N, 3, F)
+        if gd is None:
+            gd = xs.new_zeros(N, 5, F)
         gR = torch.empty_like(R)
         gpij = torch.empty_like(pij)
         gdij = torch.empty_like(dij)

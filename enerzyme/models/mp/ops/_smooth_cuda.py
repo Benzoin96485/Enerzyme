@@ -15,9 +15,13 @@ def sigmoid(x):
 def smooth(x, ALPHA: tl.constexpr):
     s = sigmoid(x)
     ds = s * (1. - s)
-    y = ALPHA * x + ((1. - ALPHA) * x) * s
-    first = ALPHA + (1. - ALPHA) * (s + x * ds)
-    second = (1. - ALPHA) * ds * (2. + x * (1. - 2. * s))
+    # Older Triton versions materialize constexpr floats as f32, even
+    # in f64 expressions. Round each coefficient once at the working dtype.
+    slope = tl.full((), ALPHA, x.dtype)
+    complement = tl.full((), 1. - ALPHA, x.dtype)
+    y = slope * x + (complement * x) * s
+    first = slope + complement * (s + x * ds)
+    second = complement * ds * (2. + x * (1. - 2. * s))
     return y, first, second
 
 

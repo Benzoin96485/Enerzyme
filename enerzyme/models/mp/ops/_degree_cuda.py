@@ -11,7 +11,7 @@ import torch
 import triton
 import triton.language as tl
 
-from .triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
 
 
 @triton.jit
@@ -49,6 +49,7 @@ def _vjp(Z, B, G, OUT, N, H: tl.constexpr, WIDTH: tl.constexpr, BIAS: tl.constex
 
 
 def _contract(z, b, d=None):
+    z, b, d = resolve_neg(z, b, d, contiguous=True)
     n, h = z.shape[1], b.numel()
     out = z.new_empty((n, 3 * h))
     _dot[(n, h // 64)](
@@ -58,6 +59,7 @@ def _contract(z, b, d=None):
 
 
 def _grad(z, b, g, bias):
+    z, b, g = resolve_neg(z, b, g, contiguous=True)
     n, h = z.shape[1], b.numel()
     dz = torch.empty_like(z)
     _vjp[(n, h // 64)](z, b, g, dz, n, h, 64, bias, num_warps=2, enable_fp_fusion=False)
@@ -89,7 +91,6 @@ class _DegreeVJP(torch.autograd.Function):
     @staticmethod
     def backward(ctx, u):
         z, b, g = ctx.saved_tensors
-        u = u.contiguous()
         # For third and higher derivatives, rebuild the differentiable VJP.
         if torch.is_grad_enabled():
             args = tuple(x.view_as(x).requires_grad_() for x in (z, b, g))
@@ -114,7 +115,7 @@ class _DegreeDot(torch.autograd.Function):
     @staticmethod
     def backward(ctx, g):
         z, b = ctx.saved_tensors
-        dz = _DegreeVJP.apply(z, b, g.contiguous())
+        dz = _DegreeVJP.apply(z, b, g)
         return dz, _db(dz)
 
 

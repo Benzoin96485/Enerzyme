@@ -286,6 +286,7 @@ class Polar1(nn.Module):
         if not grouped:
             attrs = one_hot(ids, 83, pos.dtype)
             x = self.embed(attrs)
+        send, recv = send.resolve_neg(), recv.resolve_neg()
         delta = pos[recv] - pos[send]
         dist = delta.norm(dim=-1, keepdim=True)
         sh = self.sh(delta[:, [1, 2, 0]])

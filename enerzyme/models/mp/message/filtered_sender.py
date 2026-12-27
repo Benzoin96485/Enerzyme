@@ -3,7 +3,7 @@
 import torch
 
 from ..ops import scatter_sum
-from ..ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ..ops.triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
 
 try:
     import triton
@@ -81,7 +81,7 @@ if triton is not None:
 
 def _native(x, weight, sender, envelope, wrap, receiver):
     weighted = weight if envelope is None else weight * envelope
-    source = x[sender] if wrap else x.index_select(0, sender)
+    source = x[sender.resolve_neg()] if wrap else x.index_select(0, sender)
     messages = source * weighted
     return messages if receiver is None else scatter_sum(messages, receiver, x.size(0))
 
@@ -111,6 +111,7 @@ class _FilteredSender(torch.autograd.Function):
         edges, width = weight.shape
         out = torch.empty_like(weight) if receiver is None else torch.zeros_like(x)
         ctx.save_for_backward(x, weight, sender, envelope, receiver)
+        x, weight, sender, envelope, receiver = resolve_neg(x, weight, sender, envelope, receiver)
         ctx.wrap = wrap
         with torch.cuda.device(x.device):
             _sender_weight[(triton.cdiv(edges, 8),)](
@@ -127,13 +128,16 @@ class _FilteredSender(torch.autograd.Function):
         edges, width = weight.shape
         key = (x.device, x.dtype, width)
         if not torch.is_grad_enabled() and not torch.are_deterministic_algorithms_enabled() and key not in _unavailable:
+            x, weight, sender, envelope, receiver, grad = resolve_neg(
+                x, weight, sender, envelope, receiver, grad, contiguous=True
+            )
             dx = torch.zeros_like(x) if needs[0] else None
             dw = torch.empty_like(weight) if needs[1] else None
             ds = torch.empty_like(envelope) if needs[3] else None
             try:
                 with torch.cuda.device(x.device):
                     _sender_weight_grad[(triton.cdiv(edges, 8),)](
-                        grad.contiguous(), x, weight, envelope, sender, receiver, dx, dw, ds, edges,
+                        grad, x, weight, envelope, sender, receiver, dx, dw, ds, edges,
                         x.shape[0], width, triton.next_power_of_2(width), 8,
                         envelope is not None, ctx.wrap, receiver is not None, needs[0], needs[1], needs[3],
                         enable_fp_fusion=False,

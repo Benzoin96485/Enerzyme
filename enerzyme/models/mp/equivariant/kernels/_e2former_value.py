@@ -8,7 +8,8 @@
 import torch
 import triton
 import triton.language as tl
-import torch, triton
+
+from ...ops.triton_support import resolve_neg
 
 
 
@@ -181,9 +182,7 @@ class SparseVAgg_N_Tiled_Fn(torch.autograd.Function):
         N2, H, C = value.shape
         N = idx.shape[0]
         Kdim = idx.shape[1]
-        v = value.contiguous()
-        a = alpha.contiguous()
-        idx = idx.contiguous()
+        v, a, idx = resolve_neg(value, alpha, idx, contiguous=True)
         out = torch.empty((N, H, C), dtype=v.dtype, device=v.device)
 
         s_vn, s_vh, s_vc = v.stride()
@@ -225,6 +224,7 @@ class SparseVAgg_N_Tiled_Fn(torch.autograd.Function):
             )
             dA = (go.unsqueeze(1) * v[neighbors].float()).sum(dim=-1)
         else:
+            v, a, idx, go = resolve_neg(v, a, idx, go)
             # dAlpha
             dA = torch.empty((N, Kdim, H), dtype=torch.float32, device=v.device)
             s_vn, s_vh, s_vc = v.stride()

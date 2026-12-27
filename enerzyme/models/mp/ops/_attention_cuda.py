@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 
 from .attention import _coo
-from .triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
 
 
 @triton.jit
@@ -59,6 +59,7 @@ class _SparseContraction(torch.autograd.Function):
     @staticmethod
     def forward(ctx, first, second, receiver, sender, size, dot):
         ctx.save_for_backward(first, second, receiver, sender)
+        first, second, receiver, sender = resolve_neg(first, second, receiver, sender)
         ctx.dot = dot
         edges = receiver.numel() if receiver is not None else sender.numel()
         channels = second.shape[-1]

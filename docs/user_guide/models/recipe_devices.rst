@@ -671,6 +671,42 @@ enabled execution. No CUDA Graph capture or neighbor-list
 construction is included. For end-to-end MD see
 :doc:`../operations/receiver_execution`.
 
+Diagnose a difference between compiler versions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If changing the software stack changes the answer on the **same**
+device, first load the same weights and buffers, keep the graph fixed
+and compare the ordinary path. Then check individual fused operations
+with an input, a cotangent and a perturbation to the cotangent or one
+of the inputs. A forward check alone can miss a wrong second derivative.
+
+For example, a smooth attention score uses
+
+.. math::
+
+   f(x)=\alpha x+(1-\alpha)x\sigma(x),\qquad
+   f''(x)=(1-\alpha)\sigma(x)(1-\sigma(x))
+              \left[2+x(1-2\sigma(x))\right].
+
+An FP64 tensor does not guarantee FP64 coefficients. With
+:math:`\alpha=0.2`, Triton 3.1 emitted the FP32 value
+``0.20000000298023224`` in a binary64 instruction. An FP64
+reference using the same rounded number would miss this error. The
+kernel now constructs the slope and its complement separately in
+the working dtype. Likewise, rounding a squared cutoff from
+``10.0489`` to ``10.04889965057373`` can flip a strict comparison.
+Include values on both sides of the boundary when testing a physical
+term. Inspecting code generated for SM70, SM80 and SM90 caught these
+differences. Only the V100 runs establish execution on hardware.
+
+A second control uses an equivalent tensor view. For example,
+``z.conj().imag`` can carry a negative sign outside the underlying storage.
+A kernel reading a raw pointer must first resolve that sign. The same
+applies to a restored activation or cotangent. When testing custom
+saved-tensor hooks, check the whole derivative path. Ordinary indexing
+outside a fused kernel can also depend on how integer tensors are
+restored. Use dense, sign-resolved indices for a reference run.
+
 Separate a structure sum from its atomic terms
 ----------------------------------------------
 

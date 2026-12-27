@@ -22,7 +22,8 @@ def reproducible_inputs():
 
 
 def _compare(fn, reference, *inputs, tuple_kernel=None):
-    expected = reference(*inputs)
+    plain = tuple(x.detach().resolve_neg().requires_grad_() for x in inputs)
+    expected = reference(*plain)
     actual = fn(*inputs)
     if tuple_kernel:
         import triton.language as tl
@@ -31,12 +32,34 @@ def _compare(fn, reference, *inputs, tuple_kernel=None):
         selected = type(actual[0].grad_fn).__name__ == tuple_kernel + "Backward"
         assert selected == hasattr(tl, "tuple")
     torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
-    weights = tuple(torch.randn_like(x) for x in expected)
+    # Seed the reverse pass with lazy signs too. Saved tensors and
+    # cotangents cross distinct raw-pointer boundaries.
+    weights = tuple(torch.randn_like(x)._neg_view() for x in expected)
 
-    def grad(outputs):
-        return torch.autograd.grad(outputs, inputs, weights)
+    grad = torch.autograd.grad(actual, inputs, weights)
+    oracle = torch.autograd.grad(expected, plain, tuple(w.resolve_neg() for w in weights))
+    torch.testing.assert_close(grad, oracle, atol=3e-5, rtol=2e-4)
 
-    torch.testing.assert_close(grad(actual), grad(expected), atol=3e-5, rtol=2e-4)
+
+def test_lazy_sign_is_not_a_contiguity_or_type_check():
+    from enerzyme.models.mp.ops.triton_support import resolve_neg, row_input
+
+    # A conjugated complex feature is a public way to obtain a strided
+    # lazy sign. Even an already contiguous view can carry one.
+    z = torch.tensor([[1+2j, 3-4j], [5-6j, 7+8j]], requires_grad=True)
+    x = z.conj().imag
+    index = torch.tensor([0, -1])._neg_view()
+    assert x.is_neg() and index.is_neg() and index.is_contiguous()
+    for dense in (False, True):
+        a, b, c = resolve_neg(x, index, None, contiguous=dense)
+        assert not a.is_neg() and not b.is_neg() and c is None
+        torch.testing.assert_close(a, -z.imag)
+        assert b.tolist() == [0, 1]
+        torch.testing.assert_close(torch.autograd.grad(a.sum(), z, retain_graph=True)[0], -1j * torch.ones_like(z))
+    plain = torch.randn(4, 5)[:, :3]
+    assert row_input(plain).data_ptr() == plain.data_ptr()
+    assert resolve_neg(plain)[0].data_ptr() == plain.data_ptr()
+    assert row_input(x).stride(-1) == 1
 
 
 def test_invalid_layouts():
@@ -89,19 +112,21 @@ CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton CUDA")
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=CUDA)])
-@pytest.mark.parametrize("empty", [True, False])
-def test_csr_operations(device, empty):
+@pytest.mark.parametrize("empty,signed", [(True, False), (False, False), (False, True)])
+def test_csr_operations(device, empty, signed):
     if device == "cuda":
         pytest.importorskip("triton")
     # Receiver 1 is isolated. There are repeated pairs and a self edge.
     i = torch.tensor([0, 0, 0, 2, 3, 3], device=device)[: 0 if empty else 6]
     j = torch.tensor([3, 2, 2, 3, 0, 3], device=device)[: len(i)]
-    g = FrozenCSR(i, j, 4, triton=device == "cuda")
+    inputs = ((-i)._neg_view(), (-j)._neg_view()) if signed else (i, j)
+    g = FrozenCSR(*inputs, 4, triton=device == "cuda")
     ref = SitePairs(i, j, 4)
     n = len(i)
 
     def x(*shape):
-        return torch.randn(shape, device=device, requires_grad=True)
+        y = torch.randn(shape, device=device, requires_grad=True)
+        return y._neg_view() if signed else y
 
     _compare(lambda z: (g.sum(z),), lambda z: (ref.sum(z),), x(n, 3, 7))
     _compare(

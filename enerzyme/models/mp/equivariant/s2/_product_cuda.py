@@ -4,7 +4,7 @@ import torch
 import triton
 import triton.language as tl
 
-from ...ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ...ops.triton_support import LAUNCH_ERRORS, resolve_neg, row_input, toolchain_unavailable
 
 
 @triton.jit
@@ -58,6 +58,8 @@ class _Product(torch.autograd.Function):
         grid = a.shape[0]
         out = torch.empty_like(x, memory_format=torch.contiguous_format)
         ctx.save_for_backward(x, y, a, b, p)
+        x, y = row_input(x), row_input(y)
+        a, b, p = resolve_neg(a, b, p)
         with torch.cuda.device(x.device):
             _product[(edges, triton.cdiv(channels, 32))](
                 x,
@@ -86,8 +88,6 @@ class _Product(torch.autograd.Function):
         # The two adjoints are grid products with transposed transforms.
         # Recursive use keeps mixed second derivatives in coefficient space.
         x, y, a, b, p = ctx.saved_tensors
-        if grad.stride(-1) != 1:
-            grad = grad.contiguous()
         dx = _Product.apply(grad, y, p.T, b, a.T) if ctx.needs_input_grad[0] else None
         dy = _Product.apply(x, grad, a, p.T, b.T) if ctx.needs_input_grad[1] else None
         return dx, dy, None, None, None

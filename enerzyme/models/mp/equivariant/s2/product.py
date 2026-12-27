@@ -4,6 +4,7 @@ from functools import lru_cache
 
 import torch
 
+from ...backend_precision import full_precision_matmul
 from ...nn.md_kernels import allow_eager_kernels
 
 
@@ -19,7 +20,7 @@ def _cuda_backend():
 def grid_product(inputs, grid, *, optimize=True):
     """Multiply the two equal channel groups on S² and return coefficients."""
     if (optimize and inputs.is_cuda and not torch.compiler.is_compiling()
-            and torch.version.cuda is not None and allow_eager_kernels()):
+            and torch.version.cuda is not None and allow_eager_kernels() and full_precision_matmul()):
         backend = _cuda_backend()
         if backend is not None:
             out = backend(inputs, grid)

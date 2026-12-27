@@ -4,6 +4,8 @@ import triton
 import triton.language as tl
 from torch.autograd.function import once_differentiable
 
+from ..mp.ops.triton_support import resolve_neg
+
 
 @triton.jit
 def _directions(PAIR_R, PAIR_C, PAIR_Y, EDGE_R, EDGE_C, EDGE_Y, EDGES, N,
@@ -43,21 +45,22 @@ class DirectedGeometry(torch.autograd.Function):
         if (width not in (24, 48) or harmonics.shape != (n, width) or radius.shape != (n,)
                 or cutoff.shape != (n,) or edges.shape != (n, 2) or 2 * n * width > 2**31):
             raise ValueError("Invalid paired geometry or unsupported harmonic layout")
+        radius, cutoff, harmonics, edges = resolve_neg(radius, cutoff, harmonics, edges, contiguous=True)
         r, c, y = radius.new_empty(2 * n), cutoff.new_empty(2 * n), harmonics.new_empty((2 * n, width))
         if n:
             _directions[(triton.cdiv(n, 16),)](
-                radius.contiguous(), cutoff.contiguous(), harmonics.contiguous(),
-                r, c, y, edges.contiguous(), n, width // 24, False, 16)
-        ctx.save_for_backward(edges.contiguous())
+                radius, cutoff, harmonics, r, c, y, edges, n, width // 24, False, 16)
+        ctx.save_for_backward(edges)
         return r, c, y
 
     @staticmethod
     @once_differentiable
     def backward(ctx, dr, dc, dy):
         (edges,) = ctx.saved_tensors
+        edges = edges.resolve_neg().contiguous()
         n = len(edges)
         r, c, y = dr.new_empty(n), dc.new_empty(n), dy.new_empty((n, dy.size(1)))
         if n:
-            _directions[(triton.cdiv(n, 16),)](r, c, y, dr.contiguous(), dc.contiguous(),
-                                                dy.contiguous(), edges, n, dy.size(1) // 24, True, 16)
+            dr, dc, dy = resolve_neg(dr, dc, dy, contiguous=True)
+            _directions[(triton.cdiv(n, 16),)](r, c, y, dr, dc, dy, edges, n, dy.size(1) // 24, True, 16)
         return r, c, y, None

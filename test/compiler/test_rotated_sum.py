@@ -28,15 +28,20 @@ def _oracle(w, x, a, i, n):
     return y.new_zeros(n, *y.shape[1:]).index_add(0, i, y)
 
 
-def _compare(args, *, fused=False, optimize=True):
+def _compare(args, *, fused=False, optimize=True, signed=False):
     w, x, a, i, n = args
-    y = rotated_sum(*args, optimize=optimize)
+    if signed:
+        w, x, a = (t._neg_view() for t in (w, x, a))
+        i = (-i)._neg_view()
+    y = rotated_sum(w, x, a, i, n, optimize=optimize)
     if fused:
         assert type(y.grad_fn).__name__ == "_RotatedSumBackward"
-    ref = _oracle(*args)
+    ref = _oracle(w, x, a, i, n)
     # A non-linear loss exercises the derivative with respect to the upstream
     # gradient as well as perturbations of all three primal inputs.
     probes = [torch.randn_like(t) for t in (w, x, a)]
+    if signed:
+        probes = [t._neg_view() for t in probes]
 
     def derivatives(out):
         inputs = (w, x, a)
@@ -82,12 +87,12 @@ def test_compile_reference():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-@pytest.mark.parametrize("k", [3, 7, 9])
-def test_fused_gradients(k, monkeypatch):
+@pytest.mark.parametrize("k,signed", [(3, False), (7, False), (9, False), (7, True)])
+def test_fused_gradients(k, signed, monkeypatch):
     pytest.importorskip("triton")
     module = importlib.import_module(rotated_sum.__module__)
     monkeypatch.setattr(module, "MIN_ROTATED_EDGES", 0)
-    _compare(_inputs(413, k, "cuda", torch.float32), fused=True)
+    _compare(_inputs(413, k, "cuda", torch.float32), fused=True, signed=signed)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")

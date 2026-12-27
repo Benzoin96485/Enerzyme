@@ -52,7 +52,7 @@ def sparse_qk_pytorch(
 ) -> Tensor:
     """Reference sparse QK: ``gate * (q · k[j]) * scale`` over padded neighbors."""
     # query: [N, H, D], key: [M, H, D], idx: [N, K], gate: [N, K, H]
-    gathered = key[idx]  # [N, K, H, D]
+    gathered = key[idx.resolve_neg()]  # [N, K, H, D]
     dots = (query.unsqueeze(1) * gathered).sum(dim=-1)  # [N, K, H]
     return gate * dots * scale
 
@@ -62,7 +62,7 @@ def sparse_v_agg_pytorch(value: Tensor, alpha: Tensor, idx: Tensor) -> Tensor:
     # value: [M, C, H] after internal convention of n_tiled (see sparse_v_agg)
     # Public API matches UBio ``sparse_v_agg_triton_n_tiled``:
     # value [M, Feat, H], alpha [N, K, H], idx [N, K] → [N, Feat, H]
-    gathered = value[idx]  # [N, K, Feat, H]
+    gathered = value[idx.resolve_neg()]  # [N, K, Feat, H]
     return (alpha.unsqueeze(2) * gathered).sum(dim=1)
 
 

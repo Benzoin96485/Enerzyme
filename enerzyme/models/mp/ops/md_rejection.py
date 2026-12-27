@@ -1,7 +1,7 @@
 """CUDA evaluation of the inner product of two vector rejections on each edge."""
 import torch
 
-from .triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
 from .rejection import vector_rejection
 
 try:
@@ -45,7 +45,13 @@ if triton is not None:
             tl.store(result + edge * WIDTH + channel, tl.sum(px * py, 0), channel < WIDTH)
 
 
+def _packed(left, right, direction):
+    return (left.stride()[1:] == (left.size(2), 1) and right.stride()[1:] == left.stride()[1:]
+            and direction.stride(1) == 1)
+
+
 def _launch(left, right, direction, result, upstream, dleft, dright, ddirection, backward):
+    left, right, direction = resolve_neg(left, right, direction)
     edges, angular, width = left.shape
     with torch.cuda.device(left.device):
         _rejection_kernel[(edges,)](
@@ -68,10 +74,10 @@ class _RejectionInner(torch.autograd.Function):
     def backward(ctx, upstream):
         left, right, direction = ctx.saved_tensors
         higher = torch.is_grad_enabled()
-        if not higher:
+        if not higher and _packed(left, right, direction):
             dx, dy, du = (t.new_empty(t.shape) for t in (left, right, direction))
             try:
-                _launch(left, right, direction, None, upstream.contiguous(), dx, dy, du, True)
+                _launch(left, right, direction, None, upstream.contiguous().resolve_neg(), dx, dy, du, True)
                 return dx, dy, du
             except LAUNCH_ERRORS as error:
                 if not toolchain_unavailable(error):
@@ -92,8 +98,7 @@ def try_md_rejection_inner(left, right, direction):
             or left.size(1) not in (3, 5, 7, 8) or not 0 < left.size(2) <= 512
             or not left.device == right.device == direction.device
             or not left.dtype == right.dtype == direction.dtype
-            or left.stride()[1:] != (left.size(2), 1) or right.stride()[1:] != left.stride()[1:]
-            or direction.stride(1) != 1):
+            or not _packed(left, right, direction)):
         return None
     key = (left.device, left.dtype, left.shape[1:])
     if key not in _unavailable:

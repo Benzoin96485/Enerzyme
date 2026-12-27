@@ -3,7 +3,7 @@ import torch
 import triton
 import triton.language as tl
 
-from .triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
 from .scatter import gather_sender, scatter_sum
 
 
@@ -99,10 +99,19 @@ def _tiles(edges, components, width):
     return (triton.cdiv(edges, block_e),), block_e, block_f
 
 
+def _packed(vector, direction, dir_gate, vec_gate, receiver, sender):
+    return (receiver.is_contiguous() and sender.is_contiguous()
+            and vector.stride()[1:] == (vector.shape[-1], 1) and direction.stride(-1) == 1
+            and dir_gate.stride(-1) == 1 and vec_gate.stride(-1) == 1)
+
+
 class _GatedVectorSum(torch.autograd.Function):
     @staticmethod
     def forward(ctx, vector, direction, dir_gate, vec_gate, receiver, sender):
         ctx.save_for_backward(vector, direction, dir_gate, vec_gate, receiver, sender)
+        vector, direction, dir_gate, vec_gate, receiver, sender = resolve_neg(
+            vector, direction, dir_gate, vec_gate, receiver, sender
+        )
         num_nodes, components, width = vector.shape
         out = torch.zeros_like(vector, memory_format=torch.contiguous_format)
         grid, block_e, block_f = _tiles(receiver.numel(), components, width)
@@ -114,11 +123,14 @@ class _GatedVectorSum(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
-        vector, direction, dir_gate, vec_gate, receiver, sender = ctx.saved_tensors
+        values = ctx.saved_tensors
+        vector, direction, dir_gate, vec_gate, receiver, sender = values
         num_nodes, components, width = vector.shape
         higher = torch.is_grad_enabled()
         key = (vector.device, vector.dtype, components, width, dir_gate.shape[-1])
-        if not higher and not torch.are_deterministic_algorithms_enabled() and key not in _failed:
+        if (not higher and not torch.are_deterministic_algorithms_enabled() and key not in _failed
+                and _packed(*values)):
+            vector, direction, dir_gate, vec_gate, receiver, sender = resolve_neg(*values)
             dv = torch.zeros_like(vector, memory_format=torch.contiguous_format) if ctx.needs_input_grad[0] else None
             # The two gates can be strided slices of one wider radial filter.
             other = [torch.empty_like(x, memory_format=torch.contiguous_format) if needed else None
@@ -127,7 +139,7 @@ class _GatedVectorSum(torch.autograd.Function):
             try:
                 with torch.cuda.device(vector.device):
                     _backward[grid](vector, direction, dir_gate, vec_gate, receiver, sender,
-                                    grad.contiguous(), dv, *other, receiver.numel(), num_nodes,
+                                    grad.contiguous().resolve_neg(), dv, *other, receiver.numel(), num_nodes,
                                     *_layout(vector, direction, dir_gate, vec_gate),
                                     *ctx.needs_input_grad[:4], block_e, block_f,
                                     enable_fp_fusion=False)
@@ -163,9 +175,7 @@ def fused_sum(vector, direction, dir_gate, vec_gate, receiver, sender, num_nodes
             or not all(t.device == vector.device for t in (direction, dir_gate, vec_gate, receiver, sender))
             or not all(t.dtype == vector.dtype for t in (direction, dir_gate, vec_gate))
             or receiver.dtype != torch.long or sender.dtype != torch.long
-            or not receiver.is_contiguous() or not sender.is_contiguous()
-            or vector.stride()[1:] != (width, 1) or direction.stride(-1) != 1
-            or dir_gate.stride(-1) != 1 or vec_gate.stride(-1) != 1):
+            or not _packed(vector, direction, dir_gate, vec_gate, receiver, sender)):
         return None
     try:
         return _GatedVectorSum.apply(vector, direction, dir_gate, vec_gate, receiver, sender)

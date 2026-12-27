@@ -1,4 +1,4 @@
-"""Recover from optional CUDA compiler and driver setup failures at kernel launch."""
+"""Tensor storage and launch guards for optional Triton kernels."""
 import subprocess
 
 from ..nn.md_kernels import compiler_unavailable
@@ -12,6 +12,22 @@ else:
 
 _BUILD_ERRORS = (subprocess.CalledProcessError, FileNotFoundError, ImportError)
 LAUNCH_ERRORS = TRITON_ERRORS + _BUILD_ERRORS + (AssertionError, RuntimeError)
+
+
+def resolve_neg(*values, contiguous=False):
+    """Make logical signs visible to kernels that read raw storage.
+
+    Complex.imag after conjugation can be contiguous with a lazy negative
+    bit. A pointer or stride cannot encode that sign. Materialize before
+    computing strides. Dense kernels can also request contiguous rows.
+    """
+    return tuple(None if v is None else (v.contiguous() if contiguous else v).resolve_neg()
+                 for v in values)
+
+
+def row_input(value):
+    """Read the last axis densely and pass the other strides to the kernel."""
+    return (value if value.stride(-1) == 1 else value.contiguous()).resolve_neg()
 
 
 def toolchain_unavailable(error):

@@ -409,9 +409,12 @@ def test_quad_dihedral_phase_and_force_at_collinearity(dtype):
                            [-.6, 1.4, 2.4]]], device="cuda", dtype=dtype, requires_grad=True)
     c = torch.tensor([[1, 2, 3, -1, 4]], device="cuda")
     d = torch.tensor([[5, 2, 6, 7, 8]], device="cuda")
+    if dtype == torch.float64:
+        left, c = torch._neg_view(-left), torch._neg_view(-c)
     actual = dihedral_phase(left, right, c, d, 7)
     expected = _torch_phase(left, right, c, d, 7)
     upstream = torch.linspace(-1, 1, actual.numel(), dtype=dtype, device="cuda").reshape_as(actual)
+    upstream = torch._neg_view(upstream)
     atol = 3e-5 if dtype == torch.float32 else 2e-11
     torch.testing.assert_close(actual, expected, rtol=atol, atol=atol)
     for got, ref in zip(torch.autograd.grad(actual, (left, right), upstream),
