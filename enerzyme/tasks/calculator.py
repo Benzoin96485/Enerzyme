@@ -10,7 +10,7 @@ import torch
 from ase.calculators.calculator import Calculator, all_changes
 from ase import units
 from ase.units import Bohr, Hartree
-from ..data.datatype import ase_multiplicity
+from ..data.datatype import ase_electronic_inputs
 from ..data.transform import Transform
 from ..data.neighbor_list import CachedCutoffNeighborList, cutoff_neighbor_list, full_neighbor_list
 from ..models.layers.gradient import molecular_dynamics_output
@@ -299,10 +299,9 @@ class ASECalculator(Calculator):
         # ASE does not compare atoms.info. In particular, changing the
         # electronic state can change both energy and forces at fixed Ra.
         if self.use_internal_calculator and self.atoms is not None and self.results:
-            old, new = self.atoms.info, atoms.info
+            old, new = ase_electronic_inputs(self.atoms.info), ase_electronic_inputs(atoms.info)
             # Missing charge can mean the sum of Q_init_a, distinct from zero.
-            if (ase_multiplicity(old) != ase_multiplicity(new)
-                    or not np.array_equal(old.get("charge"), new.get("charge"))):
+            if old.get("S", 0) != new.get("S", 0) or not np.array_equal(old.get("Q"), new.get("Q")):
                 changes.append("electronic_state")
         # ASE compares standard arrays only. A different partition can
         # change the energy even at fixed coordinates.
@@ -327,10 +326,11 @@ class ASECalculator(Calculator):
             # The captured PBC flags stay fixed even when the lattice changes.
             raise ValueError("Stress needs a fully periodic cell.")
         initial = self._initial_charges(atoms)
-        charge = atoms.info.get("charge", 0)
-        if initial is not None and "charge" not in atoms.info:
+        state = ase_electronic_inputs(atoms.info)
+        charge = state.get("Q", 0)
+        if initial is not None and "Q" not in state:
             charge = initial.sum(dtype=np.float64)
-        spin = ase_multiplicity(atoms.info) - 1
+        spin = state.get("S", 0)
         if (self.neighbor_list_type in ("full", "full_pairs") and not atoms.pbc.any()
                 and np.isscalar(charge) and np.isscalar(spin)):
             net_input = self._molecular_input(atoms, charge, spin)

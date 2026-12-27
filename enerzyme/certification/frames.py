@@ -71,7 +71,7 @@ def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None, 
                     yield json.loads(line)
     elif suffix in (".xyz", ".extxyz"):
         from ase.io import iread
-        from ..data.datatype import ase_multiplicity
+        from ..data.datatype import ase_electronic_inputs
 
         options = dict(properties_parser=_stress_header) if with_labels and stress else {}
         for atoms in iread(path, index=":", format="extxyz", **options):
@@ -91,10 +91,7 @@ def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None, 
                     if value.shape == (9,):
                         value = value.reshape(3, 3)
                     frame["stress"] = voigt_6_to_full_3x3_stress(value) if value.shape == (6,) else value
-            if "charge" in atoms.info:
-                frame["Q"] = atoms.info["charge"]
-            if "spin" in atoms.info or "multiplicity" in atoms.info:
-                frame["S"] = ase_multiplicity(atoms.info) - 1
+            frame.update(ase_electronic_inputs(atoms.info))
             for key in _ATOM_INPUTS:
                 if key in atoms.arrays:
                     frame[key] = atoms.arrays[key]

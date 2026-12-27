@@ -131,8 +131,10 @@ def test_options_checked_before_journal_creation_and_runtime_checked_on_resume(t
         list(certify_frames("schnet", [PAIR], output=path, resume=True, **SETTINGS))
 
 
-@pytest.mark.parametrize("metadata", ["spin=0", "spin=2.5", "spin=T", "spin=2 multiplicity=1"])
-def test_extxyz_spin_is_a_unique_positive_multiplicity(tmp_path, metadata):
+@pytest.mark.parametrize("metadata", [
+    "spin=0", "spin=2.5", "spin=T", "spin=2 multiplicity=1", "Q=1", "S=1", "charge=0 Q=1",
+])
+def test_extxyz_rejects_ambiguous_electronic_state(tmp_path, metadata):
     from enerzyme.certification.frames import frames
 
     path = tmp_path / "trimer.extxyz"
@@ -141,7 +143,8 @@ def test_extxyz_spin_is_a_unique_positive_multiplicity(tmp_path, metadata):
         path.write_text(f"2\n{info}\nH 0 0 0\nH 0.7 0 0\n")
         return next(frames(path, None, False))[1]
 
-    assert read("spin=3 multiplicity=3")["S"] == 2
+    state = read("charge=1 spin=3 multiplicity=3")
+    assert (state["Q"], state["S"]) == (1, 2)
     with pytest.raises(ValueError, match="multiplicity"):
         read(metadata)
 

@@ -45,7 +45,13 @@ Lazy property accessors map ASE calculator results and :code:`atoms.info` / row 
 - :code:`E`, :code:`Fa` — energy and forces (converted from ASE eV units toward Hartree / Ha·Å⁻¹ when :code:`new_energy_unit` is not :code:`eV`)
 - :code:`M2` — dipole moment via :code:`atoms.get_dipole_moment()` when the calculator has ASE ``dipole`` (e·Å)
 - :code:`Qa`, :code:`Sa` — charges / magnetic moments when present on the calculator
-- :code:`Q`, :code:`S` — from ASE info ``charge`` / ``spin`` (fairchem-style; :code:`S = spin - 1`)
+- :code:`Q`, :code:`S` — from ASE ``charge`` and positive integer ``multiplicity``
+  (also called ``spin``). The model uses ``S = multiplicity - 1``.
+  A singly charged doublet has ``charge=1 multiplicity=2``.
+  Both multiplicity names must agree when supplied together.
+  Reserve ``Q`` and ``S`` for model inputs, graph JSON and NPZ. ASE
+  readers reject those names in metadata. Rebuild older ASE data
+  caches that include either input before comparing electronic states.
 
 Roles are disjoint by design: calculator results for :code:`E` / :code:`Fa` / :code:`M2` / :code:`Qa` / :code:`Sa`; row :code:`data` for :code:`charge` / :code:`spin` / :code:`index` and custom numeric fields. If a fixed calculator name is also present in row :code:`data`, Datahub **keeps the calculator accessor** (and unit conversion) and ignores the info copy.
 

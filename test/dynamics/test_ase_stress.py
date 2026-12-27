@@ -109,6 +109,10 @@ def test_eager_stress_keeps_electronic_state_and_checks_physical_cutoffs():
         atoms.info["charge"] = 1.
         atoms.get_forces()
     assert seen == [(0., 0., False), (0., 2., False), (1., 2., False)]
+    # A previously cached result cannot mask an inconsistent state.
+    atoms.info["S"] = 0
+    with pytest.raises(ValueError, match="multiplicity"):
+        atoms.get_forces()
     plain.neighbor_list_cutoff = model.pre_sequence[1].cutoff_sr
     with pytest.raises(ValueError, match="ElectrostaticEnergy"):
         plain.with_stress()

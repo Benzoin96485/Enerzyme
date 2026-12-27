@@ -6,6 +6,8 @@ from ase import Atoms
 import pickle
 import ase.io
 
+from .datatype import ase_electronic_inputs
+
 
 # Identity mapping for unlabeled annotate pickles (e.g. xyz2pkl: Ra/Za/Q).
 # Override via Supplier.features in YAML for remapped keys (coord/atom_type/…).
@@ -118,10 +120,9 @@ class XYZSupplier(Supplier):
 
     def suppl(self):
         for i, atoms in enumerate(self.supplier):
-            if "charge" not in atoms.info:
-                atoms.info["charge"] = self.Q
-            if "spin" not in atoms.info:
-                atoms.info["spin"] = self.S + 1
+            state = ase_electronic_inputs(atoms.info)
+            atoms.info["charge"] = state.get("Q", self.Q)
+            atoms.info["spin"] = state.get("S", self.S) + 1
             if "index" not in atoms.info:
                 atoms.info["index"] = i + self.start
             yield atoms
@@ -132,7 +133,7 @@ def get_supplier(path: str, start: int = 0, end: int = -1, **kwargs) -> Supplier
         return SDFSupplier(input_file=path, start=start, end=end, **kwargs)
     elif path.endswith(".pkl") or path.endswith(".pickle"):
         return PickleSupplier(input_file=path, start=start, end=end, **kwargs)
-    elif path.endswith(".xyz"):
+    elif path.endswith((".xyz", ".extxyz")):
         return XYZSupplier(input_file=path, start=start, end=end, **kwargs)
     else:
         raise ValueError(f"File type of {path} not supported")

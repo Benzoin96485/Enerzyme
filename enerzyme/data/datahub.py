@@ -12,7 +12,7 @@ from ase.db import connect
 from addict import Dict
 from tqdm import tqdm
 from torch.utils.data import Dataset
-from .datatype import is_atomic, is_rounded, is_int, register_data_type
+from .datatype import ase_electronic_inputs, is_atomic, is_rounded, is_int, register_data_type
 from .transform import (
     EnergyUnitConversionTransform,
     NegativeGradientTransform,
@@ -91,7 +91,7 @@ _ASE_RESULTS_KEY_TO_STANDARD = {
 ASELMDB_METADATA_PROPERTIES_KEY = "enerzyme_properties"
 
 # ASE info keys that are remapped to standard names (not exposed as Datahub keys).
-_ASE_INFO_STANDARD_KEYS = frozenset({"charge", "spin"})
+_ASE_INFO_STANDARD_KEYS = frozenset({"charge", "spin", "multiplicity"})
 
 # Always available geometry / charge fields (no calculator required).
 # ASE provides the cell and the three periodicity flags even for isolated structures.
@@ -279,11 +279,6 @@ class ASELMDBDataset:
         self.data_paths = []
         self.dbs = []
         self.db_ids = []
-        default_connect_args = {
-            "readonly": True,
-            "use_lock_file": False
-        }
-        default_connect_args.update(connect_args)
         if isinstance(data_path, list):
             for single_data_path in data_path:
                 self.data_paths.extend(_get_single_aselmdb_data_path(single_data_path))
@@ -295,7 +290,12 @@ class ASELMDBDataset:
         connected_paths: List[str] = []
         for single_data_path in self.data_paths:
             try:
-                self.dbs.append(connect(single_data_path, **default_connect_args))
+                # ASE SQLite rejects LMDB's readonly option. A directory
+                # can contain both formats. Keep explicit user settings.
+                options = {"use_lock_file": False}
+                if not single_data_path.lower().endswith(".db"):
+                    options["readonly"] = True
+                self.dbs.append(connect(single_data_path, **{**options, **connect_args}))
             except Exception as e:
                 raise ValueError(
                     f"Failed to connect to ASE LMDB path {single_data_path}: {e}"
@@ -404,10 +404,8 @@ class ASELMDBDataset:
             get_property_method = lambda atoms: atoms.get_atomic_numbers()
         elif k == "N":
             get_property_method = lambda atoms: len(atoms)
-        elif k == "Q":
-            get_property_method = lambda atoms: atoms.info.get("charge", 0)
-        elif k == "S":
-            get_property_method = lambda atoms: atoms.info.get("spin", 1) - 1
+        elif k in ("Q", "S"):
+            get_property_method = lambda atoms: ase_electronic_inputs(atoms.info).get(k, 0)
         elif k == "cell":
             get_property_method = lambda atoms: np.asarray(atoms.get_cell()[:], dtype=float)
         elif k == "pbc":
@@ -588,6 +586,10 @@ class SingleDataHub:
             datahub_str += repr((float(neighbor_list_cutoff), sorted(self.data_types.items())))
         if data_format:
             datahub_str += str(data_format)
+        if (data_format == "aselmdb" or self.data_path.endswith(".aselmdb")) and (
+                {"Q", "S"} & self.data_types.keys()):
+            # Older ASE caches could silently store neutral singlets.
+            datahub_str += "ase_electronic_inputs_v2"
         if self.connect_args:
             datahub_str += str(sorted(self.connect_args.items()))
         if self.select_args:

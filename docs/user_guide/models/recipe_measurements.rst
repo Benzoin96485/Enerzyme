@@ -86,6 +86,9 @@ Input fields and metric definitions
   these inputs. Set them explicitly when comparing electronic states.
   Optional labels are total energy ``E`` and forces ``Fa`` in graph JSON,
   ``energy`` and ``forces`` in extended XYZ, or ``E`` and ``F`` in NPZ.
+  Extended XYZ headers use ``charge`` and ``multiplicity``. For example,
+  write ``charge=1 multiplicity=2`` for a singly charged doublet.
+  Reserve ``Q`` and ``S`` for NPZ and graph JSON.
   When converting extended XYZ to NPZ, store the total charge in ``Q``
   and use ``S = multiplicity - 1``. For example, a triplet has ``S = 2``.
   Remove the extended XYZ fields ``charge``, ``spin`` and ``multiplicity``
