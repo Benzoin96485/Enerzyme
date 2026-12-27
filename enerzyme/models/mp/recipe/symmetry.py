@@ -450,22 +450,9 @@ def _source(document, ff_id):
     entry = modelhub_entry(document, ff_id)
     if entry is None:
         return document
-    from ...presets.recipe import resolve_recipe
+    from ...presets.recipe import inline_recipe
 
-    params = entry["build_params"]
-    if entry.get("layers") is not None:
-        layers = entry["layers"]
-        if not isinstance(layers, list) or not all(isinstance(layer, dict) for layer in layers):
-            raise ValueError("expected a list of Modelhub layers")
-        cores = [layer.get("params", {}) for layer in layers if layer.get("name") == "Core"]
-        if len(cores) != 1 or not isinstance(cores[0], dict):
-            raise ValueError("symmetry inspection needs exactly one Core with mapping parameters")
-        params = {**params, **cores[0]}
-    for field in ("dim_embedding", "num_rbf", "cutoff_sr"):
-        if field not in params:
-            raise ValueError(f"missing Core parameter {field}")
-    return resolve_recipe(params["dim_embedding"], params["num_rbf"], params["cutoff_sr"],
-                          params.get("recipe"), params.get("shallow_ensemble_size"))
+    return inline_recipe(entry)
 
 
 def _input(spec, name, port, *, initial=False):

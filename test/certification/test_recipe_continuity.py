@@ -208,7 +208,7 @@ def test_basis_guard_and_fragment_carry():
         )
 
 
-def test_unavailable_pipeline_and_opaque_topology(monkeypatch, capsys):
+def test_unavailable_pipeline_and_opaque_topology(monkeypatch, capsys, tmp_path):
     import enerzyme.models.pipeline as pipeline_module
 
     def missing(*args, **kwargs):
@@ -220,6 +220,16 @@ def test_unavailable_pipeline_and_opaque_topology(monkeypatch, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["unavailable_pipeline"] == "missing optional layer"
     assert result["source"] == "recipe_only" and result["status"] == "unknown"
+
+    # Missing optional layers cannot make two Core definitions unambiguous.
+    doc = load_recipe(CONFIG / "recipe_esen.yaml")
+    doc["Modelhub"]["internal_FFs"]["FF01"]["layers"] = [{"name": "Core"}] * 2
+    path = tmp_path / "ambiguous.json"
+    path.write_text(json.dumps(doc))
+    with pytest.raises(SystemExit) as exc:
+        main([str(path), "--continuity"])
+    assert exc.value.code == 2
+    assert "exactly one Core" in capsys.readouterr().err
     assert explain_continuity(object())["status"] == "unknown"
     with pytest.raises(ValueError, match="missing recipe fields"):
         explain_continuity({})

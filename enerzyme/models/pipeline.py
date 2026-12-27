@@ -49,6 +49,10 @@ def build_model(
 
     Core, default_build_params, default_layer_params = get_ff_core(architecture)
     preset = get_architecture(architecture).name
+    if preset == "recipe":
+        from .mp.recipe.ir import check_recipe_placement
+
+        check_recipe_placement(dict(build_params=build_params, layers=layer_params))
     if build_params is None:
         build_params = default_build_params
     elif preset != "recipe" and build_params and build_params.keys() <= _EXECUTION_SETTINGS:

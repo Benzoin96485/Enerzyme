@@ -830,6 +830,18 @@ def test_paired_fits_retain_budget_failures_and_block_incomplete_comparisons(tmp
     assert not summarize(pairs, [metric])["summary"]
 
 
+def test_modelhub_shared_instructions_match_training_loader():
+    from enerzyme.utils.config_handler import YamlHandler
+
+    path = Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_painn.yaml"
+    loaded = YamlHandler(str(path)).read_yaml()
+    direct, training = [assess(cfg, init_seed=113)["model"] for cfg in (path, loaded)]
+    # One YAML alias supplies the instructions of multiple independent blocks.
+    assert direct["config_sha256"] != training["config_sha256"]
+    for field in ("definition_sha256", "program_sha256", "options_sha256", "tensors_sha256"):
+        assert direct[field] == training[field]
+
+
 def test_modelhub_recipe_accepts_training_metadata_and_rejects_duplicate_operations(tmp_path):
     from textwrap import indent
 

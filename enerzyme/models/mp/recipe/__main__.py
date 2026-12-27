@@ -94,15 +94,9 @@ def _continuity_report(spec, entry, args):
         # Still inspect an inline program if an optional embedding is unavailable.
         if entry["architecture"] != "recipe":
             raise ValueError(str(error)) from error
-        from ...presets.recipe import resolve_recipe
+        from ...presets.recipe import inline_recipe
 
-        params = entry["build_params"].copy()
-        for layer in entry.get("layers") or ():
-            if layer["name"] == "Core":
-                params.update(layer.get("params", {}))
-        keys = ("dim_embedding", "num_rbf", "cutoff_sr", "recipe", "shallow_ensemble_size")
-        source = resolve_recipe(**{k: params[k] for k in keys if k in params})
-        report = explain_continuity(source, **options)
+        report = explain_continuity(inline_recipe(entry), **options)
         report.update(source="recipe_only", unavailable_pipeline=str(error))
         if "design" in report:
             report["design"]["candidate"] = None

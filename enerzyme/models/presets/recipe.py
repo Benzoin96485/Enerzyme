@@ -140,6 +140,24 @@ def recipe(
     return build_recipe(spec, optimize=optimize, fuse_edges=fuse_edges, use_cartesian=use_cartesian)
 
 
+def inline_recipe(entry):
+    """Use the effective Core settings for checks without the optional layers."""
+    params = entry["build_params"]
+    if entry.get("layers") is not None:
+        layers = entry["layers"]
+        if not isinstance(layers, list) or not all(isinstance(layer, dict) for layer in layers):
+            raise ValueError("expected a list of Modelhub layers")
+        cores = [layer.get("params", {}) for layer in layers if layer.get("name") == "Core"]
+        if len(cores) != 1 or not isinstance(cores[0], dict):
+            raise ValueError("recipe inspection needs exactly one Core with mapping parameters")
+        params = {**params, **cores[0]}
+    for field in ("dim_embedding", "num_rbf", "cutoff_sr"):
+        if field not in params:
+            raise ValueError(f"missing Core parameter {field}")
+    return resolve_recipe(params["dim_embedding"], params["num_rbf"], params["cutoff_sr"],
+                          params.get("recipe"), params.get("shallow_ensemble_size"))
+
+
 def resolve_recipe(dim_embedding, num_rbf, cutoff_sr, recipe=None, shallow_ensemble_size=None):
     """Resolve the Core source without allocating weights or compiling a graph."""
     sizes = {"channels": dim_embedding, "num_rbf": num_rbf, "cutoff": cutoff_sr}

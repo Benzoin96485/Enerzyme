@@ -119,6 +119,14 @@ class ModelHub:
             new_trainer_config = model_params.get('Trainer', None)
             new_metric_config = model_params.get('Metric', None)
             if model_params['active']:
+                # The launcher accepts additional training options and would
+                # otherwise swallow a recipe placed alongside build_params.
+                from .presets import get_architecture
+
+                if get_architecture(model_params["architecture"]).name == "recipe":
+                    from .mp.recipe.ir import check_recipe_placement
+
+                    check_recipe_placement(model_params, model_id)
                 if new_trainer_config is None and new_metric_config is None:
                     trainer = self.default_trainer
                 else:

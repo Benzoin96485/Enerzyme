@@ -75,6 +75,63 @@ def test_painn_counterexample_identifies_the_mutated_layer():
         require_symmetry(report, "E(3)")
 
 
+@pytest.mark.parametrize("name", ["recipe", "recipe_v1", "Recipe_V2"])
+def test_source_proof_selects_the_same_external_override_as_training(name, tmp_path, capsys):
+    from enerzyme.models.presets.recipe import _standalone_params
+
+    def entry(source):
+        spec = load_recipe(CONFIG / f"recipes/{source}.yaml")
+        return dict(architecture=name, build_params=_standalone_params(spec))
+
+    current = entry("chiral_moment")
+    doc = dict(Modelhub=dict(internal_FFs=dict(FF01=entry("vector")), external_FFs=dict(FF01=current)))
+    for source in (current, doc):
+        with pytest.raises(ValueError, match="inversion violated.*matrix_product"):
+            require_symmetry(analyze_symmetry(source), "E(3)")
+    path = tmp_path / "inline.json"
+    path.write_text(json.dumps(doc))
+    with pytest.raises(SystemExit) as exc:
+        main([str(path), "--require-symmetry", "E(3)"])
+    assert exc.value.code == 2
+    assert "inversion violated" in capsys.readouterr().err
+
+
+def test_misplaced_recipe_does_not_certify_the_default():
+    from addict import Dict
+    from enerzyme.models.modelhub import ModelHub
+    from enerzyme.models.pipeline import build_model
+    from enerzyme import assess
+    from enerzyme.models.mp.recipe.ir import modelhub_entry
+    from enerzyme.models.presets.recipe import _standalone_params, default_layers
+
+    spec = load_recipe(CONFIG / "recipes/vector.yaml")
+    params = _standalone_params(spec)
+    params.pop("recipe")
+    entry = dict(architecture="recipe", build_params=params)
+    layers = default_layers(spec)
+    core = next(layer for layer in layers if layer["name"] == "Core")
+    core["recipe"] = spec
+    for bad in (dict(entry, recipe=spec), dict(entry, build_params={**params, **spec}),
+                dict(entry, build_params=dict(params, recipe=spec, schedule=["propagate"])),
+                dict(entry, layers=layers)):
+        doc = dict(Modelhub=dict(internal_FFs=dict(FF01=bad)))
+        for check in (assess, analyze_symmetry):
+            for source in (doc, bad):
+                with pytest.raises(ValueError, match="build_params.recipe or Core.params.recipe"):
+                    check(source)
+        with pytest.raises(ValueError, match="build_params.recipe or Core.params.recipe"):
+            ModelHub._init_models(None, internal_FFs={"FF01": Dict(bad, active=True, suffix=None)})
+        if "recipe" not in bad:
+            with pytest.raises(ValueError, match="build_params.recipe or Core.params.recipe"):
+                build_model("recipe_v1", bad.get("layers"), bad.get("build_params"))
+
+    # Deliberately choosing the default program remains supported.
+    assert analyze_symmetry(entry)["steps"]
+    assert analyze_symmetry({"architecture": "recipe_v1"})["steps"]
+    custom = dict(architecture="user_preset", build_params=dict(schedule=[0], schema=7))
+    assert modelhub_entry(custom, allow_named=True) == custom
+
+
 def test_chiral_volume_and_component_norm_fail_different_obligations():
     signed = analyze_symmetry(load_recipe(CONFIG / "recipes/chiral_moment.yaml"))
     assert signed["representations"]["matrix"]["inversion"] == "transpose"

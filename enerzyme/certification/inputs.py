@@ -221,6 +221,7 @@ def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights,
 
     from ..models.pipeline import build_model
     from ..models.presets import get_architecture
+    from ..utils.config_handler import addict2dict
 
     if (init_seed is None) == (checkpoint is None):
         raise ValueError("Provide exactly one of checkpoint and init_seed.")
@@ -235,8 +236,6 @@ def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights,
     if isinstance(source, dict) and type(source) is not dict:
         # The training YAML reader returns nested addict.Dict instances.
         # Normalize them before construction and source fingerprinting.
-        from ..utils.config_handler import addict2dict
-
         source = addict2dict(source)
     from ..models.presets.recipe import resolve_pipeline
 
@@ -254,7 +253,10 @@ def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights,
     if isinstance(source, dict) or Path(source).is_file():
         import yaml
 
-        definition = sha256(yaml.safe_dump([name, layers, params], sort_keys=True).encode()).hexdigest()
+        # Training expands YAML anchors into separate objects. Fingerprint
+        # the selected values, independent of container identity and aliases.
+        selected = addict2dict([name, layers, params])
+        definition = sha256(yaml.safe_dump(selected, sort_keys=True).encode()).hexdigest()
     with _construction(105 if init_seed is None else init_seed):
         model = build_model(name, layers, params, verbose=0)
     label = f"untrained, seed {init_seed}"

@@ -129,14 +129,28 @@ def load_recipe(path):
     return yaml.load(Path(path).read_text(encoding="utf8"), Loader=_Loader)
 
 
+def check_recipe_placement(entry, ff_id="recipe"):
+    """Catch an ignored program before the default Core can be selected."""
+    scopes = [(entry, "build_params")]
+    if isinstance(entry.get("layers"), (list, tuple)):
+        scopes.extend((layer, "params") for layer in entry["layers"]
+                      if isinstance(layer, dict) and layer.get("name") == "Core")
+    for owner, key in scopes:
+        options = owner.get(key)
+        fields = owner.keys() | (options.keys() if isinstance(options, dict) else set())
+        _require("recipe" not in owner and not {"schema", "blocks", "schedule"}.intersection(fields),
+                 f"Place the inline program under build_params.recipe or Core.params.recipe at {ff_id}.")
+
+
 def modelhub_entry(config, ff_id="FF01", *, allow_named=False):
     """Select a Modelhub pipeline, or return None for a standalone program.
 
     Recipe template consumers require an inline recipe. Inspection and
     calibration also accept ordinary presets, including omitted defaults.
     """
-    if (allow_named and isinstance(config, dict) and "architecture" in config
-            and set(config) <= {"architecture", "layers", "build_params", "active", "suffix", "loss"}):
+    if (isinstance(config, dict) and "architecture" in config
+            and set(config) <= {"architecture", "layers", "build_params", "active", "suffix", "loss",
+                                "recipe", "schema", "blocks", "schedule"}):
         # A single, self-contained layer stack has no other IDs.
         config = {"Modelhub": {"internal_FFs": {"FF01": config}}}
     if not isinstance(config, dict) or "Modelhub" not in config:
@@ -145,11 +159,8 @@ def modelhub_entry(config, ff_id="FF01", *, allow_named=False):
     hub = config["Modelhub"]
     _require(isinstance(hub, dict), "Modelhub must be a mapping")
     try:
-        fields = hub.get("internal_FFs", {})
-        if allow_named:
-            # Match ModelHub._init_models, including older configurations
-            # listing built-in presets under external_FFs.
-            fields = {**fields, **hub.get("external_FFs", {})}
+        # Source-only proofs must inspect the same ID as ModelHub._init_models.
+        fields = {**hub.get("internal_FFs", {}), **hub.get("external_FFs", {})}
         entry = fields[ff_id]
     except (KeyError, TypeError) as error:
         raise ValueError(f"expected Modelhub force field {ff_id!r} (select an ID with --ff)") from error
@@ -159,14 +170,20 @@ def modelhub_entry(config, ff_id="FF01", *, allow_named=False):
     )
     # The preset registry is case-insensitive. Match it before deciding
     # which scalar resolver and required fields apply to this entry.
-    recipe = entry["architecture"].lower() == "recipe"
+    from ...presets import get_architecture
+
+    recipe = entry["architecture"].lower() in ("recipe", *get_architecture("recipe").aliases)
     if allow_named and not recipe:
         return entry
-    _require(
-        recipe and isinstance(entry.get("build_params"), dict),
-        f"expected a Modelhub recipe pipeline with build_params at {ff_id}",
-    )
-    return dict(entry, architecture="recipe")
+    _require(recipe, f"expected a Modelhub recipe pipeline at {ff_id}")
+    check_recipe_placement(entry, ff_id)
+    params = entry.get("build_params")
+    if params is None:
+        from ...presets.recipe import DEFAULT_BUILD_PARAMS
+
+        params = DEFAULT_BUILD_PARAMS.copy()
+    _require(isinstance(params, dict), f"expected Modelhub build_params at {ff_id}")
+    return dict(entry, architecture="recipe", build_params=params)
 
 
 def load_model_document(path, ff_id="FF01"):

@@ -370,8 +370,21 @@ the in-memory program and its options. These fingerprints catch common
 mix-ups and do not compare arbitrary Python source or closures.
 For a Modelhub file the comparison checks the selected force field's
 architecture, layers and build parameters, including nested settings
-and YAML aliases. Changing only the trainer seed leaves this definition
-unchanged. ``model.config_sha256`` still identifies the full document.
+after expanding YAML aliases. Thus a path and the training loader's
+copy of the same anchored PaiNN definition agree. Regenerate reports
+created before alias expansion if these differ. Changing only the trainer
+seed leaves this definition unchanged. ``model.config_sha256`` still
+identifies the full document. As in training, ``external_FFs`` takes
+precedence over ``internal_FFs`` for the same ID. Check the selected
+schedule before interpreting a symmetry verdict.
+
+For ``architecture: recipe``, put the program inside
+``build_params.recipe`` or the Core layer's ``params.recipe``.
+For example, the ``schedule`` key belongs alongside ``blocks`` inside
+that program. A misplaced schedule used to change the configuration
+fingerprint while leaving the active layers unchanged. Omitting the
+whole program intentionally selects the built-in hybrid. Use the
+same nesting for the ``recipe_v1`` and ``recipe_v2`` aliases.
 Comparisons with an older report lacking ``model.definition_sha256``
 still require the same document within a design.
 
