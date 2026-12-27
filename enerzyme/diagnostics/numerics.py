@@ -14,13 +14,12 @@ import numpy as np
 import torch
 
 from enerzyme.models.mp.calibration import (
-    DisconnectedLoss,
     _copy_model,
     _double_snapshot,
-    _loss_terms,
+    _force_step,
     _snapshot,
     _step_fields,
-    _stress,
+    _split_labels,
     _validate_stress_batch,
     compare_snapshots as compare,
 )
@@ -77,20 +76,10 @@ def _objective(model, batch, loss, stress):
 
 
 def _evaluate(model, batch, loss, stress, *, promote=False):
-    fields = _step_fields(batch, stress, promote=promote)
+    inputs, _ = _split_labels(batch, None)
+    fields = _step_fields(inputs, stress, promote=promote)
     model.zero_grad(set_to_none=True)
-    out = model(fields)
-    if not {"E", "Fa"}.issubset(out):
-        raise ValueError("diagnostics require both energy and force outputs")
-    if stress:
-        out = dict(out, stress=_stress(fields, out, model.training))
-    if model.training:
-        parts = _loss_terms(out, stress, "mean", None)
-        objective = sum(parts.values()) if loss == "joint" else parts[_TERMS[loss]]
-        if not objective.requires_grad:
-            raise DisconnectedLoss(objective)
-        objective.backward()
-        out = dict(out, _training_loss=objective.detach())
+    out = _force_step(model, fields, stress, component=_TERMS.get(loss))
     return _snapshot(model, out)
 
 

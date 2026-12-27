@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import torch
 from torch.fx.node import map_aggregate
 
+from ....layers.gradient import energy_force_outputs
 from . import choices
 from .trace import _replay_difference, _Verify, capture_aten, checked_result, lift
 
@@ -199,7 +200,7 @@ class TraceControl:
         return [order[self.layout[id(data)]] for data in graphs]
 
     def _build(self, data):
-        from ..precision_report import _energy_forces, _prepare
+        from ..precision_report import _prepare
 
         # Random poses use a matrix product which can change input strides.
         # Capture the identity through the same preparation as those poses.
@@ -210,7 +211,7 @@ class TraceControl:
 
         def run(*tensors):
             out = self.model(dict(fixed, **dict(zip(keys, tensors, strict=True))))
-            return _energy_forces(out, inputs["Ra"].shape)
+            return energy_force_outputs(out, inputs["Ra"].shape)
 
         def arguments():
             return tuple(inputs[k].detach().clone().requires_grad_(k == "Ra") for k in keys)
@@ -247,7 +248,6 @@ class TraceControl:
                                   "Check JIT warm-up, custom kernels, branch changes or nondeterminism.")
 
     def compare(self, data, inputs):
-        from ..precision_report import _energy_forces
 
         signature = self.layout[id(data)] if self.layout else _signature(data)
         if signature not in self.cache:
@@ -259,7 +259,7 @@ class TraceControl:
         program = self.cache[signature]
         args = [inputs[k].detach().clone() for k in program.keys]
         out = self.model(inputs)
-        actual = _energy_forces(out, data["Ra"].shape)
+        actual = energy_force_outputs(out, data["Ra"].shape)
         with torch.no_grad():
             try:
                 result, *current, labels = program.low(*(x.clone() for x in args))

@@ -11,6 +11,7 @@ from math import inf, isfinite
 import torch
 
 from .....certification._dyadic import lower_float, upper_float
+from ....layers.gradient import energy_force_outputs
 
 
 class _ReportOverflow(ValueError):
@@ -64,13 +65,12 @@ def _check_observation(interval, result):
 
 
 def _capture(model, data):
-    from ..precision_report import _energy_forces
     from .choices import fix_choices
     from .trace import _replay_difference, capture_aten
 
     def evaluate(x):
         out = model(dict(data, Ra=x))
-        return _energy_forces(out, data["Ra"].shape, data.get("N"))
+        return energy_force_outputs(out, data["Ra"].shape, data.get("N"), segment=data.get("batch_seg"))
 
     x = data["Ra"].detach().clone().requires_grad_()
     actual = tuple(t.detach().clone() for t in evaluate(x))

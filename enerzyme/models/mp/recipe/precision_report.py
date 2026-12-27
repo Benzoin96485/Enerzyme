@@ -1,6 +1,5 @@
 """Separate pointwise arithmetic, random-rotation risk and device observations."""
 
-from collections.abc import Mapping
 from contextlib import contextmanager
 import math
 import random
@@ -9,6 +8,7 @@ import numpy as np
 import torch
 
 from ....certification._dyadic import DISTANCE_RULE, distance_upper
+from ...layers.gradient import energy_force_outputs
 from ..precision_identity import numerical_target
 from ..precision_tables import _control_double, _widen
 from .roundoff import analyze_roundoff
@@ -97,27 +97,8 @@ class NonfinitePrediction(ValueError):
         super().__init__(f"Non-finite {field} prediction at flat index {index}.")
 
 
-def _energy_forces(out, positions, counts=None):
-    """Reject missing or partial outputs before tracing or computing error norms."""
-    from ..ops.scatter import batch_size_from_counts
-
-    if not isinstance(out, Mapping) or not all(torch.is_tensor(out.get(k)) for k in ("E", "Fa")):
-        raise ValueError("Expected E and Fa tensor outputs.")
-    e, f = out["E"], out["Fa"]
-    structures = batch_size_from_counts(counts)
-    if structures is None:
-        structures = 1
-    single = f.shape == positions and (e.shape in ((structures,), (structures, 1))
-                                       or (structures == 1 and e.ndim == 0))
-    ensemble = (e.ndim == 2 and e.shape[0] == structures and e.shape[1]
-                and f.shape == (*positions, e.shape[1]))
-    if not structures or not f.numel() or not (single or ensemble):
-        raise ValueError("Expected one molecular energy and one force vector per atom per member.")
-    return e, f
-
-
 def _aligned(out, positions, q, *, require_double=False):
-    e, f = _energy_forces(out, positions)
+    e, f = energy_force_outputs(out, positions)
     if require_double and any(t.dtype != torch.float64 for t in (e, f)):
         raise ValueError("The promoted control must produce FP64 energies and forces.")
     e, f = (t.detach().cpu().double() for t in (e, f))

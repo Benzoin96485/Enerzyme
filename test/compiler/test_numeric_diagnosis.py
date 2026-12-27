@@ -45,7 +45,10 @@ def test_training_control_keeps_rebuilt_tables_at_the_stored_values(channel_mixi
     model.add_module("extra", net)
     result = diagnose(model, batch, "project_uvw", fp64_anchor=True)
     assert "extra.table" in result["float64_controls"]["restored"]
-    assert conditioning(net.eval(), batch)["outputs"]["E"]["norm"] == net.table.item()
+    with pytest.raises(ValueError, match="per atom per member"):
+        conditioning(net.eval(), batch)  # a single energy for three molecules
+    single = make_batch(random_molecules(31, [4]), torch.float32)
+    assert conditioning(net.eval(), single)["outputs"]["E"]["norm"] == net.table.item()
 
 
 def test_locate_small_gradient_hidden_by_tensor_peak():
@@ -100,6 +103,20 @@ def channel_mixing():
     batch = make_batch(random_molecules(31, [4, 3, 1]), torch.float32)
     batch["Ra"] = batch["Ra"].detach()
     return model, batch
+
+
+def test_output_contract_allows_packed_ensembles_and_checks_precision():
+    from enerzyme.models.layers.gradient import energy_force_outputs
+
+    data = make_batch(random_molecules(31, [4, 3]), torch.float32)
+    shape = data["Ra"].shape
+    good = {"E": torch.ones(2, 3), "Fa": torch.ones(*shape, 3)}
+    for counts in ([4, 3], 7, None):
+        energy_force_outputs(good, shape, counts, segment=data["batch_seg"])
+    with pytest.raises(ValueError, match="per atom per member"):
+        energy_force_outputs(dict(good, Fa=good["Fa"][..., :1]), shape, data["N"])
+    with pytest.raises(ValueError, match="floating-point"):
+        energy_force_outputs(dict(good, E=good["E"].int()), shape, data["N"])
 
 
 def test_recipe_diagnostics_preserve_model_batch_and_rng(channel_mixing):

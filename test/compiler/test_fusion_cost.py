@@ -696,7 +696,31 @@ def test_default_zero_targets_never_supply_missing_predictions(training):
     for check in (calibrate_layers, compile_precision):
         with pytest.raises(ValueError, match="energy and force outputs"):
             check(net, data, max_variants=1)
+    from enerzyme.diagnostics.numerics import conditioning, diagnose
+
+    for check, options in ((diagnose, dict(operation="indexed_cg")), (conditioning, {})):
+        with pytest.raises(ValueError, match="energy and force outputs"):
+            check(net, data, **options)
     assert data["Fa"].eq(42).all()
+
+
+@pytest.mark.parametrize("field", ["E", "Fa"])
+def test_calibration_cannot_check_only_the_first_structure(field):
+    from enerzyme.diagnostics.numerics import diagnose
+    from enerzyme.models.mp.precision import compile_precision
+
+    model = _indexed_replay().eval()
+    data = make_batch(random_molecules(30, [3, 4]), torch.float32)
+
+    def first(module, args, out):
+        return dict(out, **{field: out[field][:(1 if field == "E" else 3)]})
+
+    with model.register_forward_hook(first):
+        for check in (calibrate_layers, compile_precision):
+            with pytest.raises(ValueError, match="per atom per member"):
+                check(model, data, max_variants=1)
+        with pytest.raises(ValueError, match="per atom per member"):
+            diagnose(model, data, "indexed_cg")
 
 
 def test_calibration_validates_loss_on_each_graph_and_at_execution_precision():

@@ -1,8 +1,32 @@
+from collections.abc import Mapping
+
 import torch
 from torch import Tensor
 from torch.autograd import grad
 from ._base_layer import BaseFFCore, BaseFFLayer
 from .reduce import ShallowEnsembleReduceLayer
+
+
+def energy_force_outputs(out, positions, counts=None, *, segment=None):
+    """Reject missing or partial outputs before tracing or computing error norms."""
+    from ..mp.ops.scatter import batch_size_from_counts
+
+    if not isinstance(out, Mapping) or not all(
+            torch.is_tensor(out.get(k)) and out[k].is_floating_point() for k in ("E", "Fa")):
+        raise ValueError("Expected E and Fa tensor predictions with floating-point energy and force outputs.")
+    e, f = out["E"], out["Fa"]
+    structures = batch_size_from_counts(counts)
+    if structures is None:
+        # A scalar N can be the total atom count of a packed batch.
+        # A vector of counts avoids reading segment IDs on the device.
+        structures = int(segment.max()) + 1 if segment is not None and len(segment) else 1
+    single = f.shape == positions and (e.shape in ((structures,), (structures, 1))
+                                       or (structures == 1 and e.ndim == 0))
+    ensemble = (e.ndim == 2 and e.shape[0] == structures and e.shape[1]
+                and f.shape == (*positions, e.shape[1]))
+    if not structures or not f.numel() or not (single or ensemble):
+        raise ValueError("Expected one molecular energy and one force vector per atom per member.")
+    return e, f
 
 
 def _terminal_force(model, trailing=0):

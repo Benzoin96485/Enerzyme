@@ -8,6 +8,7 @@ from time import perf_counter
 
 import torch
 
+from ..layers.gradient import energy_force_outputs
 from .fusion import compile_layers
 from .nn.guards import FrozenState, rebind_frozen_state
 from .precision_tables import _control_double
@@ -189,15 +190,19 @@ class DisconnectedLoss(ValueError):
         super().__init__("The training loss is disconnected from all trainable parameters and inputs.")
 
 
-def _force_step(net, fields, stress, reduction="mean", *, before_backward=None, targets=None):
+def _force_step(net, fields, stress, reduction="mean", *, before_backward=None, targets=None, component=None):
+    positions, counts, segment = fields["Ra"].shape, fields.get("N"), fields.get("batch_seg")
     out = _stress_output(net, fields) if stress else net(fields)
-    if not torch.is_tensor(out.get("E")) or not torch.is_tensor(out.get("Fa")):
-        raise ValueError("Calibration requires a model with energy and force outputs")
+    energy_force_outputs(out, positions, counts, segment=segment)
     if net.training:
-        parts = iter(_loss_terms(out, stress, reduction, targets).values())
-        loss = next(parts)
-        for component in parts:
-            loss = loss + component
+        parts = _loss_terms(out, stress, reduction, targets)
+        if component is None:
+            values = iter(parts.values())
+            loss = next(values)
+            for value in values:
+                loss = loss + value
+        else:
+            loss = parts[component]
         if not loss.requires_grad:
             raise DisconnectedLoss(loss)
         if before_backward is not None:
