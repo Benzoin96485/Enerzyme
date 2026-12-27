@@ -34,6 +34,55 @@ def test_md_swish_coordinate_derivatives_and_training(device, dtype):
     assert all(g.abs().sum() > 0 for g in grads)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_swish_saturation_preserves_finite_adjoints(monkeypatch, device, dtype):
+    from enerzyme.models.mp.nn import md_kernels as kernels
+
+    if device == "cpu":
+        # Exercise the differentiable backward even without a CUDA compiler.
+        def ordinary(x, a, b):
+            return a * x * (b * x).sigmoid()
+
+        monkeypatch.setattr(kernels, "_swish_kernels", lambda: (ordinary,))
+    huge = 1e20 if dtype == torch.float32 else 1e160
+    args = dict(dtype=dtype, device=device, requires_grad=True)
+    x = torch.tensor([[huge, huge]], **args)
+    a = torch.tensor([1., 1. / huge], **args)
+    b = torch.tensor([1., huge], **args)
+    first = kernels._FusedSwish.apply(x, a, b) if device == "cpu" else kernels.md_swish(x, a, b)
+    expected = a * x * (b * x).sigmoid()
+    reference = torch.autograd.grad(expected.sum(), (x, a, b))
+    assert all(t.isfinite().all() for t in reference)
+    for create_graph in (False, True):
+        actual = torch.autograd.grad(first.sum(), (x, a, b), retain_graph=True, create_graph=create_graph)
+        torch.testing.assert_close(actual, reference, atol=0, rtol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA scaled Swish kernels")
+def test_swish_batched_cotangents_and_input_broadcast(monkeypatch):
+    from enerzyme.models.mp.nn import md_kernels as kernels
+
+    act = Swish(16).cuda().double().eval()
+    x = torch.randn(7, 16, device="cuda", dtype=torch.double, requires_grad=True)
+    probes = torch.randn(3, 7, 16, device=x.device, dtype=x.dtype)
+    with md_inference_kernels():
+        actual = act(x)
+    # A legacy batched VJP can enter well after an ordinary forward.
+    def deferred(y):
+        return torch.autograd.grad(y, (x, act.alpha, act.beta), probes, is_grads_batched=True)
+
+    def unexpected():
+        raise AssertionError("Jiterator cannot consume a batched gradient or reduce an expanded input")
+
+    monkeypatch.setattr(kernels, "_swish_kernels", unexpected)
+    with md_inference_kernels(False):
+        torch.testing.assert_close(deferred(actual), deferred(act(x)))
+        reference = act(x[:, :1])
+    with md_inference_kernels():
+        torch.testing.assert_close(act(x[:, :1]), reference, atol=0, rtol=0)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA local message kernels")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_md_sorted_messages_first_and_second_derivatives(dtype):

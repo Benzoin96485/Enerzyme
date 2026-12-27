@@ -246,20 +246,26 @@ def _swish_kernels():
         template <typename T> T scaled_swish(T x, T a, T b) {
             return (a * x) * (T(1) / (T(1) + exp(-(b * x))));
         }""")
+    # Match sigmoid_backward and keep both products rounded before
+    # addition. Contracting one as an FMA can erase a cancellation.
+    derivative = """
+            T s = T(1) / (T(1) + exp(-(b * x)));
+            T u = g * s;
+            T v = (g * (a * x)) * (T(1) - s) * s;
+            T h = sizeof(T) == 4 ? T(__fadd_rn(u * a, v * b)) : T(__dadd_rn(u * a, v * b));
+    """
     backward = make_kernel("""
         template <typename T> T scaled_swish_grad(T g, T x, T a, T b) {
-            T z = b * x;
-            T s = T(1) / (T(1) + exp(-z));
-            return g * a * s * (T(1) + z * (T(1) - s));
+        """ + derivative + """
+            return h;
         }""")
     backward_all = make_multi("""
         template <typename T> void scaled_swish_full_grad(T g, T x, T a, T b,
                                                          T& dx, T& da, T& db) {
-            T z = b * x;
-            T s = T(1) / (T(1) + exp(-z));
-            dx = g * a * s * (T(1) + z * (T(1) - s));
-            da = g * x * s;
-            db = da * a * x * (T(1) - s);
+        """ + derivative + """
+            dx = h;
+            da = u * x;
+            db = v * x;
         }""", num_outputs=3)
     return forward, backward, backward_all
 
@@ -279,23 +285,36 @@ class _FusedSwish(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad):
         x, alpha, beta = ctx.saved_tensors
-        if not torch.is_grad_enabled() and x.device not in _nvrtc_unavailable:
+        nx, na, nb = ctx.needs_input_grad
+        if (not torch.is_grad_enabled() and _cuda_enabled(grad) and not grad.is_neg()
+                and x.device not in _nvrtc_unavailable):
             try:
-                if not any(ctx.needs_input_grad[1:]):
+                if not (na or nb):
                     return _swish_kernels()[1](grad, x, alpha, beta), None, None
-                return tuple(_swish_kernels()[2](grad, x, alpha, beta))
+                dx, da, db = _swish_kernels()[2](grad, x, alpha, beta)
+                return dx if nx else None, da if na else None, db if nb else None
             except RuntimeError as error:
                 if not compiler_unavailable(error):
                     raise
                 _nvrtc_unavailable.add(x.device)
-        z = beta * x
-        s = torch.sigmoid(z)
-        da = grad * x * s
-        return grad * alpha * s * (1 + z * (1 - s)), da, da * alpha * x * (1 - s)
+        # Rebuild in the order of the original graph for higher derivatives.
+        # Multiplying two large x values before (1-s) can give inf * 0.
+        ax = alpha * x if nx or nb else None
+        s = (beta * x).sigmoid()
+        u = grad * s if nx or na else None
+        v = torch.ops.aten.sigmoid_backward(grad * ax, s) if nx or nb else None
+        return u * alpha + v * beta if nx else None, u * x if na else None, v * x if nb else None
 
 
-def md_swish(x, alpha, beta):
-    if x.device not in _nvrtc_unavailable and alpha.dtype == x.dtype == beta.dtype:
+def try_md_swish(x, alpha, beta):
+    # When x itself broadcasts, the reference reduces the two contributions
+    # to dx separately. A single fused sum has a different rounding order.
+    if (_cuda_enabled(x) and x.device not in _nvrtc_unavailable and alpha.dtype == x.dtype == beta.dtype
+            and x.ndim and alpha.ndim == 1 and alpha.shape == beta.shape
+            and len(alpha) in (1, x.shape[-1]) and x.device == alpha.device == beta.device
+            and not (x.is_neg() or alpha.is_neg() or beta.is_neg())
+            and not (torch._C._functorch.is_legacy_batchedtensor(alpha)
+                     or torch._C._functorch.is_legacy_batchedtensor(beta))):
         if _swish_kernels() is not None:
             try:
                 return _FusedSwish.apply(x, alpha, beta)
@@ -303,4 +322,8 @@ def md_swish(x, alpha, beta):
                 if not compiler_unavailable(error):
                     raise
                 _nvrtc_unavailable.add(x.device)
-    return alpha * x * torch.sigmoid(beta * x)
+
+
+def md_swish(x, alpha, beta):
+    y = try_md_swish(x, alpha, beta)
+    return y if y is not None else alpha * x * torch.sigmoid(beta * x)
