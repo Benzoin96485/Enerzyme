@@ -18,6 +18,7 @@ from ..ops.attention import head_dot, sparse_head_dot, sparse_weighted_sum
 from ..ops.cartesian_messages import _harmonic
 from ..ops.csr import FrozenCSR
 from ..ops.scatter import gather_sender, scatter_sum
+from .cubic import FrozenCubic, pack_cubics
 
 
 class FrozenProjection(nn.Module):
@@ -56,9 +57,9 @@ def _reject_reload(*args):
 def _read_only_projections(model):
     # Nonpersistent packs cannot be restored by copying a state dict.
     # Reject before any partial load, without polling weights on each step.
-    if any(isinstance(m, FrozenProjection) for m in model.modules()):
+    if any(isinstance(m, (FrozenProjection, FrozenCubic)) for m in model.modules()):
         for m in model.modules():
-            if m is model or isinstance(m, (fx.GraphModule, nn.Linear)):
+            if m is model or isinstance(m, (fx.GraphModule, nn.Linear, FrozenCubic)):
                 m.register_load_state_dict_pre_hook(_reject_reload)
     return model
 
@@ -446,6 +447,7 @@ def specialize(result, layout, *, owner=None, sparse=None):
         ):
             raise ValueError("fixed graph optimization requires a functional recipe")
     rewrites = _pack(result, owner)
+    rewrites.extend(pack_cubics(result))
     rewrites.extend(_sparse(result, sparse if sparse is not None else _Sparse(layout)))
     result.graph.eliminate_dead_code()
     if isinstance(sparse, fx.Node) and not sparse.users:

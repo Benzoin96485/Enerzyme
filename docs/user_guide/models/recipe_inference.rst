@@ -53,6 +53,8 @@ The ``fixed_ops`` list shows what the compiler selected for each block.
   directly. ET and ViSNet both use this form. The unfiltered
   ``head_dot`` and ``weighted_sum`` also apply to the standalone
   :download:`sparse attention example <../../../enerzyme/config/recipes/sparse_attention.yaml>`.
+* ``cubic`` combines two channelwise tensor products of a common
+  input and reuses their Jacobian for forces. See :ref:`recipe-cubic`.
 * ``sum`` reduces incoming edge values. The sparse index handles
   unsorted receivers without changing the order of the edge features.
 
@@ -125,6 +127,69 @@ that candidate on your own batch using :ref:`recipe-bound-search`.
 This version reads the current weights on every call and preserves
 which branches receive a gradient.
 
+
+.. _recipe-cubic:
+
+Reuse a cubic Jacobian for forces
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In the :download:`cluster correlation example <../../../enerzyme/config/recipes/cluster_correlation.yaml>`,
+one channel of ``features`` supplies all three factors in
+:math:`y=Q(P(x,x),x)`. Let :math:`P_{mij}` and :math:`Q_{dmk}` be
+the two frozen bilinear maps, including their path normalizations and
+coupling coefficients. Evaluating each map on basis vectors gives
+
+.. math::
+
+   T_{dijk} = \sum_m Q_{dmk}P_{mij},\qquad
+   y_d = \sum_{ijk} T_{dijk} x_i x_j x_k.
+
+The coefficient tensor need not be symmetric. Differentiation gives
+
+.. math::
+
+   J_{di} = \sum_{jk}
+      (T_{dijk} + T_{djik} + T_{djki}) x_j x_k,\qquad
+   y = Jx/3,\qquad \bar{x} = J^\mathsf{T}\bar{y}.
+
+The factor of three follows from homogeneity. The compiler combines
+equal monomials :math:`x_j x_k` and :math:`x_k x_j` and removes exact
+zero rows and columns of the coefficient matrix. One matrix product
+then gives the active entries of :math:`J`. An ordinary force evaluation
+reuses this tensor. A differentiable backward rebuilds its dependence on
+:math:`x` before taking a second derivative.
+
+Try the snapshot from a checkout. The example uses untrained weights.
+
+.. code-block:: python
+
+   import torch
+   from enerzyme.certification import load_model
+   from enerzyme.models.mp.recipe import freeze_recipe
+
+   model = load_model(
+       "enerzyme/config/recipes/cluster_correlation.yaml",
+       dtype=torch.float64, init_seed=105,
+   ).eval()
+   frozen = freeze_recipe(model)
+   print(frozen.blocks[0].fn.fixed_ops)
+
+The match depends on data flow. The first output must feed only the
+second call, and all three arguments must refer to the same original
+tensor. Both operators must have unweighted ``uuu`` paths, identical
+channel multiplicities and traceable unmodified e3nn kernels. Dynamic
+weights, other consumers and incompatible layouts keep their original
+calls. This optimization targets small coefficient tables in eager
+FP64 on CPU. It caps the size of the basis probes and the per-call
+Jacobian. Check ``fixed_ops`` for the plan, then measure a typical batch.
+
+In a single-threaded test on packed pairs of 14, 48 or 160 atoms,
+the ordinary-to-snapshot median paired time ratios for energy and
+forces ranged from 1.26 to 1.48 after warmup. The packed constants used
+14,656 bytes. Building the entire snapshot took 75 to 224 ms across
+two PyTorch environments. Charging setup to 36 calls gave ratios from
+0.67 to 1.12. Reuse the snapshot across frames and include preparation
+in a short-run budget.
 
 .. _recipe-live-rows:
 

@@ -301,6 +301,10 @@ class UUUTensorProduct(torch.nn.Module):
         self.tp = external_tensor_product(irreps_in1, irreps_in2, actual_out, instructions)
         self.irreps_out = actual_out
         self.weight_numel = self.tp.weight_numel
+        if not self.tp.weight_numel:
+            from ...nn.guards import generated_signature
+
+            self._uuu_program = generated_signature(getattr(self.tp, "_compiled_main_left_right", None))
         if warning:
             warnings.warn(
                 "UUUTensorProduct correlation>=3 uses pure e3nn "
