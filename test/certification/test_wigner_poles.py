@@ -19,6 +19,9 @@ def test_wigner_at_and_near_poles_matches_cartesian_derivatives(dtype, first, la
     # Near the poles the y component can round to ±1 while the two transverse
     # coordinates are nonzero. Include both sides of the chart boundary too.
     beta = torch.tensor([0., 1e-9, 1e-5, .001, .3175, .3176, .8, 1.4], dtype=dtype)
+    # Either side of the chart change and the released angular mask, including both thresholds.
+    limits = torch.tensor([.9500002, .95, .9499998, .9999992, .999999, .9999988], dtype=dtype)
+    beta = torch.cat((beta, limits.acos()))
     beta = torch.cat([beta, torch.pi - beta])
     count = len(beta)
     alpha = torch.linspace(-1.7, .8, count, dtype=dtype)
@@ -48,6 +51,9 @@ def test_wigner_at_and_near_poles_matches_cartesian_derivatives(dtype, first, la
 
 
 def test_regular_euler_path_and_empty_edges():
+    from unittest.mock import patch
+    from enerzyme.models.mp.equivariant.rotation import wigner_jd
+
     dtype = torch.double
     alpha = torch.tensor([.2, .3, -.4], dtype=dtype)
     beta = torch.tensor([.4, 1.6, 2.5], dtype=dtype)
@@ -59,6 +65,12 @@ def test_regular_euler_path_and_empty_edges():
             wigner_D(degree, alpha, beta, gamma), atol=1e-13, rtol=1e-13,
         )
     assert wigner_from_rotation_matrix(frame[:0], 3).shape == (0, 16, 16)
+    blocks = [wigner_D(degree, alpha, beta, gamma) for degree in range(2, 5)]
+    reference = torch.stack([torch.block_diag(*row) for row in zip(*blocks)])
+    with patch.object(wigner_jd, "z_rot_mat", wraps=wigner_jd.z_rot_mat) as factors:
+        packed = wigner_from_rotation_matrix(frame, 4, 2)
+    torch.testing.assert_close(packed, reference, rtol=1e-13, atol=1e-13)
+    assert [args[1] for args, _ in factors.call_args_list] == [4]
 
 
 def test_euler_factors_share_indices_across_broadcast_axes():

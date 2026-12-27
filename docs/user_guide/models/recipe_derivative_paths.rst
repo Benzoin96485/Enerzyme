@@ -124,6 +124,35 @@ and largest channel norms. A change of extremal channel can change the
 slope even when every neighbor and fragment stays fixed. Compare successively
 smaller steps on the same branch before attributing a discrepancy to AD.
 
+**Shared Wigner matrices.** For edge rotation :math:`R`, the packed
+real-basis backend forms
+:math:`D_\ell=Z_\ell(\alpha)J_\ell Z_\ell(\beta)J_\ell Z_\ell(\gamma)`.
+All requested degrees reuse the three rotations at the largest degree
+:math:`L`. For zero-based row and column indices :math:`0\le p,q\le 2\ell`
+and :math:`s=L-\ell`,
+
+.. math::
+
+   [Z_L(\theta)]_{p+s,q+s}
+   = \delta_{pq}\cos((\ell-p)\theta)
+     + \delta_{p+q,2\ell}\sin((\ell-p)\theta)
+   = [Z_\ell(\theta)]_{pq}.
+
+Each smaller matrix is a central view. The two diagonals agree at the
+center because the sine there is zero. The degree-specific :math:`J_\ell`
+and the chart choice stay unchanged. Reverse mode adds cotangents from
+all the overlapping views. Check force and mixed derivatives as well as
+forward values, since the summation order changes.
+
+For a frame with :math:`|R_{yy}|>0.95` the backend extracts angles from
+:math:`AR` and restores :math:`D_\ell(R)=D_\ell(A)D_\ell(AR)` with
+:math:`D_\ell(A)=(-1)^\ell J_\ell`. The chart change represents the
+**same** rotation. A separate decision in the edge frame builder can
+switch the transverse axis. Compare both one-sided slopes in
+:doc:`recipe_numerics` around a switching surface. Passing a test of
+:math:`D_\ell` alone gives no guarantee for a learned function of that
+frame.
+
 Differentiate angular products and polar fields
 -----------------------------------------------
 

@@ -80,11 +80,17 @@ def wigner_D(
     return _wigner_block(lval, torch.stack((-gamma, -beta, -alpha)), input_swapped).transpose(-2, -1)
 
 
-def _wigner_block(lval, angles, swapped=None):
+def _wigner_block(lval, angles, swapped=None, factors=None):
     J = _matrix(lval, angles)
     # Each Euler factor uses the same frequencies and index sets. Keep the
     # three independent rows together through the trigonometry and scatters.
-    Xa, Xb, Xc = z_rot_mat(angles, lval).unbind(0)
+    if factors is None:
+        factors = z_rot_mat(angles, lval)
+    elif factors.shape[-1] != 2 * lval + 1:
+        left = factors.shape[-1] // 2 - lval
+        center = slice(left, left + 2 * lval + 1)
+        factors = factors[..., center, center]
+    Xa, Xb, Xc = factors.unbind(0)
     block = Xa @ J @ Xb @ J @ Xc
     if swapped is not None:
         # The chart change is A = -J_1, an involution. Its degree-l
@@ -138,6 +144,8 @@ def wigner_from_rotation_matrix(
     x, y, z = edge_rot_mat.unbind(1)
     frame = torch.where(swapped, torch.stack((y, x, -z), dim=1), edge_rot_mat)
     angles = torch.stack(rotation_matrix_to_euler(frame))
+    # Frequencies l..-l and both diagonals are the central block at degree L.
+    factors = z_rot_mat(angles, end_lmax)
     size = (end_lmax + 1) ** 2 - start_lmax**2
     # Pad columns only. Concatenating rows avoids repeatedly materializing a
     # full [edges, size, size] matrix for each small degree block.
@@ -147,10 +155,11 @@ def wigner_from_rotation_matrix(
         if lval == 0 and end_lmax:
             block = edge_rot_mat.new_ones((len(frame), 1, 1))
         else:
-            block = _wigner_block(lval, angles, swapped)
+            block = _wigner_block(lval, angles, swapped, factors)
         sz = block.shape[-1]
         rows.append(torch.nn.functional.pad(block, (offset, size - offset - sz)))
         offset += sz
+    del factors  # Release the forward-only table before allocating the packed result.
     # As with the original addition into edge_rot_mat.new_zeros(), packed
     # output stays in the frame dtype even when autocast lowers matmuls.
     return torch.cat(rows, dim=1).to(edge_rot_mat.dtype)
