@@ -733,6 +733,67 @@ MD replay and $3.06\times10^{-5}$, $3.43\times10^{-6}$ and
 $5.03\times10^{-8}$ for compiled GGNN replay. The optimized publisher
 path retains a substantial advantage on this checkpoint.
 
+#### Paired comparison with grouped projections
+
+Keep the two compiled routes distinct. ``md_linears`` uses the Enerzyme
+algebra and MD kernels. ``compiled`` uses the publisher's trace and
+compiler. Compare their ordinary calls first. Then replay both CUDA
+graphs to isolate the remaining device cost.
+
+```bash
+python -m scripts.benchmarks.architectures.bench_periodic equflashv2-oam.pt \
+    flash-{Si,LiF,MgO}-1fs.npz --frames 50 92 --cells 1 2 --device cuda --repeats 12 \
+    --ggnn /path/to/GGNN --ggnn-compiled --ggnn-replay --replay \
+    --md-kernels --schedule polynomial_segmented --grouped-linears
+```
+
+The report identifies each prepared graph by its tensor digest and
+compares the last result **in each sweep** directly with the corresponding
+publisher result under ``against``. This supplements the comparisons
+against the separate derivative reference. Keep the two sweep orders
+paired before aggregating ratios. A capture miss or a missing route
+cannot be counted as a win.
+
+With the public OAM weights, frozen FP32 energy, force and symmetric
+stress on a 32 GiB V100, PyTorch 2.5.1 and cuEquivariance 0.6.0, the
+median speed ratio was **2.035×** against ordinary GGNN and **1.126×**
+against compiled GGNN. Both comparisons favored Enerzyme on all 12
+graphs in both orders. With bilateral replay compiled GGNN won on all
+12 and the ratio was **0.643×**. Each ratio divides GGNN time by
+Enerzyme time on a single graph before taking the median.
+
+| Route | 8 atoms, ms | 64 atoms, ms | Extra peak at 8 / 64 atoms, MiB |
+| --- | ---: | ---: | ---: |
+| GGNN | 208.98 | 209.90 | 171 / 1260 |
+| GGNN compiled | 114.21 | 116.50 | 174 / 1291 |
+| Enerzyme | 102.43 | 103.08 | 218 / 1356 |
+| GGNN compiled replay | 13.88 | 44.49 | 186 / 1294 |
+| Enerzyme replay | 24.25 | 55.90 | 414 / 1561 |
+
+Each size has six graphs. Step times exclude construction, compilation
+and capture. The first compiled GGNN call took 347 s in this process.
+Peak increases for replay are measured during capture, when the retained
+graph allocates its buffers. A subsequent step used at most a few
+additional KiB over the live graph. Comparing that increment with an
+ordinary step peak would omit the persistent allocations.
+
+For bilateral replay, maxima of $|x-x_\mathrm{GGNN}|/(1+|x_\mathrm{GGNN}|)$
+were $3.53\times10^{-7}$ for total energy, $3.11\times10^{-6}$ for force
+components and $6.10\times10^{-8}$ for stress components (rounded up).
+The largest absolute total energy difference was $1.221\times10^{-4}$ eV.
+All 120 direct comparisons across the routes passed the scaled $10^{-4}$
+limit. This check covers fixed graphs and frozen weights. It does not test
+the publisher's training gradients or a changing neighbor list.
+
+One component of the schedule keeps channel and path indices on separate
+axes throughout a product and its adjoint. On ordered LiF with 64 atoms
+this reduced OAM replay from 71.95 to 58.34 ms with PyTorch 2.5.1. On the
+same GPU with PyTorch 2.13.0 the corresponding pair was 56.66 and 56.57 ms.
+Across 58 paired runs covering two stacks, six programs, frozen evaluation
+and force-loss training, all direct checks passed. The median effect was
+small away from the older stack. The result depends on how the compiler
+maps the operand ranks to memory. It is not a universal speed multiplier.
+
 ### EquFlashV2 on CPU
 
 The same receiver program applies to the published OAM weights. With the same 6 Å graph, use

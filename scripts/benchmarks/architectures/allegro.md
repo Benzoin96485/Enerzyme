@@ -442,6 +442,34 @@ alone, all four median peak ratios were 100%. The timing advantage over
 cuEq in ordinary calls did not survive bilateral capture. For a deployment
 decision, [test the actual policy on separate frames](../../../docs/user_guide/operations/performance.rst).
 
+### Test the selected training graph on different poses
+
+We used two independent recipes and both releases on the same Si and
+LiF trajectories as the [periodic benchmarks](README.md#equflashv2-oam-and-ggnn).
+Each fit used the low and high edge counts from ten calibration frames,
+followed by veto frames 34 and 35. We reserved 40, 44, 48 and 50 for
+testing. Each step differentiated through the forces with zero labels,
+$L=(E/N)^2+\|F\|_F^2/(3N)$. We checked both paths against promoted
+weights and the same stored constants at every test pose. Model weights
+were FP32. The released models retained FP64 input geometry.
+
+| Program | Si / LiF atoms | Tests using the lift | Ordinary / automatic on 2.5.1 | On 2.13 |
+| --- | ---: | ---: | ---: | ---: |
+| [Indexed](../../../example/compiler/indexed_channels.yaml) | 8 / 64 | 16 of 16 | 1.99× | 1.84× |
+| [Two-hop](../../../example/compiler/two_hop_channels.yaml) | 8 / 64 | 0 of 16 | 1.20× | 1.25× |
+| Released S | 8 / 64 | 16 of 16 | 1.81× | 2.02× |
+| Released L | 8 / 8 | 16 of 16 | 2.70× | 2.53× |
+
+All 64 held-out steps met the component limit of $10^{-4}$ and used
+the selected graph on a fresh call after reload. Timing columns give
+the median of eight per-pose ratios on each V100 stack. Each ratio uses
+six steps per arm and excludes calibration. The ordinary arm disables
+automatic selection, so the ratio includes other contractions as well.
+The two-hop control sped up without any lift. Use the forced comparison
+above to isolate that operation. This trial measures execution with zero
+targets. Fitted accuracy and gradients under other objectives require
+separate checks.
+
 ### Project a shared endpoint on CPU
 
 For a fixed interaction, each edge $e$ reads an angular vector

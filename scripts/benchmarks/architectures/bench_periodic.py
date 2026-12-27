@@ -9,6 +9,7 @@ from time import perf_counter
 
 import torch
 
+from enerzyme.certification.inputs import tensor_digest
 from enerzyme.diagnostics.harness import measure_steps
 from enerzyme.models.mp.calibration import _step_fields, _stress
 from enerzyme.models.mp.nn.md_kernels import (
@@ -111,6 +112,8 @@ def _replay(model, batch, schedule, *, linears=False):
         return dict(E=e.reshape(1), Fa=f, stress=(s + s.T) / 2)
 
     step.dispatch = dispatch
+    step.projection_dispatch = counts
+    step.graph = graph
     return step
 
 
@@ -157,6 +160,10 @@ def _capture(steps, net, batch, upstream, publisher, schedule):
                             peak_mib=(torch.cuda.max_memory_allocated() - baseline) / 2**20,
                             allocated_delta_mib=(torch.cuda.memory_allocated() - baseline) / 2**20,
                             reserved_delta_mib=(torch.cuda.memory_reserved() - reserved) / 2**20)
+        if k in targets:
+            setups[name]["dispatch"] = steps[name].dispatch
+            if k == "md_linears":
+                setups[name]["projection_dispatch"] = steps[name].projection_dispatch
     return setups
 
 
@@ -292,7 +299,11 @@ def _pair(args, net, batch, upstream, name):
     delta = {k: [] for k in steps}
     ref = active = receiver = None
     against_bmm = []
-    for key in [*steps, *reversed(steps)]:
+    # Keep one CPU snapshot per arm per order on the publisher benchmark.
+    # Compare the same sweeps directly, outside the timed region. A common
+    # native reference alone does not establish the pairwise residual.
+    sweeps = [{}, {}]
+    for position, key in enumerate([*steps, *reversed(steps)]):
         stats = {}
         _, _, result = measure_steps(steps[key], device, args.repeats, warmup=args.warmup,
                                      samples=times[key], memory_stats=stats)
@@ -305,6 +316,8 @@ def _pair(args, net, batch, upstream, name):
             if not active or active != tuple(grads):
                 raise ValueError("Empty or different parameter gradient sets.")
             snapshot["grad"] = torch.cat([g.detach().cpu().flatten() for g in grads.values()])
+        if upstream:
+            sweeps[position // len(steps)][key] = snapshot
         if key == "bmm" and "grouped" in steps and receiver is None:
             receiver = snapshot
         if key == "grouped":
@@ -317,6 +330,13 @@ def _pair(args, net, batch, upstream, name):
     report = {k: dict(first_call_s=first.get(k), capture=setups.get(k), median_ms=median(t), times_ms=t,
                       incremental_peak_mib=memory[k], differences=delta[k])
               for k, t in times.items()}
+    for key, step in steps.items():
+        if key in setups and hasattr(step, "graph"):
+            setups[key]["misses"] = step.graph.misses
+        if upstream and key.removesuffix("_replay") not in upstream:
+            controls = [k + "_replay" for k in upstream if k + "_replay" in steps] if key in setups else upstream
+            if controls:
+                report[key]["against"] = {k: [_difference(row[k], row[key]) for row in sweeps] for k in controls}
     if args.md_kernels:
         report["md"].update(schedule=args.schedule, forward_dispatch=md.dispatch)
     if getattr(args, "grouped_linears", False):
@@ -405,6 +425,7 @@ def main():
             structure = atoms.repeat(k)
             graph = (_gg_graph(key, structure, args.device) if name == _FLASH
                      else material_graph(structure, args.device))
+            key["graph_tensors_sha256"] = tensor_digest((k, v) for k, v in graph.items() if torch.is_tensor(v))
             rows = _tiles(args, net, graph) if args.tile else _pair(args, net, graph, upstream, name)
             key.update(pairs=len(graph["idx_i"]), atoms=len(structure))
             if args.tile:

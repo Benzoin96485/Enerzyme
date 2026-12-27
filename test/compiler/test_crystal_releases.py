@@ -85,6 +85,48 @@ def test_joint_benchmark_includes_stress_loss_and_keeps_image_vectors(tmp_path):
             assert item["max_scaled"] < 1e-5
 
 
+def test_periodic_benchmark_pairs_same_sweeps_with_publisher_references(monkeypatch, tmp_path):
+    path = tmp_path / "crystal.npz"
+    np.savez(path, **crystal())
+    key, atoms = next(release._frames([path]))
+    graph = release._gg_graph(key, atoms, "cpu")
+
+    def prediction(offset):
+        # Each arm has a first call and one last snapshot in each order.
+        values = iter([0., offset + 10., offset + 20.])
+        return lambda *args: dict(E=torch.tensor([next(values)]))
+
+    def measure(step, *args, samples, memory_stats, **kwargs):
+        samples.append(1.)
+        memory_stats.update(incremental_peak_mib=0.)
+        return 0., 0., step()
+
+    def capture(steps, *args):
+        steps["md_replay"] = prediction(4.)
+        steps["compiled_replay"] = prediction(8.)
+        for k in ("md_replay", "compiled_replay"):
+            steps[k]()  # _capture calls each graph once before timing.
+        return {"md_replay": {}, "compiled_replay": {}}
+
+    monkeypatch.setattr(bench_periodic, "_step", lambda net, fields, joint, *a, **k: prediction(float(joint)))
+    monkeypatch.setattr(bench_periodic, "measure_steps", measure)
+    monkeypatch.setattr(bench_periodic, "_capture", capture)
+    upstream = dict(publisher=prediction(2.), compiled=prediction(6.))
+    args = SimpleNamespace(repeats=1, warmup=1, md_kernels=False, replay=True, ggnn_compiled=True,
+                           ggnn_replay=True, schedule="joint")
+    runs = bench_periodic._pair(args, SimpleNamespace(training=False), graph, upstream, release._FLASH)
+    assert set(runs["joint"]["against"]) == set(upstream)
+    assert set(runs["md_replay"]["against"]) == {"compiled_replay"}
+    assert "against" not in runs["publisher"] and "against" not in runs["compiled_replay"]
+    for name, control, errors in [
+        ("separate", "publisher", [2 / 13, 2 / 23]),
+        ("joint", "compiled", [5 / 17, 5 / 27]),
+        ("md_replay", "compiled_replay", [4 / 19, 4 / 29]),
+    ]:
+        rows = runs[name]["against"][control]
+        assert [row["E"]["max_scaled"] for row in rows] == pytest.approx(errors)
+
+
 def test_cpu_product_benchmark_counts_dispatch_and_checks_stress_gradients(tmp_path):
     path = tmp_path / "crystal.npz"
     np.savez(path, **crystal())

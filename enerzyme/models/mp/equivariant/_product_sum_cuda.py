@@ -20,28 +20,28 @@ def _segment_sum(X, H, W, Endpoint, Source, Paths, Out, edges, n, nx, sx, sh, sw
     o0 = tl.load(entry + 2)
     a = tl.load(entry + 3)
     channels = tl.load(entry + 5)
-    u = tl.arange(0, C)
-    k = tl.arange(0, K)
+    u = tl.arange(0, C)[:, None]
+    k = tl.arange(0, K)[None, :]
     wi = tl.load(entry + 6) + u * tl.load(entry + 7)
-    col = o0 + k[:, None] * channels + u[None, :]
-    mask = (k[:, None] < D) & (u[None, :] < channels)
-    pending = tl.full((K, C), 0., tl.float32)
+    col = o0 + k * channels + u
+    mask = (k < D) & (u < channels)
+    pending = tl.full((C, K), 0., tl.float32)
     for e in range(start, end):
         j = tl.load(Endpoint + e).to(tl.int64)
         source = tl.load(Source + e).to(tl.int64)
         valid = (j >= 0) & (j < n) & (source >= 0) & (source < nx)
         tl.device_assert(valid, "Product reduction endpoint outside output")
         w = tl.load(W + e * sw + wi, u < channels, other=0.)
-        total = tl.full((K, C), 0., tl.float32)
+        total = tl.full((C, K), 0., tl.float32)
         for r in range(a):
             x = tl.load(X + source * sx + x0 + r * channels + u, valid & (u < channels), other=0.)
             h = tl.load(H + e * sh + h0 + r * D + k, k < D, other=0.)
-            total += x[None, :] * h[:, None]
-        pending += total * w[None, :]
+            total += x * h
+        pending += total * w
         nxt = tl.load(Endpoint + e + 1, e + 1 < end, other=-1)
         if nxt != j:
             tl.atomic_add(Out + j * so + col, pending, mask & valid, sem="relaxed")
-            pending = tl.full((K, C), 0., tl.float32)
+            pending = tl.full((C, K), 0., tl.float32)
 
 
 @triton.jit
@@ -64,25 +64,30 @@ def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
     start = tl.load(entry + 6)
     stride = tl.load(entry + 7)
     u = tl.arange(0, C)
+    # Keep channel operands rank-two in channels-last launches. A rank
+    # change at every multiply can force shared-memory layout conversions.
+    lane = u[:, None]
+    if LAST:
+        u = lane
     wi = start + u * stride
     k = tl.arange(0, K)
     w = tl.load(W + e * sw + wi, u < channels, other=0.)
     if LAST:
-        offset = u[:, None] + k[None, :] * channels
+        offset = lane + k[None, :] * channels
         column = x0 + u
         step = channels
     else:
-        offset = u[:, None] * c + k[None, :]
+        offset = lane * c + k[None, :]
         column = x0 + u * a
         step = 1
     out = Out + j * so + o0 + offset
-    mask = valid & (u[:, None] < channels) & (k[None, :] < c)
+    mask = valid & (lane < channels) & (k[None, :] < c)
     if Endpoint is None:
-        right = (e * U + u[:, None]) * sh + h0 + k[None, :]
-        hmask = (u[:, None] < channels) & (k[None, :] < c)
+        right = (e * U + lane) * sh + h0 + k[None, :]
+        hmask = (lane < channels) & (k[None, :] < c)
     if DX is not None:
         g = tl.load(out, mask, other=0.)
-        dw = tl.full((C,), 0., tl.float32)
+        dw = tl.full((C, 1) if LAST else (C,), 0., tl.float32)
         if DG is not None:
             r = tl.load(R + e * sdw + wi, u < channels, other=0.)
             dg = tl.full((C, K), 0., tl.float32)
@@ -95,7 +100,7 @@ def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
             else:
                 hi = e * sh + h0 + i * c + k
                 h = tl.load(H + hi, k < c, other=0.)[None, :]
-            t = tl.sum(g * h, axis=1)
+            t = tl.sum(g * h, axis=1, keep_dims=LAST != 0)
             if DG is not None:
                 # Linearize both x*w and the contraction <g,h> in
                 # direction (P,Q,R). The derivative wrt g is the JVP.
@@ -104,17 +109,18 @@ def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
                     q = tl.load(Q + hi, hmask, other=0.)
                 else:
                     q = tl.load(Q + hi, k < c, other=0.)[None, :]
-                dt = tl.sum(g * q, axis=1)
+                dt = tl.sum(g * q, axis=1, keep_dims=LAST != 0)
                 dx = t * r + dt * w
                 dw += v * t + x * dt
                 alpha = v * w + x * r
-                dg += alpha[:, None] * h + (x * w)[:, None] * q
+                xw = x * w
+                dg += (alpha if LAST else alpha[:, None]) * h + (xw if LAST else xw[:, None]) * q
             else:
                 dx = t * w
                 dw += x * t
                 alpha = x * w
             tl.atomic_add(DX + source * sdx + xi, dx, valid & (u < channels), sem="relaxed")
-            dh = alpha[:, None] * g
+            dh = (alpha if LAST else alpha[:, None]) * g
             if Endpoint is None:
                 tl.store(DH + hi, dh, hmask)
             else:
@@ -128,11 +134,10 @@ def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
             x = tl.load(X + source * sx + column + i * step, valid & (u < channels), other=0.)
             if Endpoint is None:
                 h = tl.load(H + right + i * c, hmask, other=0.)
-                total += x[:, None] * h
             else:
-                h = tl.load(H + e * sh + h0 + i * c + k, k < c, other=0.)
-                total += x[:, None] * h[None, :]
-        tl.atomic_add(out, total * w[:, None], mask, sem="relaxed")
+                h = tl.load(H + e * sh + h0 + i * c + k, k < c, other=0.)[None, :]
+            total += (x if LAST else x[:, None]) * h
+        tl.atomic_add(out, total * (w if LAST else w[:, None]), mask, sem="relaxed")
 
 
 def _launch(x, h, w, i, source, layout, out, dx=None, dh=None, dw=None, *, probes=(None,) * 4):
