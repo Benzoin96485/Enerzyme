@@ -1,0 +1,167 @@
+# TorchMD-ET and Microsoft ViSNet on a shared graph
+
+These controls compare the time and numerical effect of a fixed implementation
+choice on a complete model. Use an isolated process with the publisher sources
+on `PYTHONPATH`. We used
+[TorchMD-Net at 26eb794](https://github.com/torchmd/torchmd-net/tree/26eb794b8ec5e574e1c739574807444ebd6c25a3)
+and [Microsoft AI2BMD at 497efaa](https://github.com/microsoft/AI2BMD/tree/497efaa190ee6f6cbc6030710c44208a01ece52d/visnet)
+with PyG 2.6.1 and torch-scatter 2.1.2.
+The optional imports are confined to these benchmarks.
+
+From the Enerzyme checkout, point `FRAME` at an NPZ with integer `z` and
+positions `R` or `r` in Å, shaped `[frames, atoms, 3]`. For an initial
+numerical check use a small molecule with no isolated atoms.
+
+```bash
+export PYTHONPATH="$PWD:$TORCHMD_ROOT:$AI2BMD_ROOT"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+python -m scripts.benchmarks.architectures.bench_references "$FRAME" \
+    --models et visnet --routes upstream native recipe \
+    --train --per-atom --warmup 1 --repeats 2 --check-repeats
+```
+
+For explicit controls on a CUDA host, run the two models separately.
+
+```bash
+python -m scripts.benchmarks.architectures.bench_references "$FRAME" \
+    --device cuda --models et --routes upstream recipe transport --check-repeats
+python -m scripts.benchmarks.architectures.bench_references "$FRAME" \
+    --device cuda --models visnet --routes upstream recipe transport \
+    rejection transport_rejection --check-repeats
+```
+
+Each command emits one JSON object per model and frame. Default evaluation
+freezes weights and computes E and F. Add `--train` to include backpropagation
+through F. Training squares total E by default. With `--per-atom` the loss is
+`mean((E/N)^2) + mean(F^2)`, using zero targets and no optimizer step.
+
+## What matches
+
+The initialization controls use seed 123 and FP32 publisher weights cast to
+the requested precision. Both use the publisher's two gated blocks. In a
+named Enerzyme stack, replace `SimpleReadout` with `EquivariantScalar`,
+set `keep_terminal_gate: true` and, for ViSNet, `include_l2: true`.
+This preserves the final vector branch with its zero cotangent. Gradients of each packed projection are split back into publisher
+order. ET uses six layers of width 128, 32 fixed RBFs, 95 species rows and
+the vector cutoff. ViSNet uses nine layers of width 256, degree two,
+`vertex_type="none"` and 100 species rows. These tests measure implementation
+parity and cost. They do not measure predictive accuracy.
+
+The discrete input is the same uncapped 5 Å graph in receiver, sender and
+image-offset order. `edges` excludes the implicit `self_edges`, one per atom.
+Microsoft's radius lookup receives this graph. ET's compiled neighbor search
+is replaced by differentiable geometry on these edges. Graph construction
+stays outside the timer. Geometry, readout and derivatives stay inside,
+including the upstream ET batch-size read on CUDA. ET accepts a fully periodic
+fixed cell without self images. Both references assume equal endpoint indices
+identify zero-displacement self loops. Microsoft ViSNet accepts isolated
+molecules only. An atom without neighbors gives nonfinite upstream force-loss
+derivatives even when its E and F are finite, so exclude such training frames.
+
+## Published TorchMD-ET aspirin weights
+
+Download the [published ZIP](https://pub.htmd.org/et-md17.zip) listed in
+[TorchMD-Net's examples](https://github.com/torchmd/torchmd-net/blob/26eb794b8ec5e574e1c739574807444ebd6c25a3/examples/README.md#loading-checkpoints).
+Use the original MD17 aspirin NPZ with `z`, `R`, `E` in kcal/mol and
+`F` in kcal/(mol Å). The reader checks the archive and checkpoint SHA-256
+digests before using PyTorch's restricted weights reader. No Lightning
+installation is needed. The checkpoint name says epoch 2139. Its test
+score comes from an earlier evaluation and should not be treated as the
+force MAE of this checkpoint.
+
+```bash
+for fmt in float64 float32; do
+    python -m scripts.benchmarks.architectures.bench_references "$ASPIRIN" \
+        --models et --et-release "$ZIP" --routes upstream native recipe \
+        --train --dtype "$fmt" --frames 0 39 --check-repeats \
+        --warmup 2 --repeats 6 > "et-$fmt.jsonl"
+done
+python -m scripts.benchmarks.architectures.bench_references "$ASPIRIN" \
+    --models et --et-release "$ZIP" --routes upstream native recipe \
+    --train --dtype float32 --center-energy --frames 0 39 \
+    --check-repeats --repeats 6 > et-centered.jsonl
+```
+
+The release uses 100 embedding rows without the neighbor embedding. The
+benchmark transfers all 105 parameter tensors (1,289,986 entries). The
+publisher's wrapper computes the forces. Both implementations scale
+atomic contributions before summing and shift the molecular energy once.
+
+$$
+E_b = m+\sum_{i\in b} s\,e_i,\qquad
+s=5.807830333709717,\quad m=-406737.53125.
+$$
+
+The [training step](https://github.com/torchmd/torchmd-net/blob/5230294661b2dabb04131e4d69c1bf41507b8038/torchmdnet/module.py#L52-L119)
+mixes a detached history into the energy loss. For the current parameter
+gradient use
+
+$$
+L_{\rm step}
+=(0.2\cdot 0.05)\operatorname{mean}\!\left[(E-E^*)^2\right]
+ +0.8\operatorname{mean}\!\left[(F-F^*)^2\right].
+$$
+
+Here each mean is taken over **squared** residuals. The scalar excludes
+the constant contribution from past steps. The code rounds positions
+and labels to FP32 first, even for the FP64 control. `--center-energy`
+removes the same $m$ from the predictor and from the rounded label before
+the loss. This preserves the mathematical residual. In FP32 the spacing
+near $m$ is 0.03125 kcal/mol.
+
+On CPU, two PyTorch versions ran the same 14 batches (eight single frames,
+four batches of eight and two of 32). Each FP64 cross-implementation test
+passed at $10^{-8}$ with either energy convention. With absolute energies,
+the FP32 implementations agreed on all energy values yet their parameter
+gradients each exceeded $10^{-4}$ against their own FP64 control in all
+28 comparisons. After centering, the counts fell to 16 for the publisher
+and 18 for the recipe. Force differences persisted. Always check both
+implementations against a wider reference before assigning a failure to
+a compiler rule.
+
+### A cutoff risk shared by both implementations
+
+For this checkpoint the [upstream compatibility default](https://github.com/torchmd/torchmd-net/blob/26eb794b8ec5e574e1c739574807444ebd6c25a3/torchmdnet/models/model.py#L42-L43)
+sets `vector_cutoff=False`. The cosine window multiplies the scalar
+attention score. The two vector gates bypass it. With a biased radial
+projection these gates can remain nonzero as a pair leaves the list.
+The named ET default follows the example configuration with
+`vector_cutoff=True`. Preserve the checkpoint setting for comparison.
+
+We followed the first isolated entry and exit in MD17 aspirin frames
+0–255 and two previously flagged steps in a 500-step NVE run. At each
+5 Å crossing $x$, recompute both directed graphs at $x\pm\epsilon d$,
+where $d$ is the step displacement. Decrease $\epsilon$ from $10^{-3}$
+to $10^{-8}$. Remove the smooth work through
+
+$$
+J_E=E_+-E_-+\epsilon(F_++F_-)\cdot d.
+$$
+
+At the finest scale the MD17 force gaps were 0.0935 and 0.1020 kcal/(mol Å).
+The two selected NVE events reached $|J_E|=0.09421$ kcal/mol and a maximum
+force component gap of 0.16889 kcal/(mol Å), respectively. Across all 48
+positions the FP64 publisher and port agreed exactly on energy, and their
+largest force difference was below $3.72\times10^{-13}$ kcal/(mol Å).
+Enabling the window on both sides reduced all four finest force gaps below
+$4.53\times10^{-7}$ kcal/(mol Å). That intervention changes the predictor.
+These four events do not estimate the jump frequency on a new trajectory.
+
+## Interpreting a trial
+
+`native` uses the original named blocks. `recipe` uses the named recipe and
+the standard layer plan. `transport` requests `cuda_transport_sum` and
+`rejection` requests `cuda_rejection_inner`. Only ViSNet has both sites.
+`transport_rejection` requests both in one plan. These CUDA trials require
+a selected, completed recipe event at each step. The trace and its Python
+overhead are included. `forward_dispatch` reports the selected operations and
+sites. It does not count individual GPU kernels or backward launches.
+A forced trial never produces a deployment profile.
+
+Inspect each route's `vs_upstream` E, Fa and dL entries and the
+`repeat_checks`. Each uses a pointwise limit against the corresponding first
+sample. `--per-atom` changes the loss only. E comparisons still use total
+energy. Exclude OOM, unpaired and above-limit samples from speed claims.
+The time is a warmed median and peak memory is incremental allocation during
+a step. Other route models share the process. Neither metric includes the
+cost of discovering the optimization.

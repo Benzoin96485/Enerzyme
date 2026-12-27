@@ -18,7 +18,8 @@ from enerzyme.models.mp.nn.md_kernels import CHANNEL_SCHEDULES, channel_product_
 from enerzyme.models.mp.calibration import _copy_model, _details
 from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
 from enerzyme.models.mp.precision_identity import numerical_target
-from .references import FIXED_GRAPH_MODELS, NAMES, build, graph, prepare, read_frames, reference, transfer
+from . import references, vector_reference
+from .references import FIXED_GRAPH_MODELS, NAMES, graph, read_frames
 
 
 COUPLINGS = ("nequip-s", "nequip-m", "mace", "allegro")
@@ -28,7 +29,14 @@ PRODUCTS = ("products", "polynomial_lift", *(s for s in CHANNEL_SCHEDULES if s !
 
 MOMENTS = ("moments", "polynomial_moments")
 STATIC_CG = ("packed_cg", "indexed_cg")
+VECTORS = ("et", "visnet")
+VECTOR_TRIALS = {
+    "transport": ["cuda_transport_sum"],
+    "rejection": ["cuda_rejection_inner"],
+    "transport_rejection": ["cuda_transport_sum", "cuda_rejection_inner"],
+}
 TRIALS = {
+    **VECTOR_TRIALS,
     **{name: [name] for name in STATIC_CG},
     "angular_bmm": ["angular_bmm"],
     "moments": ["receiver_moments_bmm"],
@@ -80,10 +88,13 @@ def _couplings(name, routes, dtype, seed, allegro_lmax=1, release=None):
 def _seed(name, seed):
     if seed is not None:
         return seed
-    return 123 if name.startswith("nequip-") or name == "allegro" else 43
+    return 123 if name.startswith("nequip-") or name in ("allegro", *VECTORS) else 43
 
 
 def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1, match_basis=False, release=None):
+    adapter = vector_reference if name in VECTORS else references
+    if name in VECTORS:
+        seed = _seed(name, seed)
     torch.manual_seed(43 if seed is None else seed)
     if name == "spookynet":
         ref, models = release.comparison(routes, device, dtype)
@@ -97,25 +108,29 @@ def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1, ma
                 compile_layers(model)
                 break
     else:
-        ref = reference(name).to(device=device, dtype=dtype)
+        ref = release.reference() if release is not None else adapter.reference(name)
+        ref.to(device=device, dtype=dtype)
         models = {}
     for route in routes:
         if route in models or route in ("upstream", "api"):
             continue
-        if (route.startswith("tile") or route in MOMENTS + STATIC_CG) and "recipe" in models:
+        if "recipe" in models and (route.startswith("tile") or route in MOMENTS + STATIC_CG
+                                   or route in VECTOR_TRIALS):
             original, pullback = models["recipe"]
             model = _copy_model(original)
+        elif name == "et" and release is not None:
+            model, pullback = release.convert(ref, "native" if route == "native" else "recipe")
         else:
-            model = build(name, "native" if route == "native" else "recipe").to(device=device, dtype=dtype)
-            pullback = transfer(name, ref, model)
+            model = adapter.build(name, "native" if route == "native" else "recipe").to(device=device, dtype=dtype)
+            pullback = adapter.transfer(name, ref, model)
             if match_basis:
                 from .gemnet_reference import match_basis_constants
 
                 match_basis_constants(ref, model)
         options = None
         if route in TRIALS:
-            options = _RecipeTrial(algebra=True, max_variants=1 if route == "angular_bmm" else 12,
-                                   workspace_bytes=32 << 30)
+            limit = 1 if route == "angular_bmm" else 3 if route in VECTOR_TRIALS else 12
+            options = _RecipeTrial(algebra=True, max_variants=limit, workspace_bytes=32 << 30)
             options.operations = TRIALS[route]
         if route.startswith("tile"):
             count, _, retain = route[4:].partition("/")
@@ -132,9 +147,28 @@ def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1, ma
 
 def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=None, *, reset=True):
     """Standalone calls clear gradients. Paired timers clear them once outside the step."""
+    supervised = name == "et" and "E" in batch
+    if supervised:
+        from .et_release import AspirinRelease
+
+        if per_atom:
+            raise ValueError("Published ET uses the labeled total energy loss.")
+        batch = batch.copy()
+        target, forces = batch.pop("E"), batch.pop("Fa")
+        weights = AspirinRelease.loss_weights
+    counts = batch.get("N", ())
+    sizes = batch["Ra"].new_tensor(counts) if per_atom and len(counts) > 1 else None
+
     def finish(net, e, f):
-        if net.training:
-            y = e / len(batch["Ra"]) if per_atom else e
+        if net.training and supervised:
+            if e.numel() != target.numel() or f.shape != forces.shape:
+                raise ValueError("ET energy and force labels must match their predictions.")
+            (weights["E"] * (e.reshape_as(target) - target).square().mean()
+             + weights["Fa"] * (f - forces).square().mean()).backward()
+        elif net.training:
+            y = e
+            if per_atom:
+                y = e / len(batch["Ra"]) if sizes is None else e.reshape_as(sizes) / sizes
             (y.square().mean() + f.square().mean()).backward()
         return e.detach(), f.detach()
 
@@ -145,17 +179,19 @@ def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=
             from . import spookynet_release
 
             call = spookynet_release.prepare(upstream, batch, upstream.training)
+        elif name in VECTORS:
+            call = vector_reference.prepare(name, upstream, batch, upstream.training)
         elif name in COUPLINGS:
             call = _adapter(name).prepare(upstream, batch, upstream.training)
         else:
-            call = prepare(name, upstream, batch, upstream.training, api=route == "api")
+            call = references.prepare(name, upstream, batch, upstream.training, api=route == "api")
 
         def run():
             if reset:
                 upstream.zero_grad(set_to_none=True)
             return finish(upstream, *call(batch["Ra"].detach().requires_grad_()))
 
-        return run, upstream, lambda x: x
+        return run, upstream, vector_reference.complete if name in VECTORS else (lambda x: x)
 
     net, pullback = models[route]
 
@@ -183,6 +219,8 @@ def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=
             event, = chosen
             trial.events = dict(sites=event["workload"]["sites"],
                                 workspace_bound=max(event["workspace_bytes"], event.get("backend_workspace_bytes", 0)))
+            if route in VECTOR_TRIALS:
+                trial.events["operations"] = event["workload"]["operations"]
             return result
 
         return trial, net, pullback
@@ -494,7 +532,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", nargs="+", type=Path, help="NPZ containing z, R (or r), optional fixed cell")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
-    parser.add_argument("--models", nargs="+", choices=FIXED_GRAPH_MODELS + COUPLINGS + ("spookynet",), default=NAMES)
+    parser.add_argument("--models", nargs="+", default=NAMES,
+                        choices=FIXED_GRAPH_MODELS + COUPLINGS + VECTORS + ("spookynet",))
     parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native",
                                                         *TRIALS, *OPTIMIZED, *PRODUCTS),
                         default=["upstream", "recipe"])
@@ -507,6 +546,9 @@ def main():
                         help="train with complete local energies by receiver, one tile budget per run")
     parser.add_argument("--tile-schedule", choices=CHANNEL_SCHEDULES,
                         help="combine a channel schedule with each receiver tile run")
+    parser.add_argument("--et-release", type=Path, help="pinned TorchMD-ET MD17 aspirin ZIP")
+    parser.add_argument("--center-energy", action="store_true",
+                        help="subtract the published ET molecular offset from both predictions and targets")
     parser.add_argument("--spookynet-release", type=Path,
                         help="OUnke/SpookyNet public parameters.pth. Supply molecular Q and S in each NPZ")
     parser.add_argument("--allegro-release", type=Path,
@@ -516,7 +558,8 @@ def main():
     parser.add_argument("--allegro-lmax", type=int, choices=(1, 2, 3),
                         help="set the same maximum degree in both Allegro implementations")
     parser.add_argument("--frames", nargs="+", type=int, default=[0])
-    parser.add_argument("--seed", type=int, help="publisher initialization, default 123 for NequIP and Allegro, 43 otherwise")
+    parser.add_argument("--seed", type=int,
+                        help="publisher seed, default 123 for NequIP, Allegro, ET and ViSNet, 43 otherwise")
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--check-repeats", action="store_true",
@@ -547,6 +590,14 @@ def main():
         from . import spookynet_release
 
         release = spookynet_release.SpookyNetRelease(args.spookynet_release)
+    if args.et_release is not None:
+        if args.models != ["et"] or args.seed is not None or args.per_atom or args.tile or args.replay:
+            parser.error("Use --et-release with --models et and no seed, --per-atom, --tile or --replay.")
+        from .et_release import AspirinRelease
+
+        release = AspirinRelease(args.et_release, centered=args.center_energy)
+    elif args.center_energy:
+        parser.error("--center-energy requires --et-release.")
     args.routes.extend("tile" + spec for spec in args.tile)
     local = [f"local{n}" for n in args.local_edges]
     if local:
@@ -554,6 +605,15 @@ def main():
                 or args.tile_schedule not in (None, "polynomial")):
             parser.error("Use positive --local-edges with Allegro --train and optional --tile-schedule polynomial.")
         args.routes.extend(local)
+    vector_trials = set(args.routes).intersection(VECTOR_TRIALS)
+    if vector_trials and (args.device != "cuda" or set(args.models) - set(VECTORS)):
+        parser.error("Use CUDA and ET or ViSNet for vector contraction trials.")
+    if vector_trials - {"transport"} and args.models != ["visnet"]:
+        parser.error("Use rejection trials with --models visnet.")
+    if set(args.models).intersection(VECTORS) and (
+        args.replay or set(args.routes) - {"upstream", "native", "recipe", *VECTOR_TRIALS}
+    ):
+        parser.error("Use eager upstream, native, recipe or vector trials for ET and ViSNet.")
     if set(args.routes).intersection(STATIC_CG) and (args.models != ["allegro"] or args.device != "cpu"):
         parser.error("Use the shared angular projection controls with Allegro on CPU.")
     if set(args.routes).intersection(MOMENTS) and (args.models != ["allegro"] or args.replay):
@@ -621,6 +681,14 @@ def main():
         for path in args.data:
             with np.load(path, allow_pickle=False) as data:
                 z, positions, cell = read_frames(data)
+                if args.et_release is not None:
+                    if cell is not None or sorted(z) != [1] * 8 + [6] * 9 + [8] * 4:
+                        parser.error("Use nonperiodic MD17 aspirin inputs for the published ET model.")
+                    positions = positions.astype(np.float32)
+                    if args.train:
+                        if "E" not in data or "F" not in data:
+                            parser.error("Include E and F labels in MD17 units with --et-release --train.")
+                        energy, forces = release.labels(data, positions)
                 if name == "spookynet":
                     if cell is not None:
                         parser.error("Use isolated molecular inputs for SpookyNet.")
@@ -636,9 +704,13 @@ def main():
                     )
                     short_edges = spookynet_release.short_pairs(batch, release.config["cutoff"], args.train)
                 else:
-                    input_dtype = dtype if release is None else release.geometry
+                    input_dtype = release.geometry if name == "allegro" and release is not None else dtype
                     batch = graph(z, positions[frame], cell=cell, device=device, dtype=input_dtype,
                                   cutoff=5.0 if release is None else release.cutoff)
+                if name in VECTORS:
+                    batch = vector_reference.fixed_graph(name, batch)
+                    if args.et_release is not None and args.train:
+                        batch.update(E=batch["Ra"].new_tensor(energy[frame]), Fa=batch["Ra"].new_tensor(forces[frame]))
                 if name == "allegro" and release is not None and args.train and not len(batch["idx_i"]):
                     parser.error("An edgeless training graph has different unused-gradient conventions "
                                  "in Allegro and Enerzyme. Compare E/F without --train.")
@@ -649,6 +721,8 @@ def main():
                            parameters=weights, system=path.stem, frame=frame, atoms=len(z), edges=len(batch["idx_i"]),
                            periodic=cell is not None, image_adapter=cell is not None and name == "equiformer",
                            inputs=tensor_digest((k, v) for k, v in batch.items() if torch.is_tensor(v)))
+                if name in VECTORS:
+                    row.update(self_edges=len(z), image_adapter=cell is not None, uncapped=True)
                 if name == "spookynet":
                     row.update(seed=None, release=spookynet_release.SHA256, charge=float(charges[frame]),
                                unpaired=float(spins[frame]), dropout=False, all_pairs=True, short_edges=short_edges)
@@ -672,6 +746,11 @@ def main():
                                    precision="release" if dtype == torch.float32 else "rebuilt64")
                 if args.train:
                     row["energy_loss"] = "per_atom" if args.per_atom else "total"
+                if args.et_release is not None:
+                    row.update(seed=None, release=release.sha256, molecular_shift=release.mean,
+                               centered=release.centered, input_precision="float32")
+                    if args.train:
+                        row.update(energy_loss="supervised_total", mean_square=release.loss_weights)
                 row["routes"] = _measure(name, args.routes, nets, batch, args.warmup, args.repeats,
                                          args.offload_reference, args.replay, args.per_atom, args.tile_schedule,
                                          check_repeats=args.check_repeats, model_dtype=dtype)

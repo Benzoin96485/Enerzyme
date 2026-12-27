@@ -2,6 +2,8 @@
 
 Use [`enerzyme assess`](../../../docs/user_guide/models/recipe_assessment.rst) for one design. Use the scripts below when two implementations claim to compute the same function. The three default comparisons need the publisher code only in the benchmark process. The optional xPaiNN preset also uses XequiNet components at runtime.
 
+For vector messages, [compare complete ET and ViSNet models](vector.md). This covers a released MD17 aspirin model, its original cutoff convention and the effect of an energy offset on the gradient check. For angular products, [compare published Allegro models](allegro.md).
+
 For released molecular models, [check matched Tauri and MACE-POLAR controls](../../../docs/user_guide/workflows/simulation_tasks.rst#match-the-tauri-potential-before-comparing-kernels) before timing. Match the long-range cutoff even if the neighbor list is unchanged. The Tauri Flash control used an adapted CPU interpreter and supplies no GPU timing.
 
 ## What is compared
@@ -21,6 +23,8 @@ The objects share the publisher's initialized weights (seed 43 except where stat
 
 | Implementation | Configuration | Adaptation |
 | --- | --- | --- |
+| [TorchMD-ET](vector.md) | Six layers, width 128, eight heads. Random control or published MD17 aspirin ZIP | Shared 5 Å graph, full gated readout. The ZIP uses the original standardization and vector cutoff setting. |
+| [Microsoft ViSNet](vector.md) | Nine layers, width 256, degree two | Packed vector projections and a complete readout on degree-one and degree-two features. Nonperiodic inputs only. |
 | [SchNetPack 2.0.4 SchNet](https://github.com/atomistic-machine-learning/schnetpack/blob/v2.0.4/src/schnetpack/representation/schnet.py) | 128 channels, four interactions, 128 Gaussian functions | Compare the atomwise network alone. Coulomb and D3 terms would change the function. |
 | [SchNetPack 2.0.4 PaiNN](https://github.com/atomistic-machine-learning/schnetpack/blob/v2.0.4/src/schnetpack/representation/painn.py) | 128 channels, three interactions, 20 Bessel functions | Copy the Bessel frequencies and map all interaction, mixing and readout tensors. |
 | [Equiformer MD17](https://github.com/atomicarchitects/equiformer/blob/64cb7866f48b9aa156e74a9d6a2ef2663b367437/nets/graph_attention_transformer_md17.py) | Small two-layer model, two heads, 16 exponential basis functions | Use the direct head and the same fixed scatter normalization. Cast the exact one-hot inputs for FP64. |
