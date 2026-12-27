@@ -75,6 +75,10 @@ python -m scripts.audits.contacts.train_aspirin_contacts "$D/aspirin.npz" "$A/re
 python -m scripts.audits.contacts.train_aspirin_contacts "$D/aspirin.npz" "$A/replay.pt" --seed 2026 --replay
 ```
 
+跨设备比较时，给上述常规训练命令加上 `--device cpu --batch-seed 12026`，再用单独的输出文件运行 `--device cuda --batch-seed 12026`。保留相同的 `--seed 2026` 和配方。每次运行先在 CPU 上独立生成完整的行索引表，再传到目标设备。核对输出的 `initial` 和 `batches` 摘要。前者对应初始张量，后者涵盖全部训练步。检查点只保存入选步以前的采样前缀。省略 `--batch-seed` 时仍在目标设备逐步抽样。重放和指定 CUDA 调度均要求使用 CUDA。
+
+保持相同训练样本仍允许舍入、归约顺序和优化器实现产生差异。对每个入选检查点，使用同一设备、精度、图和单位评估留出误差。另外在同一权重上比较两条路径的力和参数梯度。这样可以区分数值改写的直接误差与重新训练后的差异。下表保留原先的 CUDA 逐步抽样结果。
+
 | 三个种子的中位数 | 常规总耗时，s | 重放总耗时，s | 常规 / 再次常规 / 重放的留出力 MAE，kcal/(mol·Å) |
 |---|---:|---:|---:|
 | EquFlashV2 | 175.53 | 40.45 | 2.384 / 2.424 / 2.429 |
