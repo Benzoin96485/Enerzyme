@@ -29,6 +29,29 @@ DEFAULT_LAYER_PARAMS = [
 ]
 
 
+def resolve_pipeline(source, ff_id="FF01"):
+    """Return the selected architecture, layers and build options for inspection or calibration."""
+    from ..mp.recipe.ir import check_recipe, load_model_document, modelhub_entry
+    from . import get_architecture
+
+    if isinstance(source, dict):
+        spec = deepcopy(source)
+        entry = modelhub_entry(spec, ff_id, allow_named=True)
+    else:
+        path = Path(source)
+        if not path.is_file():
+            if path.suffix or path.parent != Path("."):
+                raise FileNotFoundError(path)
+            if ff_id != "FF01":
+                raise ValueError("--ff requires a Modelhub document.")
+            return get_architecture(str(source)).name, None, None
+        spec, entry = load_model_document(path, ff_id)
+    if entry is not None:
+        return get_architecture(entry["architecture"]).name, entry.get("layers"), entry.get("build_params")
+    check_recipe(spec)
+    return "recipe", None, _standalone_params(spec)
+
+
 def _standalone_params(spec, **options):
     """Use the same standalone dimensions for Modelhub export, checks and timing."""
     return dict(dim_embedding=spec["channels"], num_rbf=spec["num_rbf"], max_Za=_DEFAULT_MAX_ZA,

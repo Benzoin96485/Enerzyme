@@ -3,7 +3,6 @@
 import pickle
 import random
 from contextlib import contextmanager
-from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 
@@ -25,28 +24,6 @@ def _construction(seed):
         finally:
             random.setstate(state)
             np.random.set_state(numpy)
-
-
-def _definition(source, ff_id):
-    from ..models.mp.recipe.ir import check_recipe, load_model_document, modelhub_entry
-    from ..models.presets import get_architecture
-
-    if isinstance(source, dict):
-        spec = deepcopy(source)
-        entry = modelhub_entry(spec, ff_id, allow_named=True)
-    else:
-        path = Path(source)
-        if not path.is_file():
-            if path.suffix or path.parent != Path("."):
-                raise FileNotFoundError(path)
-            return get_architecture(str(source)).name, None, None
-        spec, entry = load_model_document(path, ff_id)
-    if entry is not None:
-        return entry["architecture"], entry.get("layers"), entry.get("build_params")
-    from ..models.presets.recipe import _standalone_params
-
-    check_recipe(spec)
-    return "recipe", None, _standalone_params(spec)
 
 
 def _weights(path):
@@ -261,7 +238,9 @@ def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights,
         from ..utils.config_handler import addict2dict
 
         source = addict2dict(source)
-    name, layers, params = _definition(source, ff_id)
+    from ..models.presets.recipe import resolve_pipeline
+
+    name, layers, params = resolve_pipeline(source, ff_id)
     if block_backend is not None:
         if block_backend not in ("native", "recipe") or get_architecture(name).family in ("recipe", "wrapper"):
             raise ValueError("Choose block_backend='native' or 'recipe' for a named preset.")

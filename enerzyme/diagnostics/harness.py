@@ -105,16 +105,12 @@ def clone_batch(batch: Dict, dtype: torch.dtype) -> Dict:
 
 def recipe_pipeline(path):
     """Resolve the layer list and build parameters for either recipe file format."""
-    from enerzyme.models.mp.recipe.ir import check_recipe, load_recipe, modelhub_entry
+    from enerzyme.models.presets.recipe import resolve_pipeline
 
-    spec = load_recipe(path)
-    ff = modelhub_entry(spec)
-    if ff is not None:
-        return ff.get("layers"), ff["build_params"]
-    from enerzyme.models.presets.recipe import _standalone_params
-
-    check_recipe(spec)
-    return None, _standalone_params(spec)
+    name, layers, params = resolve_pipeline(path)
+    if name != "recipe" or params is None:
+        raise ValueError("Expected a standalone recipe or a Modelhub recipe at FF01.")
+    return layers, params
 
 
 def with_core_params(architecture, layers, overrides):

@@ -647,6 +647,9 @@ def test_preset_and_cli_status(monkeypatch, capsys, tmp_path):
     assert code == 1 and r["missing"] == ["median_ms"]
     assert check("--output", str(output))[0] == 2 and json.loads(output.read_text())["status"] == "pass"
     assert check("--limit", "symmetry_E=1", "--limit", "symmetry_E=2")[0] == 2
+    assert check("--ff", "FF42")[0] == 2
+    with pytest.raises(ValueError, match="--ff requires a Modelhub"):
+        assess(EXAMPLE, ff_id="FF42")
     with torch.inference_mode(), pytest.raises(ValueError, match="inference_mode"):
         assess(EXAMPLE, dataset=WATER)
 
@@ -783,6 +786,7 @@ def test_paired_fits_retain_budget_failures_and_block_incomplete_comparisons(tmp
 def test_modelhub_recipe_accepts_training_metadata_and_rejects_duplicate_operations(tmp_path):
     from textwrap import indent
 
+    from enerzyme.diagnostics.harness import recipe_pipeline
     from enerzyme.models.mp.recipe.ir import load_model_document
     from enerzyme.models.presets.recipe import _standalone_params
     from enerzyme.utils.config_handler import YamlHandler
@@ -794,17 +798,38 @@ def test_modelhub_recipe_accepts_training_metadata_and_rejects_duplicate_operati
     path = tmp_path / "model.yaml"
     path.write_text(source)
     assert load_model_document(path)[1]["build_params"] == params
+    assert recipe_pipeline(path) == (None, params)
 
     parsed = YamlHandler(str(path)).read_yaml()
     direct, training = [assess(cfg, init_seed=113)["model"] for cfg in (path, parsed)]
     assert direct["definition_sha256"] == training["definition_sha256"]
     assert direct["tensors_sha256"] == training["tensors_sha256"]
+    # The training launcher merges both tables, with external entries last.
+    path.write_text(source + "  external_FFs:\n    FF01: {architecture: recipe, build_params: {<<: *settings, optimize: false}}\n")
+    assert recipe_pipeline(path) == (None, dict(params, optimize=False))
+    path.write_text(source.replace("architecture: recipe", "architecture: Recipe"))
+    assert recipe_pipeline(path) == (None, params)
+    assert assess(path, init_seed=113)["model"]["tensors_sha256"] == direct["tensors_sha256"]
     path.write_text(source + "extra: {<<: {a: 1, a: 2}}\n")
     with pytest.raises(ValueError, match="duplicate key 'a'"):
         load_model_document(path)
     path.write_text(source.replace("ops:", "ops: []\n        ops:"))
     with pytest.raises(ValueError, match="duplicate key 'ops'"):
         load_model_document(path)
+
+
+def test_repeated_modelhub_id_cannot_hide_a_recipe(tmp_path):
+    from enerzyme.models.mp.recipe.ir import load_model_document
+    from enerzyme.utils.config_handler import YamlHandler
+
+    path = tmp_path / "model.yaml"
+    hub = "settings: &opts {architecture: schnet, suffix: 1e-6}\nModelhub:\n  internal_FFs:\n"
+    named = "    FF01: {<<: *opts, active: true}\n"
+    path.write_text(hub + named)
+    assert load_model_document(path)[1] == YamlHandler(path).read_yaml().Modelhub.internal_FFs.FF01
+    path.write_text(hub + "    FF01: {architecture: recipe, build_params: {}}\n" + named)
+    with pytest.raises(ValueError, match="duplicate key 'FF01'"):
+        assess(path)
 
 
 def test_paired_modelhub_uses_selected_build_inputs(tmp_path):

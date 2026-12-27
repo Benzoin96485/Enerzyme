@@ -34,7 +34,9 @@ def test_checkpoint_units_are_visible_and_cannot_flip_a_paired_verdict(tmp_path)
     partial = assess(MODEL, energy_scale="std", **opts)
     assert "--energy-shift mean" in _summary(partial) and "--energy-scale std" not in _summary(partial)
     legacy = dict(raw, model={k: v for k, v in raw["model"].items() if k not in ("program_sha256", "options_sha256")})
-    for other in (raw, partial, legacy):
+    # Older reports can retain the spelling of the supplied preset.
+    alias = dict(raw, model=dict(raw["model"], architecture="Recipe"))
+    for other in (raw, partial, legacy, alias):
         with pytest.raises(ValueError, match="energy-scale"):
             compare_assessments(full, other)
     explicit = assess(MODEL, energy_scale=3., energy_shift=12., **opts)

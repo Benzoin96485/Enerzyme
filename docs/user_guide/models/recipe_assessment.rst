@@ -12,8 +12,12 @@ Pass a training configuration directly, for example
 The Python entry point also accepts the object returned by
 ``YamlHandler.read_yaml()``. A Modelhub file with an inline recipe
 may use YAML merge defaults and numeric keys in data settings.
-Explicit duplicate keys are rejected. Standalone recipe files use
-string keys. To check that two runs selected the same network, compare
+The file reader rejects explicit duplicate keys before selecting any
+model. Pass the file itself for this check. A dictionary may already
+have lost a repeated key. A nondefault ``--ff`` requires a Modelhub
+document. Standalone recipes use string keys.
+
+To check that two runs selected the same network, compare
 ``model.definition_sha256`` and ``model.tensors_sha256``. The full file
 fingerprint can differ when unrelated training settings change.
 

@@ -119,6 +119,11 @@ class _ModelhubLoader(_Loader):
     modelhub = True
 
 
+class _TrainingLoader(_ModelhubLoader):
+    # Keep named model values identical to training, even for scalars like 1e-6.
+    yaml_implicit_resolvers = yaml.SafeLoader.yaml_implicit_resolvers
+
+
 def load_recipe(path):
     """Load a YAML or JSON recipe document without evaluating Python."""
     return yaml.load(Path(path).read_text(encoding="utf8"), Loader=_Loader)
@@ -135,6 +140,7 @@ def modelhub_entry(config, ff_id="FF01", *, allow_named=False):
         # A single, self-contained layer stack has no other IDs.
         config = {"Modelhub": {"internal_FFs": {"FF01": config}}}
     if not isinstance(config, dict) or "Modelhub" not in config:
+        _require(not allow_named or ff_id == "FF01", "--ff requires a Modelhub document")
         return None
     hub = config["Modelhub"]
     _require(isinstance(hub, dict), "Modelhub must be a mapping")
@@ -151,12 +157,16 @@ def modelhub_entry(config, ff_id="FF01", *, allow_named=False):
         isinstance(entry, dict) and isinstance(entry.get("architecture"), str),
         f"expected a Modelhub architecture at {ff_id}",
     )
-    if entry["architecture"] == "recipe" or not allow_named:
-        _require(
-            entry["architecture"] == "recipe" and isinstance(entry.get("build_params"), dict),
-            f"expected a Modelhub recipe pipeline with build_params at {ff_id}",
-        )
-    return entry
+    # The preset registry is case-insensitive. Match it before deciding
+    # which scalar resolver and required fields apply to this entry.
+    recipe = entry["architecture"].lower() == "recipe"
+    if allow_named and not recipe:
+        return entry
+    _require(
+        recipe and isinstance(entry.get("build_params"), dict),
+        f"expected a Modelhub recipe pipeline with build_params at {ff_id}",
+    )
+    return dict(entry, architecture="recipe")
 
 
 def load_model_document(path, ff_id="FF01"):
@@ -164,10 +174,10 @@ def load_model_document(path, ff_id="FF01"):
 
     Named configurations follow the YAML conventions used for training,
     including merge keys and numeric keys in unrelated data settings.
-    Recipe documents reject duplicate keys. Standalone recipes require string keys.
+    All files reject duplicate keys. Standalone recipes require string keys.
     """
     text = Path(path).read_text(encoding="utf8")
-    document = yaml.safe_load(text)
+    document = yaml.load(text, Loader=_TrainingLoader)
     entry = modelhub_entry(document, ff_id, allow_named=True)
     if entry is not None and entry["architecture"] != "recipe":
         return document, entry

@@ -1340,10 +1340,10 @@ def compare_assessments(baseline, candidate):
     # Distinct fits can need distinct conversions. Changing the units of
     # one fixed predictor cannot establish a smaller error.
     a, b = baseline.get("model", {}), candidate.get("model", {})
-    identity = ("architecture",)
     same_weights = a.get("tensors_sha256") and a["tensors_sha256"] == b.get("tensors_sha256")
     if a.get("program_sha256") and b.get("program_sha256"):
-        identity += ("program_sha256", "options_sha256")
+        # A different preset spelling can resolve to the same program.
+        identity = ("program_sha256", "options_sha256")
         # A buffer edit can leave the predictor unchanged. Keep the units
         # fixed when comparing the same program and nonempty parameter set.
         params = a.get("parameters_sha256")
@@ -1351,7 +1351,7 @@ def compare_assessments(baseline, candidate):
                 and params == b.get("parameters_sha256")):
             same_weights = True
     else:  # Earlier reports identify the definition by its configuration.
-        identity += ("config_sha256", "ff_id", "block_backend", "test_mode")
+        identity = ("architecture", "config_sha256", "ff_id", "block_backend", "test_mode")
     conversions = ("energy_scale", "energy_shift") if "energy_mae_per_atom" in baseline["metrics"] else ("energy_scale",)
     if (baseline["metrics"] and same_weights and all(a.get(k) == b.get(k) for k in identity)
             and any(baseline.get(k) != candidate.get(k) for k in conversions)):
