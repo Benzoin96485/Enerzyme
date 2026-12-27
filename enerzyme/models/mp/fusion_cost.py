@@ -547,18 +547,24 @@ class FusionPolicy:
             if cost.break_even_calls <= self.expected_calls and cost.peak_extra_bytes <= self.workspace_bytes
         }
 
-    def considering(self, rule):
-        """Avoid creating temporary inputs for a rule with no calibration."""
+    def considering(self, rule, *, exact_input=None):
+        """Skip impossible measurements before inspecting backend and gradient state.
+
+        Supply an input only at sites requiring an exact shape match. A
+        transferable recipe graph must still reach the full decision.
+        """
         if _ENUMERATE.get():
             return True
         if self._trial is not None:
             return self._trial["rule"] == rule
+        shape = list(exact_input.shape) if exact_input is not None and _AUDIT.get() is None else None
         return any(
             verified
             and cost.break_even_calls is not None
             and cost.break_even_calls <= self.expected_calls
             and cost.peak_extra_bytes <= self.workspace_bytes
             and w.get("rule") == rule
+            and (shape is None or w.get("shape") == shape)
             for _, w, verified, cost in self.records
         )
 

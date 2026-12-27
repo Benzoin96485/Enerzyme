@@ -353,12 +353,12 @@ def _periodic_drude(model, layer, state, policy, pos, sites, cell):
     """
     rule = "drude_mesh_field"
     if (
-        not policy.considering(rule)
+        not torch.is_tensor(pos)
+        or not policy.considering(rule, exact_input=pos)
         or not layer.polarization
         or getattr(layer, "analytic_mesh_field", False)
         or not torch.is_tensor(cell)
         or cell.shape not in ((3, 3), (1, 3, 3))
-        or not torch.is_tensor(pos)
         or not pos.numel()
         or pos.device.type not in ("cpu", "cuda")
         or pos.dtype not in (torch.float32, torch.float64)
@@ -571,7 +571,7 @@ class LayerPlan:
         return model._run_core(inputs, fresh)
 
     def _project(self, model, source, x, nodes, modules, *, ctx=None):
-        if self.policy is not None and not self.policy.considering("radial_projection"):
+        if self.policy is not None and not self.policy.considering("radial_projection", exact_input=x):
             return None
         # In sensitive stacks a different GEMM shape can perturb forces
         # even with deterministic reductions. Keep the measured policy
@@ -727,8 +727,8 @@ class LayerPlan:
                 tile=layer.pair_chunk,
             )
         if (
-            self.policy.considering(rule)
-            and torch.is_tensor(x)
+            torch.is_tensor(x)
+            and self.policy.considering(rule, exact_input=x)
             and x.is_cuda
             and torch.version.cuda is not None
             and x.numel()

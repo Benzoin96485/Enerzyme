@@ -385,6 +385,31 @@ def _replay_record(net, data, rule, *, legacy=False):
     return key
 
 
+def test_exact_shape_miss_skips_backend_probe_but_keeps_rejection_in_traces(monkeypatch):
+    from enerzyme.models.mp import fusion_cost
+
+    net = build("schnet").train()
+    source, other = batch(6), batch(8)
+    key = _replay_record(net, source, "radial_projection")
+    calls = []
+
+    def probe(device):
+        calls.append(device)
+        return target(device)
+
+    monkeypatch.setattr(fusion_cost, "target", probe)
+    result = net(dict(other, Ra=other["Ra"].detach().requires_grad_()))
+    assert not calls
+    with trace_fusions(include_unmeasured=False) as events:
+        again = net(dict(other, Ra=other["Ra"].detach().requires_grad_()))
+    torch.testing.assert_close(result["Fa"], again["Fa"])
+    assert len(calls) == 1 and events[0]["reason"] == "unmeasured workload"
+    assert events[0]["workload"]["shape"] != key["shape"]
+    net(dict(source, Ra=source["Ra"].detach().requires_grad_()))
+    assert len(calls) == 2
+    assert any(row["selected"] for row in step(net, source)[1])
+
+
 @pytest.mark.parametrize("recipe", [True, False])
 def test_replay_rechecks_parameters_outside_the_selected_sites(recipe):
     net = (_indexed_replay() if recipe else build("schnet")).train()

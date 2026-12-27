@@ -693,6 +693,14 @@ models. An equal peak does not guarantee equal time. The workspace
 limit is relative to the calibration control. It cannot bound total
 memory.
 
+For rules that need an exact input shape, an unmatched shape now skips
+the backend and trainable-parameter checks. Tracing still reports the
+full rejection reason. On three new PhysNet frames this saved 0.54–0.83 ms
+per step on V100 where the radial plan still had enough calls to qualify.
+A fourth setting had already rejected the plan on startup cost. All four
+ran close to the configured model. Transferable graph rules continue to
+check their own bounds on the actual workload.
+
 The independent test saves the plan at the selected precision **before**
 installing any holdout policy. A YAML ``fuse_layers: true`` adds the ordinary
 static layer plan here (``static_layer_control``). As in calibration, an
@@ -1041,6 +1049,13 @@ change gave a median warm ratio of 1.028. The full policy reached
 installation at 1,000 calls. Treat the latter as a close result.
 These trials preceded the structure-count check. Refit older
 policies before deployment.
+
+With the structure count included, we also fitted the released
+SpookyNet model on two four-thread Xeons. The same rule won locally
+on each target. Replaying those profiles on the six CPU and software
+settings selected it in all 24 matching cases. All 120 changes to
+CPU, library or instruction-set settings fell back. Refit on the
+destination to learn whether the optimization still helps.
 
 .. _polynomial-channels:
 

@@ -255,6 +255,40 @@ and both modes. The ratios below concern warm steps on supplied graphs.
   The publisher remained faster by the frozen medians. These
   measurements exclude compilation and calibration costs.
 
+### Can a measured choice travel with the weights?
+
+Use the same released checkpoint with two HcgC frames (545 atoms,
+296,480 directed pairs). Fit on the first, measure on the second.
+Compare the ordinary recipe with the installed policy and compare the
+unselected control with the forced dense score. Record the target
+with the fit. Run FP32 and FP64, frozen forces and a backward pass for
+`(E/N)² + mean(F²)`. The publisher supplies the numerical reference for
+both poses, including 498,365 gradient components when training.
+Run each setting with four threads. This tests the cost of execution
+on a larger graph. These weights describe methylene.
+
+Use separate processes for each PyTorch stack (2.13 and 2.5.1) and
+CPU setting (Xeon Gold 6248, Platinum 8260, and the same 8260 with
+`ATEN_CPU_CAPABILITY=avx2`, `MKL_ENABLE_INSTRUCTIONS=AVX2` and
+`ONEDNN_MAX_CPU_ISA=AVX2`). Each profile includes one structure.
+All 24 locally fitted policies used dense scores on the second pose.
+Ordinary / auto warm medians ranged from 1.042 to 1.077 with median
+1.054. Charging calibration and installation gave projected payback
+at 533–920 calls. At 1,000 calls the median projected ratio was 1.016.
+Splitting by which arm ran first left 23/24 above one in both orders.
+These are short measurements extrapolated to repeated use of that
+pose. The cost of the full CLI, including validation, can be higher.
+
+Now reload all six profiles for each precision and mode on each
+destination. Check the actual operator and the reason in a fusion
+trace. On frame two, all 24 matches executed dense scores. All
+120 mismatches declined with `target mismatch`, including 16 changing
+only CPU model, 16 changing the instruction set and library controls
+on one CPU, and 24 changing only the software stack. An expanded
+trace agreed in every case. All replays passed the publisher checks.
+Only the fits above measure speed. Agreement on the best operation
+does not tell us how quickly it pays back in a different process.
+
 ## Ordered angular sums with GemNet-T
 
 Use a local [TUM-DAML checkout at a0164f7](https://github.com/TUM-DAML/gemnet_pytorch/tree/a0164f74217155232d39c35f0bb2c016bd3f44da) and its PyTorch dependencies for this optional comparison. The adapter reads the upstream configuration and fitted scales. The Enerzyme recipe has no dependency on that checkout.
