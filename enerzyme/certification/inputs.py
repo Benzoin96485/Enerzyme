@@ -227,6 +227,17 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
     return model
 
 
+def _with_precision(model, policy):
+    if policy is None:
+        return model
+    import json
+    from ..models.mp.rotation_precision import apply_rotation_precision
+
+    if isinstance(policy, (str, Path)):
+        policy = json.loads(Path(policy).read_text(encoding="utf8"))
+    return apply_rotation_precision(model, policy)
+
+
 def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode):
     """A fresh private model can go straight into its first assessment."""
     import torch

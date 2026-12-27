@@ -15,7 +15,7 @@ from ..certification import certify
 from ..certification.api import _resolve
 from ..certification.controls import _ACTIONS, _check_pair, _gaps, _member_gaps, _pose, _probe
 from ..certification.frames import frames
-from ..certification.inputs import _real, edge_multiset_digest, molecular_graph, tensor_digest
+from ..certification.inputs import _real, _with_precision, edge_multiset_digest, molecular_graph, tensor_digest
 from .labels import graph_and_labels, label_arguments, model_targets, training_batch, units
 
 
@@ -998,12 +998,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     # isolation here, especially for potentials with large parameter tables.
     if model is source and (dataset is not None or any(m.training for m in model.modules())):
         model = _copy_model(model).eval()
-    if precision_policy is not None:
-        from ..models.mp.rotation_precision import apply_rotation_precision
-
-        if isinstance(precision_policy, (str, Path)):
-            precision_policy = json.loads(Path(precision_policy).read_text(encoding="utf8"))
-        model = apply_rotation_precision(model, precision_policy)
+    model = _with_precision(model, precision_policy)
     external = _input_radius(model, graph_radius, max_neighbors, dataset)
     compiled = (hasattr(model, "block_recipe") or getattr(model, "recipe_spec", None) is not None
                 or getattr(model, "layer_plan", None) is not None)
@@ -1712,17 +1707,14 @@ def _summary(report):
 
 def run(args):
     import sys
-    import torch
     import yaml
 
-    from ..certification.cli import _limits
+    from ..certification.cli import _limits, _model_options
     from ..models.mp.calibration import LOSS_FIELDS
 
     try:
         report = assess(
-            args.source, dataset=args.dataset, indices=args.frames, all_frames=args.all_frames, ff_id=args.ff,
-            checkpoint=args.checkpoint, init_seed=args.init_seed, weights=args.weights, test_mode=args.test_mode,
-            block_backend=args.block_backend, device=args.device, dtype=getattr(torch, args.dtype) if args.dtype else None,
+            args.source, **_model_options(args), dataset=args.dataset, indices=args.frames, all_frames=args.all_frames,
             symmetry=args.symmetry, trajectory=args.trajectory, cutoff=args.cutoff, max_neighbors=args.max_neighbors,
             graph_radius=args.graph_radius, max_probes=args.max_probes, control_indices=args.control_frames,
             energy_scale=args.energy_scale, energy_shift=args.energy_shift,

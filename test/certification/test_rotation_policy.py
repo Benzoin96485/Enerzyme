@@ -330,6 +330,7 @@ def test_cli_budget_check_does_not_search_or_apply_a_policy(tmp_path, monkeypatc
 
 
 def test_cli_calibrate_and_apply(tmp_path, monkeypatch, capsys):
+    from enerzyme.certification import cli
     from enerzyme.cli import main
 
     dataset = tmp_path / "data.json"
@@ -339,10 +340,19 @@ def test_cli_calibrate_and_apply(tmp_path, monkeypatch, capsys):
     args = ["enerzyme", "precision", *source, "--holdout-frames", "1", "--tolerance", "Fa=.001",
             "--screen-pairs", "1", "--repeats", "1", "--max-probability", ".5", "--max-local", "2",
             "--min-latency-gain", ".1"]
+    reads = []
+    frames = cli.frames
+
+    def record(path, selected, *args, **kwargs):
+        reads.append(selected)
+        return frames(path, selected, *args, **kwargs)
+
+    monkeypatch.setattr(cli, "frames", record)
     monkeypatch.setattr(sys, "argv", [*args, "--output", str(policy)])
     assert main() == 0
     data = json.loads(policy.read_text())
     assert data["frames"] == [0] and data["holdout_frames"] == [1]
+    assert reads == [[0, 1]]
     assert data["design"]["min_latency_gain"] == .1
     assert any(row["name"].startswith("local_") for row in data["candidates"])
     assert "Joint exceedance" in capsys.readouterr().out

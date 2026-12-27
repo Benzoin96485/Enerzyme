@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .._execution import deterministic_argument
 from .api import METHODS, METHOD_OPTIONS, certify
-from .inputs import _load_model as load_model
+from .inputs import _load_model as load_model, _with_precision
 from .frames import certify_frames, frames
 
 
@@ -44,6 +44,16 @@ def model_arguments(parser, *, dataset_help="XYZ, extended XYZ, graph JSON or JS
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--frames", type=int, nargs="+", help="zero-based frame indices (default 0)")
     selection.add_argument("--all-frames", action="store_true", help="explicitly evaluate every frame")
+
+
+def _model_options(args, dtype=None):
+    """Translate model_arguments once for all four diagnostics commands."""
+    import torch
+
+    dtype = dtype or args.dtype
+    return dict(checkpoint=args.checkpoint, ff_id=args.ff, init_seed=args.init_seed, weights=args.weights,
+                block_backend=args.block_backend, test_mode=args.test_mode, device=args.device,
+                dtype=getattr(torch, dtype) if dtype else None)
 
 
 class _MethodHelp(argparse.Action):
@@ -294,11 +304,14 @@ def _select(args, model):
         raise ValueError("--check-at requires --check-budgets.")
     if args.fp64_mode and not args.fp64_tolerance:
         raise ValueError("Use --fp64-tolerance to select an --fp64-mode.")
-    holdout = args.holdout_frames or []
-    if holdout and (args.all_frames or set(holdout).intersection(args.frames or [0])):
+    holdout = set(args.holdout_frames or ())
+    if holdout and (args.all_frames or holdout.intersection(args.frames or [0])):
         raise ValueError("Keep --holdout-frames separate from the pilot frames.")
-    pilot = list(frames(args.dataset, args.frames, args.all_frames))
-    extra = list(frames(args.dataset, holdout, False)) if holdout else []
+    # Read once in dataset order. Keep duplicate IDs visible to frames().
+    selected = (args.frames or [0]) + args.holdout_frames if holdout else args.frames
+    pilot, extra = [], []
+    for row in frames(args.dataset, selected, args.all_frames):
+        (extra if row[0] in holdout else pilot).append(row)
     _, report = compile_rotation_precision(
         model, [data for _, data in pilot], holdouts=[data for _, data in extra],
         tolerance=tolerance, change_tolerance=change or None, pairs=args.pairs,
@@ -342,7 +355,6 @@ def _select(args, model):
 
 
 def run(args):
-    import torch
     import yaml
 
     try:
@@ -359,23 +371,14 @@ def run(args):
             if args.checkpoint is None and args.init_seed is None:
                 args.init_seed = 105
 
-        def build(dtype):
-            return load_model(args.source, checkpoint=args.checkpoint, ff_id=args.ff,
-                              init_seed=args.init_seed, weights=args.weights, device=args.device,
-                              block_backend=args.block_backend, test_mode=args.test_mode,
-                              dtype=getattr(torch, dtype) if dtype else None)
-
-        model = build(args.dtype)
+        model = load_model(args.source, **_model_options(args))
         if selecting:
             return _select(args, model)
         if args.reference_dtype:
-            options["reference"] = build(args.reference_dtype)
+            options["reference"] = load_model(args.source, **_model_options(args, args.reference_dtype))
         elif args.precision_policy and (args.change_tolerance or args.method == "sampled"):
             options["reference"] = model
-        if args.precision_policy:
-            from ..models.mp.rotation_precision import apply_rotation_precision
-
-            model = apply_rotation_precision(model, json.loads(args.precision_policy.read_text()))
+        model = _with_precision(model, args.precision_policy)
         if args.method == "static":
             report = certify(model, **options)
             if args.output:

@@ -4,9 +4,9 @@ import json
 import math
 from contextlib import closing, nullcontext
 
-from ..certification.cli import model_arguments
+from ..certification.cli import _model_options, model_arguments
 from ..certification.frames import frames
-from ..certification.inputs import _construction, load_model, molecular_graph
+from ..certification.inputs import _construction, _with_precision, load_model, molecular_graph
 
 
 def benchmark_pair(reference, candidate, example, cycles=10, *, rtol=None, atol=None):
@@ -515,7 +515,6 @@ def _inputs(args, model):
 
 
 def run(args):
-    import torch
     import yaml
 
     parser = args.benchmark_parser
@@ -526,13 +525,7 @@ def run(args):
     if args.test_mode and args.mode == "train":
         parser.error("Choose evaluation mode for --test-mode.")
     try:
-        model = load_model(args.source, checkpoint=args.checkpoint, ff_id=args.ff, init_seed=args.init_seed,
-                           dtype=getattr(torch, args.dtype) if args.dtype else None, device=args.device,
-                           weights=args.weights, block_backend=args.block_backend, test_mode=args.test_mode)
-        if args.precision_policy:
-            from ..models.mp.rotation_precision import apply_rotation_precision
-
-            model = apply_rotation_precision(model, json.loads(args.precision_policy.read_text()))
+        model = _with_precision(load_model(args.source, **_model_options(args)), args.precision_policy)
         with args.output.open("x", encoding="utf8") if args.output else nullcontext() as file:
             for frame, graph in _inputs(args, model):
                 result = benchmark(model, graph, mode=args.mode, repeats=args.repeats, warmup=args.warmup,
