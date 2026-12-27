@@ -9,7 +9,6 @@ import torch
 from enerzyme import apply_rotation_precision, assess, compile_rotation_precision
 from enerzyme.certification import load_model, molecular_graph
 from enerzyme.certification.inputs import edge_multiset_digest, tensor_digest
-from enerzyme.diagnostics.assessment import _summary
 from enerzyme.models.mp.precision_identity import policy_digest
 
 
@@ -51,7 +50,7 @@ def test_multiset_keeps_parallel_edge_images_multiplicity_and_nonedge_inputs():
     assert edge_multiset_digest(empty) == _ordered(empty)
 
 
-def test_policy_evidence_survives_json_and_rejects_incomplete_v3(monkeypatch):
+def test_policy_evidence_survives_json_and_rejects_incomplete_evidence(monkeypatch):
     monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency", lambda *args: [1.])
     source = load_model("schnet", init_seed=43, dtype=torch.float32)
     graph = molecular_graph(dict(WATER, Q=1))
@@ -61,27 +60,24 @@ def test_policy_evidence_survives_json_and_rejects_incomplete_v3(monkeypatch):
         screen_pairs=1, max_probability=.5, confidence=.8, repeats=1,
     )
     policy = json.loads(json.dumps(policy))
-    assert policy["format"] == "enerzyme.rotation_precision.v3"
+    assert policy["format"] == "enerzyme.rotation_precision.v4"
     assert policy["design"]["graph_sha256"] == [_ordered(molecular_graph(WATER)), _ordered(graph)]
     opts = dict(dataset=reordered, limits={"symmetry_Fa": .01})
     report = assess(source, precision_policy=policy, **opts)
     assert report["sample"]["policy_reordered_graph_matches"] == {"calibration": 0, "holdout": 1}
     assert "precision_policy_overlap" in report["review"]
 
-    legacy = deepcopy(policy)
-    legacy["format"] = "enerzyme.rotation_precision.v2"
-    del legacy["design"]["edge_multiset_sha256"]
-    legacy["policy_sha256"] = policy_digest(legacy)
-    old = assess(source, precision_policy=legacy, **opts)
-    assert "policy_reordered_graph_matches" not in old["sample"]
-    assert "edge orders can hide overlap" in _summary(old)
-    assert "precision_policy_overlap" not in old["review"]
-    assert old["sample"]["graphs_sha256"] == report["sample"]["graphs_sha256"]
-    assert old["metrics"] == report["metrics"]
-    assert "precision_policy_overlap" in assess(source, precision_policy=legacy, dataset=graph)["review"]
+    for version in ("v2", "v3"):
+        legacy = deepcopy(policy)
+        legacy["format"] = "enerzyme.rotation_precision." + version
+        del legacy["source"]["parameter_grad"]
+        legacy["policy_sha256"] = policy_digest(legacy)
+        with pytest.raises(ValueError, match="parameter gradient mask"):
+            assess(source, precision_policy=legacy, **opts)
 
     for key, value in (("graph_sha256", []), ("edge_multiset_sha256", None),
                        ("edge_multiset_sha256", ["!" * 64] * 2), ("input_multiset_sha256", []),
+                       ("input_multiset_sha256", None),
                        ("calibration_frames", True)):
         broken = deepcopy(policy)
         if value is None:

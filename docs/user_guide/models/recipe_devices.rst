@@ -920,10 +920,10 @@ rigid transforms or graphs with different skin edges.
 
 Any match adds ``precision_policy_overlap`` to the review
 reasons. Both splits informed the choice, so use fresh frames to
-assess transfer. Version 2 policies can still replay but check only
-the original edge order. Early version 3 reports omit the input-cast
-check. Missing or empty mappings indicate unavailable checks. Zero
-matches alone cannot establish independence.
+assess transfer. Zero matches alone cannot establish independence.
+Version 4 requires fingerprints for the original inputs, reordered
+edges and inputs at the chosen precision. Older reports remain useful
+for inspection. Rerun selection before deployment.
 
 Only the current checks and limits determine the new verdict.
 ``rotation_Fa`` here checks a fixed rotation. To estimate exceedance
@@ -933,8 +933,21 @@ In Python, pass the saved report or its path as ``precision_policy``
 to ``assess``. This option measures one graph at a time on the selected
 target. Use separate runs for training, frozen or MD execution, batch
 checks, stress, trajectories and device comparisons. Preserve the
-parameter gradient flags used during selection. The policy format
-does not record custom changes to those flags.
+parameter gradient flags used during selection. A change to even one
+parameter's ``requires_grad`` flag invalidates the policy. Freezing can
+change which matrix multiplication runs even during evaluation. On a
+three-atom FP32 GRACE-FS control, freezing the same weights changed the
+force vector by :math:`3.13\times10^{-7}` in L2 norm. A policy selected
+with a :math:`10^{-8}` force change budget would miss that difference.
+Revalidate in the exact mode used in production.
+
+Keep the same fusion measurements, vetoes and receiver schedule, too.
+Changing the receiver tile from four edges to 1,024 on a six-atom
+FP32 example changed the force by :math:`1.30\times10^{-7}` in
+``first_network.yaml`` and :math:`2.36\times10^{-8}` in ``scalar.yaml``.
+The weights were identical. A different order of addition is enough
+to invalidate a tight numerical budget. Select precision after
+choosing the execution plan.
 
 Both ``compile_rotation_precision`` and ``apply_rotation_precision``
 keep input fingerprints on the returned Python module. Passing that

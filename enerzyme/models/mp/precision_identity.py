@@ -140,6 +140,23 @@ def options_digest(model):
     return sha256(_dump(options).encode()).hexdigest()
 
 
+def dispatch_digest(model):
+    """Bind precision evidence to actual replay settings, measured choices and vetoes."""
+    from .fusion import LayerPlan
+
+    plans = {}
+    for name, layer in model.named_modules():
+        plan = getattr(layer, "layer_plan", None)
+        if not isinstance(plan, LayerPlan):
+            continue
+        if (policy := plan.policy) is not None:
+            plans[name, "fusion"] = (policy.replay_settings(), policy.records, policy.rejections, policy._trial)
+        if plan.receiver_plan is not None:
+            plans[name, "receivers"] = plan.receiver_plan.describe()
+    if plans:
+        return sha256(_dump(_option(plans)).encode()).hexdigest()
+
+
 def policy_digest(report):
     """Detect incomplete records or accidental edits on JSON round trips."""
     keys = ("format", "status", "source", "design", "candidates", "selected", "selected_model")

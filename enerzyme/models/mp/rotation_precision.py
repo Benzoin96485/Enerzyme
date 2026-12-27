@@ -12,7 +12,7 @@ from .fusion import compile_layers
 from .fusion_cost import program_signature
 from .precision import _choices, _install, _plans
 from .precision_core import core_regions
-from .precision_identity import numerical_target, options_digest, policy_digest, runtime
+from .precision_identity import dispatch_digest, numerical_target, options_digest, policy_digest, runtime
 from .precision_tables import _fp64_reductions, _restore_tables, _stored_double, rebuild_precision_tables
 from .recipe.precision_report import (
     MIXED_CAST_RULE, _check_seed, _control, _distance, _dtypes, _first_pose, _fixed_execution, _format,
@@ -23,8 +23,8 @@ from .recipe.rotation_risk import (
 )
 
 
-_FORMAT = "enerzyme.rotation_precision.v3"
-_ORDERED_FORMAT = "enerzyme.rotation_precision.v2"
+_FORMAT = "enerzyme.rotation_precision.v4"
+_GRAPH_DIGESTS = ("graph_sha256", "edge_multiset_sha256", "input_multiset_sha256")
 
 
 def _identity(model):
@@ -38,7 +38,11 @@ def _identity(model):
     if any(not can_inline(m) for m in model.modules()):
         raise ValueError("Use a model without hooks or overridden forwards for precision replay.")
     return dict(program=program_signature(model), options_sha256=options_digest(model), **_dtypes(model, fmt),
+                dispatch_sha256=dispatch_digest(model),
                 test_mode=getattr(model, "test_mode", None),
+                # Identical weights can switch the forward and force VJP from MM
+                # to BMM when frozen. Program order already binds these bits to names.
+                parameter_grad=[p.requires_grad for p in model.parameters()],
                 tensors_sha256=model_digest(model),
                 config_sha256=getattr(model, "_certification_source", {}).get("config_sha256"),
                 target=numerical_target(device), runtime=runtime())
@@ -53,13 +57,10 @@ def _bind_selected_weights(net, report):
     # returned model to assess must not turn calibration data into a test
     # set. Do not attach candidate timings or a historical pass.
     design = report["design"]
-    keys = ("graph_sha256",)
-    if report["format"] == _FORMAT:
-        keys += ("edge_multiset_sha256", "input_multiset_sha256")
     evidence = dict(
         format=report["format"], policy_sha256=report["policy_sha256"], selected=report["selected"],
         input_dtype=_format(net)[1], calibration=design.get("calibration_frames", 0),
-        holdout=design.get("holdout_frames", 0), hashes={k: tuple(design[k]) for k in keys if k in design},
+        holdout=design.get("holdout_frames", 0), hashes={k: tuple(design[k]) for k in _GRAPH_DIGESTS},
     )
     net._certification_policies = (*getattr(net, "_certification_policies", ()), evidence)
     return net
@@ -498,7 +499,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
 
 
 def _validate_graph_digests(design):
-    """A v3 replay must not silently degrade to ordered-only overlap checks."""
+    """Replays need the inputs, edge order and rounding controls for every frame."""
     import re
 
     counts = ("calibration_frames", "holdout_frames")
@@ -506,10 +507,7 @@ def _validate_graph_digests(design):
             or design["calibration_frames"] < 1 or design["holdout_frames"] < 0):
         raise ValueError("Invalid precision report frame counts.")
     total = sum(design[k] for k in counts)
-    fields = ["graph_sha256", "edge_multiset_sha256"]
-    if "input_multiset_sha256" in design:  # Early v3 reports only have the first two.
-        fields.append("input_multiset_sha256")
-    for field in fields:
+    for field in _GRAPH_DIGESTS:
         values = design.get(field)
         if (not isinstance(values, list) or len(values) != total
                 or any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v) for v in values)):
@@ -519,14 +517,17 @@ def _validate_graph_digests(design):
 def apply_rotation_precision(model, report):
     """Replay a successful policy on the same source weights and target.
 
-    The fingerprint detects changes in tensors, structure, device and runtime
-    settings. Use trusted reports. These checks catch accidental edits and
+    The fingerprint binds weights, parameter gradient flags, structure, device
+    and runtime settings. Use trusted reports. These checks catch accidental edits and
     do not authenticate reports or inspect arbitrary Python code. Revalidate
     after changing source code, custom operators or input distribution.
     """
     if isinstance(report, dict) and report.get("format") == "enerzyme.rotation_precision.v1":
         raise ValueError("Re-run precision selection. The older policy could round an exceedance down to a tie.")
-    valid = (isinstance(report, dict) and report.get("format") in (_FORMAT, _ORDERED_FORMAT)
+    if isinstance(report, dict) and report.get("format") in ("enerzyme.rotation_precision.v2",
+                                                              "enerzyme.rotation_precision.v3"):
+        raise ValueError("Re-run precision selection. Older policies lack the parameter gradient mask.")
+    valid = (isinstance(report, dict) and report.get("format") == _FORMAT
              and report.get("status") == "statistical_pass" and isinstance(report.get("source"), dict))
     current = _identity(model) if valid else None
     if not valid or report["source"] != current:
@@ -537,8 +538,7 @@ def apply_rotation_precision(model, report):
                          + detail)
     if report.get("policy_sha256") != policy_digest(report):
         raise ValueError("The precision report was edited or is incomplete. Re-run calibration.")
-    if report["format"] == _FORMAT:
-        _validate_graph_digests(report.get("design"))
+    _validate_graph_digests(report.get("design"))
     selected = [row for row in report["candidates"] if row["name"] == report["selected"]]
     if (len(selected) != 1 or not selected[0].get("validation", {}).get("accepted")
             or not selected[0].get("identity_drift", {}).get("accepted")):

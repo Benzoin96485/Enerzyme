@@ -368,6 +368,57 @@ def test_cli_calibrate_and_apply(tmp_path, monkeypatch, capsys):
             main()
 
 
+def test_replay_requires_the_same_parameter_gradient_mask():
+    from enerzyme.models.mp.precision_identity import policy_digest
+
+    model = Harmonic().eval()
+    model.other = torch.nn.Parameter(torch.tensor(1.), requires_grad=False)
+    _, report = compile_rotation_precision(model, DATA, **OPTIONS)
+    restored = apply_rotation_precision(model, json.loads(json.dumps(report)))
+    assert [p.requires_grad for p in restored.parameters()] == [True, False]
+    for first, second in ((False, True), (False, False), (True, True)):
+        model.spring.requires_grad_(first)
+        model.other.requires_grad_(second)
+        with pytest.raises(ValueError, match="parameter_grad"):
+            apply_rotation_precision(model, report)
+    model.other.requires_grad_(False)
+    for key in ("source", "selected_model"):
+        report[key].pop("parameter_grad")
+    report["policy_sha256"] = policy_digest(report)
+    with pytest.raises(ValueError, match="parameter_grad"):
+        apply_rotation_precision(model, report)
+
+
+def test_precision_replay_binds_fusion_measurements_and_receiver_schedule():
+    from pathlib import Path
+    from enerzyme.certification import load_model
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+    from enerzyme.models.mp.rotation_precision import _identity
+
+    path = Path(__file__).parents[2] / "example/compiler/first_network.yaml"
+    model = load_model(path, init_seed=105, dtype=torch.float32)
+
+    def plan(**kwargs):
+        return compile_layers(model, policy=FusionPolicy(**kwargs))
+
+    plan(receiver_tile_edges=4)
+    graph = dict(Za=[8, 1, 1], Ra=[*DATA["Ra"], [.12, .81, .2]])
+    _, report = compile_rotation_precision(model, graph, **OPTIONS, max_local=0)
+    apply_rotation_precision(plan(receiver_tile_edges=4), report)
+    with pytest.raises(ValueError, match="dispatch_sha256"):
+        apply_rotation_precision(plan(receiver_tile_edges=1024), report)
+
+    before = _identity(plan(expected_calls=1))
+    assert before != _identity(plan(expected_calls=100))
+    skip = dict(target={}, workload=dict(rule="recipe_contractions"), reason="budget")
+    veto = dict(format=1, records=[], skipped=[skip])
+    assert before != _identity(plan(profile=veto, expected_calls=1))
+    row = dict(target={}, workload=skip["workload"], verified=True, first_ms=1.,
+               plain_ms=[2.] * 3, candidate_ms=[1.] * 3)
+    assert before != _identity(plan(profile=dict(format=1, records=[row]), expected_calls=1))
+
+
 def test_replay_checks_options_and_completed_evidence():
     from copy import deepcopy
 
