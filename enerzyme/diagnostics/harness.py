@@ -111,9 +111,10 @@ def recipe_pipeline(path):
     ff = modelhub_entry(spec)
     if ff is not None:
         return ff.get("layers"), ff["build_params"]
+    from enerzyme.models.presets.recipe import _standalone_params
+
     check_recipe(spec)
-    return None, dict(recipe=spec, dim_embedding=spec["channels"], num_rbf=spec["num_rbf"],
-                      cutoff_sr=spec["cutoff"], max_Za=94)
+    return None, _standalone_params(spec)
 
 
 def with_core_params(architecture, layers, overrides):

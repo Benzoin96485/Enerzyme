@@ -30,6 +30,22 @@ def test_default_static_check_and_standalone_recipe():
     assert torch.equal(state, torch.get_rng_state())
 
 
+def test_standalone_export_matches_assessment_and_calibration(tmp_path, monkeypatch, capsys):
+    from enerzyme.certification.inputs import model_digest
+    from enerzyme.diagnostics.harness import recipe_pipeline
+    from enerzyme.models.mp.recipe.__main__ import main
+
+    src = CONFIG / "recipes" / "vector.yaml"
+    monkeypatch.setattr(sys, "argv", ["recipe", str(src), "--modelhub"])
+    main()
+    exported = tmp_path / "pipeline.yaml"
+    exported.write_text(capsys.readouterr().out)
+    _, standalone = recipe_pipeline(src)
+    _, pipeline = recipe_pipeline(exported)
+    assert pipeline == dict(standalone, optimize=True, fuse_edges=True, use_cartesian=False)
+    assert model_digest(load_model(src, init_seed=42)) == model_digest(load_model(exported, init_seed=42))
+
+
 @pytest.mark.parametrize("backend", ["native", "recipe"])
 def test_direct_module_retains_its_preset_on_a_shared_core(backend):
     from enerzyme.models.ff import build_model

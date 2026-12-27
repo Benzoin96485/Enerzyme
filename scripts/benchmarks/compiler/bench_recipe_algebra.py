@@ -19,6 +19,7 @@ from enerzyme.models.mp.calibration import _compare, _snapshot
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FusionPolicy, program_signature, target, trace_fusions
 from enerzyme.models.mp.recipe import load_recipe
+from enerzyme.models.presets.recipe import _standalone_params
 from enerzyme.diagnostics.calibration import _transfer
 from enerzyme.diagnostics.harness import build, make_batch, random_molecules
 
@@ -43,9 +44,7 @@ def compare(graph, algebra, repeats):
     batch["Ra"] = batch["Ra"].detach().clone()
     batch["Ra"][0] += batch["Ra"].new_tensor([0.0002, -0.0003, 0.0001])
     spec = load_recipe(Path(__file__).resolve().parents[3] / "enerzyme/config/recipes" / Path(graph["recipe"]).name)
-    params = dict(
-        recipe=spec, dim_embedding=spec["channels"], num_rbf=spec["num_rbf"], cutoff_sr=spec["cutoff"], max_Za=94
-    )
+    params = _standalone_params(spec)
     torch.manual_seed(241)
     np.random.seed(241)
     random.seed(241)

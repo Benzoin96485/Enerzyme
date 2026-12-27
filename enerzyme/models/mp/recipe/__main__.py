@@ -302,16 +302,10 @@ def main(argv=None):
     except (OSError, ValueError, TypeError, NotImplementedError, yaml.YAMLError) as error:
         parser.error(f"{args.path} — {error}" if symmetry else str(error))
     if args.modelhub and entry is None:
-        params = dict(
-            dim_embedding=spec["channels"],
-            num_rbf=spec["num_rbf"],
-            max_Za=94,
-            cutoff_sr=spec["cutoff"],
-            optimize=not args.reference,
-            fuse_edges=core.recipe_plan["fuse_edges"],
-            use_cartesian=args.cartesian,
-            recipe=spec,
-        )
+        from ...presets.recipe import _standalone_params, default_layers
+
+        params = _standalone_params(spec, optimize=not args.reference, fuse_edges=core.recipe_plan["fuse_edges"],
+                                    use_cartesian=args.cartesian)
         entry = dict(
             architecture="recipe", active=True, suffix=None, build_params=params, loss={"mse": {"E": 1, "Fa": 1}}
         )
@@ -321,8 +315,6 @@ def main(argv=None):
             or spec.get("radial_inputs")
             or spec.get("triplets", {}).get("basis", {}).get("kind") == "zonal"
         ):
-            from ...presets.recipe import default_layers
-
             try:
                 entry["layers"] = default_layers(spec)
             except ValueError as error:

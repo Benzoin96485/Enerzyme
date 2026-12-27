@@ -8,6 +8,7 @@ import torch
 
 from enerzyme.models.ff import build_model
 from enerzyme.models.mp.recipe import analyze_roundoff, load_recipe
+from enerzyme.models.presets.recipe import _standalone_params
 from scripts.rotation_orbit.__main__ import CONFIG, build_recipe_model, example
 
 FIRST = Path(__file__).resolve().parents[2] / "example/compiler/first_network.yaml"
@@ -17,9 +18,7 @@ def _build(name, optimize, dtype):
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(105)
         if name == "first":
-            spec = load_recipe(FIRST)
-            params = dict(dim_embedding=spec["channels"], num_rbf=spec["num_rbf"],
-                          cutoff_sr=spec["cutoff"], max_Za=94, recipe=spec, optimize=optimize)
+            params = _standalone_params(load_recipe(FIRST), optimize=optimize)
             model = build_model("recipe", build_params=params, verbose=0)
         elif name == "schnet":
             model = build_model(name, verbose=0)

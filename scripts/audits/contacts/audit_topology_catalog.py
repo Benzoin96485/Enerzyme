@@ -18,19 +18,9 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def default_entry(spec):
     """Mirror the standalone recipe's default energy stack for a separate check."""
-    from enerzyme.models.presets.recipe import default_layers
+    from enerzyme.models.presets.recipe import _standalone_params, default_layers
 
-    return dict(
-        architecture="recipe",
-        layers=default_layers(spec),
-        build_params=dict(
-            dim_embedding=spec["channels"],
-            num_rbf=spec["num_rbf"],
-            max_Za=94,
-            cutoff_sr=spec["cutoff"],
-            recipe=spec,
-        ),
-    )
+    return dict(architecture="recipe", layers=default_layers(spec), build_params=_standalone_params(spec))
 
 
 def catalog(order=1, *, suggest=False):

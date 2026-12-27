@@ -9,7 +9,8 @@ from ..physnet import LOSS_REGISTER as PHYSNET_LOSSES
 
 
 LOSS_REGISTER = {**PHYSNET_LOSSES, **NEWTONNET_LOSSES}
-DEFAULT_BUILD_PARAMS = {"dim_embedding": 32, "num_rbf": 16, "max_Za": 94, "cutoff_sr": 5.0}
+_DEFAULT_MAX_ZA = 94
+DEFAULT_BUILD_PARAMS = {"dim_embedding": 32, "num_rbf": 16, "max_Za": _DEFAULT_MAX_ZA, "cutoff_sr": 5.0}
 DEFAULT_LAYER_PARAMS = [
     {"name": "RangeSeparation"},
     {"name": "GaussianRBF", "params": {"flavor": "SchNet", "apply_cutoff_fn": False}},
@@ -26,6 +27,12 @@ DEFAULT_LAYER_PARAMS = [
     {"name": "EnergyReduce"},
     {"name": "Force"},
 ]
+
+
+def _standalone_params(spec, **options):
+    """Use the same standalone dimensions for Modelhub export, checks and timing."""
+    return dict(dim_embedding=spec["channels"], num_rbf=spec["num_rbf"], max_Za=_DEFAULT_MAX_ZA,
+                cutoff_sr=spec["cutoff"], **options, recipe=spec)
 
 
 def default_layers(spec):

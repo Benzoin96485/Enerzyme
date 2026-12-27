@@ -43,10 +43,10 @@ def _definition(source, ff_id):
         spec, entry = load_model_document(path, ff_id)
     if entry is not None:
         return entry["architecture"], entry.get("layers"), entry.get("build_params")
+    from ..models.presets.recipe import _standalone_params
+
     check_recipe(spec)
-    params = dict(recipe=spec, dim_embedding=spec["channels"], num_rbf=spec["num_rbf"],
-                  cutoff_sr=spec["cutoff"], max_Za=94)
-    return "recipe", None, params
+    return "recipe", None, _standalone_params(spec)
 
 
 def _weights(path):
