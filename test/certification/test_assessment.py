@@ -238,6 +238,28 @@ def test_fp64_control_preserves_real_inversion_failures_and_selection():
     assert proper["metrics"]["symmetry_Fa"] < item["observed"] / 100
 
 
+def test_fp64_force_component_belongs_to_the_worst_ensemble_member():
+    from enerzyme.diagnostics.assessment import _summary
+
+    def ensemble(_, args, out):
+        force = out["Fa"]
+        forces = torch.stack((force, force), dim=-1)
+        if force.dtype == torch.float32:
+            forces[..., 0] += .6   # L2 1.8, larger than the single 1.0 below
+            forces[0, 0, 1] += 1.
+        return dict(out, E=out["E"].reshape(1, 1).expand(1, 2), Fa=forces)
+
+    model = load_model(EXAMPLE, init_seed=5, dtype=torch.float32)
+    model.register_forward_hook(ensemble)
+    report = assess(model, dataset=WATER, limits={"fp64_Fa": 1.5})
+    assert report["exceeded"] == ["fp64_Fa"]
+    site = report["sample"]["fp64_predictions"]["fp64_Fa"]
+    assert site["value"] == pytest.approx(1.8, abs=1.e-5)
+    assert site["member"] == 0 and 0 <= site["index"] < 9
+    assert site["difference"] == pytest.approx(.6, abs=1.e-5)
+    assert "member 0  component" in _summary(report)
+
+
 def test_fp64_control_matches_cli_and_never_relaxes_budgets(monkeypatch, capsys, tmp_path):
     from enerzyme.diagnostics.assessment import _summary
 
@@ -262,7 +284,32 @@ def test_fp64_control_matches_cli_and_never_relaxes_budgets(monkeypatch, capsys,
     assert json.loads(capsys.readouterr().out)["sample"]["fp64_control"] == ctrl
 
 
+def test_fp64_replay_uses_the_reported_action_after_a_skipped_permutation():
+    pair = dict(Za=[1, 8], Ra=[[0., 0., 0.], [1., 0., 0.]])
+    triple = dict(WATER, Za=[8, 1, 6])
+
+    def perturb(_, args, out):
+        data = args[0]
+        z = data["Za"].tolist()
+        force = torch.zeros_like(out["Fa"])
+        if len(z) == 3 and z not in (triple["Za"], triple["Za"][::-1]):
+            force[0, 0] = 1.  # intrinsic shuffle error
+        elif z == triple["Za"] and data["idx_i"][0] == 2 and force.dtype == torch.float32:
+            force[0, 0] = 1.  # same observed error but absent in the FP64 replay
+        return dict(out, Fa=force)
+
+    model = load_model(EXAMPLE, init_seed=5, dtype=torch.float32)
+    model.register_forward_hook(perturb)
+    data = assess(model, dataset=[pair, triple], all_frames=True, compare_fp64=True)["sample"]
+    assert data["control_maxima"]["reverse_edges"]["Fa"]["value"] == 1.
+    assert data["symmetry_witnesses"]["symmetry_Fa"] == {"frame": 1, "action": "shuffle_atoms"}
+    assert data["fp64_control"]["action"] == "shuffle_atoms"
+    assert data["fp64_control"]["promoted"] == 1.
+
+
 def test_measured_rotation_limits_do_not_include_inversion_or_other_actions():
+    from enerzyme.diagnostics.assessment import _summary
+
     chiral = EXAMPLE.parents[2] / "enerzyme/config/recipes/chiral_moment.yaml"
     frame = dict(Za=[8, 1, 6, 7], Ra=WATER["Ra"] + [[.2, .1, 1.4]])
     opts = dict(dataset=frame, init_seed=105, dtype=torch.double,
@@ -276,6 +323,13 @@ def test_measured_rotation_limits_do_not_include_inversion_or_other_actions():
     assert np.linalg.det(b) == pytest.approx(1.)
     proper = assess(chiral, symmetry="SE(3)", **opts)
     assert proper["missing"] == ["inversion_Fa"] and proper["status"] == "review"
+
+    frames = [dict(frame, Ra=(torch.tensor(frame["Ra"]) * s).tolist()) for s in (1.2, .5)]
+    focused = assess(chiral, init_seed=105, dataset=frames, all_frames=True, dtype=torch.float32,
+                     limits={"rotation_Fa": 1.e-10})
+    assert focused["sample"]["symmetry_witnesses"]["symmetry_Fa"]["action"] == "inversion"
+    location = focused["sample"]["control_maxima"]["rotation"]["Fa"]["frame"]
+    assert f"rotation_Fa on frame {location}" in _summary(focused)
 
 
 def test_new_design_keeps_source_obligations_separate_from_contacts(tmp_path):

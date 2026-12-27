@@ -3,6 +3,9 @@
 import math
 
 
+_ACTIONS = ("rotation", "inversion", "translation", "reverse_atoms", "shuffle_atoms", "reverse_edges")
+
+
 def _reverse_edges(data, dtype):
     """Change edge order only, declining an identical input at model precision."""
     reverse = dict(data, **{k: data[k].flip(0) for k in ("idx_i", "idx_j", "offsets")})
@@ -50,14 +53,18 @@ def _pose(model, args, q, autocast_dtype=None, *, require_double=False):
     return e, f, q @ stress @ q.T
 
 
-def _gaps(base, other):
-    from ..models.mp.recipe.precision_report import _distance
+def _member_gaps(base, other):
+    from ..models.mp.recipe.precision_report import _worst_member
     from ._dyadic import distance_upper
 
-    errors = _distance(*base[:2], *other[:2])
+    yield _worst_member(base[0], other[0])
+    yield _worst_member(base[1], other[1])
     if len(base) == 3:
-        errors += (distance_upper(base[2].flatten(), other[2].flatten()),)
-    return errors
+        yield None, distance_upper(base[2].flatten(), other[2].flatten())
+
+
+def _gaps(base, other):
+    return tuple(gap for _, gap in _member_gaps(base, other))
 
 
 def _cross_force(energies, coordinates, other):
@@ -166,7 +173,7 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
             # Match the report's ties in action order, then frame order.
             # Save just this pair and its *observed* residual, including
             # any device noise. Never rerun the candidate to explain it.
-            rank = (delta[1], -len(results))
+            rank = (delta[1], -_ACTIONS.index(label))
             if not witness or rank > witness["rank"]:
                 witness.update(rank=rank, base=data, transformed=graph, q=q,
                                inverse=inverse, residual=f - base[1], action=label)

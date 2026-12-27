@@ -212,15 +212,18 @@ def _member_rows(x):
     return rows.numpy(force=True) if rows.shape[1] > 64 else rows.tolist()
 
 
+def _worst_member(x, y):
+    """First member attaining the maximum outward-rounded Euclidean distance."""
+    if x.shape != y.shape:
+        raise ValueError("Expected matching numbers of energy and force members.")
+    rows = zip(_member_rows(x), _member_rows(y), strict=True)
+    gaps = (distance_upper(u, v) for u, v in rows)
+    return max(enumerate(gaps), key=lambda pair: pair[1])
+
+
 def _distance(e, f, other_e, other_f):
     """Worst-member gaps rounded upward only after the exact squared sum."""
-    if e.shape != other_e.shape or f.shape != other_f.shape:
-        raise ValueError("Expected matching numbers of energy and force members.")
-
-    def largest(x, y):
-        return max(distance_upper(u, v) for u, v in zip(_member_rows(x), _member_rows(y), strict=True))
-
-    return largest(e, other_e), largest(f, other_f)
+    return _worst_member(e, other_e)[1], _worst_member(f, other_f)[1]
 
 
 def _check_seed(seed):

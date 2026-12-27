@@ -13,7 +13,7 @@ from statistics import median
 
 from ..certification import certify
 from ..certification.api import _resolve
-from ..certification.controls import _check_pair, _gaps, _pose, _probe
+from ..certification.controls import _ACTIONS, _check_pair, _gaps, _member_gaps, _pose, _probe
 from ..certification.frames import frames
 from ..certification.inputs import _real, edge_multiset_digest, molecular_graph, tensor_digest
 from .labels import graph_and_labels, label_arguments, model_targets, training_batch, units
@@ -21,7 +21,6 @@ from .labels import graph_and_labels, label_arguments, model_targets, training_b
 
 # Keep the ordinary report short. An action-specific limit exposes just
 # the requested entry from control_maxima as a metric.
-_ACTIONS = ("rotation", "inversion", "translation", "reverse_atoms", "shuffle_atoms", "reverse_edges")
 _ACTION_METRICS = {f"{a}_{k}": (a, k) for a in _ACTIONS for k in ("E", "Fa", "stress")}
 _REPEATED = {
     "fp64_dL": ("fp64_repeat_dL", "unstable_fp64_gradient"),
@@ -149,6 +148,15 @@ def _comparison_gap(row):
     return row["value"] if "value" in row else row["worst"]["error"]
 
 
+def _swap_coverage(row):
+    """All observed rank changes were either measured or explicitly excluded."""
+    counts = tuple(row.get(key) for key in ("replacements", "examined", "probed", "excluded"))
+    if any(type(n) is not int or n < 0 for n in counts):
+        return False
+    replacements, examined, probed, excluded = counts
+    return probed > 0 and replacements == examined == probed + excluded
+
+
 def _check_predictions(high, rounded, calls, fields, index, scale):
     """Check both identity calls on this frame and keep the first FP64 force for replay."""
     import torch
@@ -162,16 +170,20 @@ def _check_predictions(high, rounded, calls, fields, index, scale):
     rows = {}
     reference = evaluate()
     for name, run, values in (("fp64_", 0, calls[0]), ("fp64_", 1, calls[1]), ("fp64_repeat_", 1, evaluate())):
-        for field, x, y, gap in zip(fields, values, reference, _gaps(values, reference), strict=True):
+        for field, x, y, (member, gap) in zip(fields, values, reference, _member_gaps(values, reference), strict=True):
             key = name + field
             value = gap * scale
             if not math.isfinite(value):
                 raise ValueError(f"Nonfinite {key} comparison on frame {index}.")
             if key not in rows or value > rows[key]["value"]:
                 delta = (x - y).flatten()
-                component = int(delta.abs().argmax())
+                # Keep the signed component in the member that set the budget metric.
+                start, width = (0, delta.numel()) if member is None else (member * x[0].numel(), x[0].numel())
+                component = start + int(delta[start:start + width].abs().argmax())
                 rows[key] = dict(value=value, frame=index, repetition=run,
                                  shape=list(x.shape), index=component, difference=float(delta[component]) * scale)
+                if member is not None and len(x) > 1:
+                    rows[key]["member"] = member
     return reference[1], rows
 
 
@@ -660,7 +672,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     witnesses = {}
     for field in (observables if checked else ()):
         metrics[f"repeat_{field}"] = maxima["repeat"][field]["value"]
-        action = max((k for k in maxima if k != "repeat"), key=lambda k: maxima[k][field]["value"])
+        action = max((k for k in _ACTIONS if k in maxima), key=lambda k: maxima[k][field]["value"])
         key = f"symmetry_{field}"
         metrics[key] = maxima[action][field]["value"]
         witnesses[key] = dict(frame=maxima[action][field]["frame"], action=action)
@@ -1024,7 +1036,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                                   max_neighbors, splits)
         if max_neighbors is not None:
             report["swaps"] = obs
-            if not obs["probed"] or obs["examined"] != obs["replacements"]:
+            if not _swap_coverage(obs):
                 missing.append("swap_coverage")
             metrics.update({k: v[k] for k, v in obs["worst"].items()})
         else:
@@ -1268,6 +1280,8 @@ def compare_assessments(baseline, candidate):
         if not x.get("probed") or any(k not in x or x[k] != y.get(k) for k in (
                 "trajectory_sha256", "frames", "cutoff", "max_neighbors", "probed", "probes_sha256", "target", "dtype")):
             raise ValueError("Use the same neighbor swap probes, input cap and target.")
+        if not all(map(_swap_coverage, (x, y))):
+            raise ValueError("Incomplete neighbor swap coverage. Examine every replacement before comparing.")
     if baseline["metrics"].keys() != candidate["metrics"].keys():
         raise ValueError("Missing comparison evidence. Check weights, labels and timing options.")
     for report in (baseline, candidate):
@@ -1489,6 +1503,12 @@ def _summary(report):
             worst = data["control_maxima"][action]["Fa"]
             lines.append(f"Frame {worst['frame']}  {action} on {worst['atoms']} atoms  "
                          f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
+            for key in report["exceeded"]:
+                prefix, _, field = key.rpartition("_")
+                source = data["symmetry_witnesses"].get(key, {}).get("action", prefix)
+                row = data["control_maxima"].get(source, {}).get(field)
+                if row and row is not worst:
+                    lines.append(f"  {key} on frame {row['frame']}" + (f"  {source}" if source != prefix else ""))
         for action, count in data.get("skipped_permutations", {}).items():
             lines.append(f"  {action} skipped on {count}/{data['checked_frames']} controls without a distinct order")
         probes = [r["fusion_warmup"] for r in data.get("timing", {}).get("graphs", ()) if "fusion_warmup" in r]
@@ -1549,8 +1569,9 @@ def _summary(report):
                 lines.append(f"  {key} loss gradient on {location(row)}  {signal}")
         if "fp64_predictions" in data:
             row = data["fp64_predictions"]["fp64_Fa"]
+            member = f"member {row['member']}  " if "member" in row else ""
             lines.append(f"  Original pose vs FP64  force gap {row['value']:.5g} on frame {row['frame']}  "
-                         f"call {row['repetition'] + 1}  component {row['index']} changed by {row['difference']:.5g}")
+                         f"call {row['repetition'] + 1}  {member}component {row['index']} changed by {row['difference']:.5g}")
         for key, stable in data.get("partial_references", {}).items():
             if stable is None:
                 lines.append(f"  No stable reference for {key}")

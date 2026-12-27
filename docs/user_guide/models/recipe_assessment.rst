@@ -163,7 +163,9 @@ denominator too. Tapering the values alone can leave a changing set of
 keys in the denominator. With an external neighbor cap, add
 ``--max-neighbors K`` to the static check to flag possible replacements
 inside the cutoff. With a trajectory, :ref:`measure the effect of
-swapping one neighbor <neighbor-swap-probes>`. For architecture-specific
+swapping one neighbor <neighbor-swap-probes>`. If ``--max-probes`` leaves
+replacements unexamined, the measured jumps remain useful counterexamples.
+Run without the cap on probes before comparing reports. For architecture-specific
 assumptions see :doc:`recipe_continuity_sources`.
 
 What happened after training
@@ -829,6 +831,21 @@ The comparison rechecks the saved verdict against its limits, recorded
 measurements and source checks. It cannot authenticate a file or recover
 deleted measurements. Rerun the assessment after changing any inputs or
 limits.
+
+To reproduce a specific violation, first look up the action and field
+in ``sample.control_maxima``. A rotation limit can fail on a different
+frame from the largest inversion error. The summary lists locations for
+the exceeded limits. When two actions tie, ``sample.fp64_control``
+replays the same action as the force witness, even if a different frame
+had too few atoms for a distinct shuffle.
+
+For an ensemble, ``sample.fp64_predictions.fp64_Fa`` identifies the
+member with the largest force error norm and the signed difference at
+its largest component. For example, nine errors of :math:`0.6` in one
+member give :math:`\sqrt{9(0.6)^2}=1.8`. A second member with only one
+error of :math:`1` has the larger individual component. A limit of
+:math:`1.5` fails on the first member. The flattened index spans all
+members in member, atom and Cartesian order.
 
 If a target produces a NaN or infinity on a selected graph, inspect
 ``sample.prediction_failure``. It identifies the first failing frame,

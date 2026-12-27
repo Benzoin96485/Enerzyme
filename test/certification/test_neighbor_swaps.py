@@ -54,6 +54,11 @@ def test_swap_measures_both_graphs_on_one_geometry(tmp_path, same):
     assert short["swaps"]["examined"] == 1 and "swap_coverage" in short["missing"]
     with pytest.raises(ValueError, match="same neighbor swap"):
         compare_assessments(report, short)
+    with pytest.raises(ValueError, match="Incomplete neighbor swap coverage"):
+        compare_assessments(short, short)
+    inconsistent = dict(report, swaps=dict(report["swaps"], excluded=1))
+    with pytest.raises(ValueError, match="Incomplete neighbor swap coverage"):
+        compare_assessments(report, inconsistent)
     assert not any(compare_assessments(report, report)["candidate_minus_baseline"].values())
 
 
