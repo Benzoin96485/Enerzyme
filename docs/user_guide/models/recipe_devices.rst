@@ -1111,6 +1111,22 @@ the larger calibration sample. Always report rejected checkpoints and
 the baseline on the accepted subset. These correlated frames from one
 molecule cannot establish a failure probability for a new potential.
 
+**Repeating a calculation and repeating a fit.** With the six CPU
+checkpoints above and six fitted on V100, 4 of 384 repeated CUDA FP32
+gradients differed beyond :math:`10^{-4}` at fixed weights. Energy,
+forces and scalar loss stayed within budget. Comparisons of ordinary
+FP32 on CPU and CUDA exceeded the gradient limit in 24 batches.
+Compare the locations of the failing components before assigning a cause.
+
+Repeating all 3,000 fitting steps from the same initialization and
+minibatches gave different selected weights for all three V100 seeds.
+The median absolute change in force MAE was 0.171 kcal/(mol Å).
+Single-thread CPU repeats and a separate V100 run with deterministic
+algorithms each reproduced the selected weights for all three seeds.
+In that deterministic run, grouping the density contractions in a test
+build lowered the held-out force MAE for two seeds and raised it for
+one. Exact repeatability alone says little about predictive quality.
+
 Repeat the reference on the **same input** before interpreting a
 paired discrepancy. For example, a two-thread CPU run of Equiformer V3
 had identical energy but eight distinct forces in eight evaluations.
