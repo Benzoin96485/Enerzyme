@@ -26,10 +26,11 @@ from enerzyme.models.mp.calibration import (
     _trial_plan,
     _unselected,
     _validate_stress_batch,
+    _validation_tolerance,
     compare_snapshots as compare,
 )
 from enerzyme.models.mp.fusion import compile_layers
-from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
+from enerzyme.models.mp.fusion_cost import SEARCH_STRATEGIES, FusionPolicy, trace_fusions
 from enerzyme.models.mp.precision_identity import numerical_target
 from enerzyme.models.mp.precision_tables import _control_double
 from enerzyme.diagnostics.harness import (
@@ -45,7 +46,18 @@ def _check(reference, candidate, tolerance):
     return compare(reference, candidate, tolerance, details=False)
 
 
-def _select(events, operation):
+def _select(events, operation, *, graph_id=None):
+    if (operation is None) == (graph_id is None):
+        raise ValueError("Select one operation or one recipe graph_id.")
+    if graph_id is not None:
+        # An ID refers to the whole alternative, including any other
+        # rewrites and repeated sites. Never guess from a partial match.
+        keys = [e["workload"] for e in events if e["workload"]["rule"] == "recipe_contractions"
+                and e["workload"].get("graph_id") == graph_id]
+        if not keys or any(k != keys[0] for k in keys):
+            raise ValueError(f"Missing or ambiguous recipe graph_id {graph_id} in the current search")
+        return keys[0]
+
     # Compare just this rule across as many sites as possible. Never
     # silently include a second optimization or substitute the reference.
     matches = []
@@ -218,8 +230,11 @@ def conditioning(model, batch, *, direction_seed=0, loss="joint", stress=False):
 def diagnose(
     model,
     batch,
-    operation,
+    operation=None,
     *,
+    graph_id=None,
+    search_strategy=None,
+    tolerance=None,
     repeats=2,
     max_variants=16,
     workspace_mib=32,
@@ -231,7 +246,9 @@ def diagnose(
     """Run an isolated trial and same-graph controls with identical Torch RNG.
 
     Mode, parameter trainability and dtype come from the model. The returned
-    comparisons concern this batch only. No timings or dispatch data are emitted.
+    comparisons concern this batch only. Choose an operation in isolation
+    or the exact graph_id of a calibration candidate, including compositions.
+    No timings or deployable policy are emitted.
     Use keep_recipe and a loss weight dict in model units to match the
     corresponding calibrate_layers control and supervised loss_weights.
     """
@@ -247,10 +264,10 @@ def diagnose(
         raise ValueError("use an unautocast CPU or CUDA batch")
     if fp64_anchor and x.dtype != torch.float32:
         raise ValueError("the FP64 anchor is for an FP32 batch")
-    tolerance = 1e-8 if x.dtype == torch.float64 else 1e-4
+    tolerance = _validation_tolerance(x.dtype, tolerance)
     options = dict(
         algebra=True,
-        search_strategy="coverage",
+        search_strategy=search_strategy,
         max_variants=max_variants,
         workspace_bytes=workspace_mib * 1024**2,
     )
@@ -264,17 +281,17 @@ def diagnose(
         policy._trial = key
         with torch.random.fork_rng(devices=devices), trace_fusions() as rows:
             values = _evaluate(net, batch, loss, stress)
-        if key is not None and not any(
-            e["selected"] and e["workload"] == key for e in rows
-        ):
-            reasons = [e["reason"] for e in rows if e["workload"] == key]
-            raise RuntimeError(f"{operation} did not run: {reasons}")
+        if key is not None:
+            chosen = [e for e in rows if e["workload"] == key]
+            if not chosen or not all(e["selected"] for e in chosen):
+                reasons = [e["reason"] for e in chosen if not e["selected"]]
+                raise RuntimeError(f"{operation or graph_id} did not run: {reasons}")
         return values, rows
 
     # Startup (including JIT specialisation) can change the numerical path
     # even in deterministic mode. Keep this evidence separate from steady runs.
     first_ref, events = run(None)
-    key = _select(events, operation)
+    key = _select(events, operation, graph_id=graph_id)
     first_trial, _ = run(key)
     warm_ref, _ = run(None)
     warm_trial, _ = run(key)
@@ -282,6 +299,8 @@ def diagnose(
     trial, _ = run(key)
     report = dict(
         operation=operation,
+        workload=key,
+        search_strategy=policy.search_strategy,
         keep_recipe=policy.keep_recipe,
         max_variants=max_variants,
         workspace_mib=workspace_mib,
@@ -325,11 +344,12 @@ def diagnose(
                 return _evaluate(high, batch, loss, stress, promote=True)
 
         first, warm, anchor = wide(), wide(), wide()
-        startup = _check(first, warm, 1e-8)
-        repeat = _check(warm, anchor, 1e-8)
+        limit = min(tolerance, 1e-8)
+        startup = _check(first, warm, limit)
+        repeat = _check(warm, anchor, limit)
         stable = startup["verified"] and repeat["verified"]
         report["float64_controls"] = dict(
-            tolerance=1e-8, first_to_warm=startup, warm_repeat=repeat, verified=stable,
+            tolerance=limit, first_to_warm=startup, warm_repeat=repeat, verified=stable,
             restored=restored, fixed_lookups=lookups,
         )
         report["against_fp64"] = {}
@@ -361,6 +381,7 @@ def main(argv=None):
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--operation", help="isolated rewrite name or layer fusion rule")
+    mode.add_argument("--graph-id", help="entire recipe candidate from a calibration workload, including joint rewrites")
     mode.add_argument(
         "--conditioning",
         action="store_true",
@@ -386,6 +407,8 @@ def main(argv=None):
     )
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--max-variants", type=int, default=16)
+    parser.add_argument("--search-strategy", choices=SEARCH_STRATEGIES, help="same trial order as calibration")
+    parser.add_argument("--tolerance", type=float, help="positive validation error limit, default follows dtype")
     parser.add_argument("--workspace-mib", type=int, default=32)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -395,7 +418,7 @@ def main(argv=None):
 
 def _run(parser, args):
     from enerzyme.certification.inputs import _load_checkpoint, embedding_inputs, tensor_digest
-    from enerzyme.diagnostics.calibration import _baseline_pipeline, _dataset_batches, _dataset_loss, _transfer
+    from .calibration import _baseline_pipeline, _batch_digest, _dataset_batches, _dataset_loss, _transfer
     from enerzyme.models.presets import default_params
     from .assessment import _input_radius
     from .labels import units
@@ -423,6 +446,8 @@ def _run(parser, args):
         parser.error("--mesh-side must be at least 2")
     if not args.only and (args.core_params is not None or args.e3nn_codegen or args.block_backend):
         parser.error("--core-params, --block-backend and --e3nn-codegen need --only")
+    if args.conditioning and (args.tolerance is not None or args.search_strategy):
+        parser.error("--tolerance and --search-strategy only apply to a rewrite trial")
     if args.conditioning and (args.dtype != "float32" or args.fp64_anchor):
         parser.error(
             "--conditioning needs --dtype float32 and already evaluates in FP64"
@@ -480,6 +505,7 @@ def _run(parser, args):
         args.frame, data = next(_dataset_batches(args, model, [args.frame or 0], dtype, targets, None))
         if scalars := embedding_inputs(model):
             settings["embedding_inputs"] = scalars
+        settings["batch_sha256"] = _batch_digest(data)
         settings.update(train_batch_size=args.train_batch_size, graph_radius=args.graph_radius)
     else:
         data = role_probe_inputs(model, batch)
@@ -492,6 +518,9 @@ def _run(parser, args):
             model,
             data,
             args.operation,
+            graph_id=args.graph_id,
+            search_strategy=args.search_strategy,
+            tolerance=args.tolerance,
             repeats=args.repeats,
             max_variants=args.max_variants,
             workspace_mib=args.workspace_mib,
@@ -521,7 +550,7 @@ def _run(parser, args):
     if args.conditioning:
         print(name, "gradient amplification", report["gradients"]["amplification"])
     else:
-        print(args.operation, report["comparison"]["errors"])
+        print(args.operation or args.graph_id, report["comparison"]["errors"])
 
 
 if __name__ == "__main__":

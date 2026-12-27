@@ -394,6 +394,14 @@ def _eliminated(losses, repeats, comparisons):
     return 2 * losses >= repeats or _loss_tail(pairs, losses, comparisons) > MAX_ADJUSTED_TAIL
 
 
+def _validation_tolerance(dtype, tolerance):
+    if tolerance is None:
+        return 1e-8 if dtype == torch.float64 else 1e-4
+    if isinstance(tolerance, bool) or not 0 < tolerance < float("inf"):
+        raise ValueError("tolerance must be finite and positive")
+    return tolerance
+
+
 def calibrate_layers(
     model,
     batch,
@@ -457,10 +465,7 @@ def calibrate_layers(
     cuda = device.type == "cuda"
     if device.type not in ("cpu", "cuda") or torch.is_autocast_enabled(device.type):
         raise ValueError("Use an unautocast CPU or CUDA batch")
-    if tolerance is None:
-        tolerance = 1.0e-8 if batch["Ra"].dtype == torch.float64 else 1.0e-4
-    if not 0 < tolerance < float("inf"):
-        raise ValueError("tolerance must be finite and positive")
+    tolerance = _validation_tolerance(batch["Ra"].dtype, tolerance)
 
     def measure(fields, *, edge_only=False):
         started = perf_counter()

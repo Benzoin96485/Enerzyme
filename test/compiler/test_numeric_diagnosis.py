@@ -89,6 +89,14 @@ def test_isolated_rule():
     with pytest.raises(ValueError, match="ambiguous"):
         _select([event("a"), event("a", site=2)], "a")
     largest = event("a", "a")
+    with pytest.raises(ValueError, match="one operation"):
+        _select([largest], "a", graph_id="x")
+    joint = event("a", "b")
+    joint["workload"]["graph_id"] = "x"
+    assert _select([largest, joint], None, graph_id="x") == joint["workload"]
+    alternate = dict(joint, workload=dict(joint["workload"], site=4))
+    with pytest.raises(ValueError, match="ambiguous"):
+        _select([joint, alternate], None, graph_id="x")
     assert (
         _select([event("a"), largest, event("a", "a", "b")], "a") == largest["workload"]
     )
@@ -275,9 +283,27 @@ def test_supervised_diagnosis_replays_the_calibration_control(tmp_path, static):
         probe = json.loads(output.read_text())
         assert probe["keep_recipe"] is static and probe["training_loss"] == profile["training_loss"]
         assert probe["sites"] == row["workload"]["sites"]
+        assert probe["workload"] == row["workload"]
+        assert probe["batch_sha256"] == profile["batch_sha256"]
         assert probe["float64_controls"]["verified"]
         for field in ("outputs_elementwise", "gradients_elementwise"):
             assert probe["comparison"]["errors"][field] == row["errors"][field]
+
+    # A joint program is a distinct comparison, even at one shared block.
+    joint, = (r for r in profile["records"] if len(r["workload"].get("operations", ())) == 2)
+    graph_id = joint["workload"]["graph_id"]
+    numerics.main([*args, "--graph-id", graph_id])
+    probe = json.loads(output.read_text())
+    assert probe["operation"] is None and probe["workload"] == joint["workload"]
+    assert probe["comparison"]["errors"] == joint["warm_comparison"]["errors"]
+    with pytest.raises(ValueError, match="graph_id"):
+        numerics.main([*args, "--graph-id", graph_id[:12]])
+    dataset.write_text(json.dumps([pose, dict(pose, E=.5)]))
+    numerics.main([*args, "--graph-id", graph_id, "--fp64-anchor", "--tolerance", "1e-10"])
+    changed = json.loads(output.read_text())
+    assert changed["tolerance"] == changed["float64_controls"]["tolerance"] == 1e-10
+    assert changed["search_strategy"] == profile["search_strategy"]
+    assert changed["workload"] == probe["workload"] and changed["batch_sha256"] != probe["batch_sha256"]
 
 
 @pytest.mark.parametrize("field", ["E", "Fa"])

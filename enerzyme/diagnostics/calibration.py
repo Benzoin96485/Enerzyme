@@ -39,6 +39,11 @@ def _transfer(data, device, dtype):
     }
 
 
+def _batch_digest(batch):
+    """Identify the actual dataset tensors, including selected labels in model units."""
+    return tensor_digest((k, torch.as_tensor(v) if k == "N" else v) for k, v in batch.items())
+
+
 def _baseline_pipeline(args, *, report=None):
     """Probe a fresh baseline for either YAML flag, ignoring any deployed fusion plan."""
     from enerzyme.models.mp.recipe.ir import load_model_document
@@ -724,6 +729,8 @@ def _run(parser, args):
         else:
             details = report if len(names) == 1 else report.setdefault("controls", {}).setdefault(name, {})
         details["fusion_search_seconds"] = search_seconds
+        if args.dataset:
+            details["batch_sha256"] = _batch_digest(batch)
         if "search_budget" in result:
             details["search_budget"] = result["search_budget"]
             report["search_fraction"] = args.search_fraction
@@ -733,6 +740,8 @@ def _run(parser, args):
             if result.get("indexed_padding"):
                 report["indexed_padding"] = True
             details["edge_controls"] = result["edge_controls"]
+            if args.dataset:
+                details["edge_controls"]["batch_sha256"] = _batch_digest(edge_batch)
         if not result["reference_repeat_verified"]:
             print(name, "reference repeat exceeded tolerance", result["reference_repeat_errors"])
         for key in ("reference_repeat_errors", "reference_repeat_verified", "reference_controls",

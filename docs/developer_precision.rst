@@ -7,8 +7,9 @@ Diagnosing numerical differences
 --------------------------------
 
 Use ``enerzyme diagnose`` to investigate a rejected rule without
-writing a profile. It selects the isolated candidate with the most sites
-for that rule within the search budget. A tie between different plans,
+writing a profile. Use ``--graph-id`` to select a complete recipe
+candidate, including any combination of rewrites. Use ``--operation``
+to isolate a rule at the largest number of sites in the search. A tie between different plans,
 a missing candidate or a fallback raises an error. The rest of the model
 uses the same calibration baseline on both sides. For example, run
 
@@ -73,6 +74,56 @@ a zero-target probe even when the dataset contains labels. In Python,
 ``diagnose(..., loss={"E": 0.2, "Fa": 1.}, keep_recipe=True)`` expects
 labels in model units. Labels never supply a missing prediction.
 External atom or graph scalars are held fixed under coordinate changes.
+
+Recheck a combination
+~~~~~~~~~~~~~~~~~~~~~
+
+A composition can change the order of sums and the input of a nonlinear
+operation. A bound on each separate change need not hold for their
+composition. In ``fit.json`` choose the record you want to investigate.
+For example, list every tried combination in a single-model profile.
+
+.. code-block:: python
+
+   import json
+   from pathlib import Path
+
+   fit = json.loads(Path("fit.json").read_text())
+   for row in fit["records"] + fit["skipped"]:
+       key = row["workload"]
+       if len(key.get("operations", [])) > 1:
+           print(key["graph_id"], key["operations"], key["sites"])
+
+Replace ``--operation parallel_linear`` in the diagnostic above with
+``--graph-id`` and one complete printed ID. The command uses the live
+candidate list. It refuses missing or ambiguous IDs and partial
+fallbacks. For Python, pass ``graph_id=key["graph_id"]`` to
+``diagnose(model, batch, ...)`` in place of the operation name.
+
+* Match the search budget, workspace, ``--search-strategy`` and
+  ``--tolerance`` when reproducing a calibration. The diagnostic searches
+  with algebra enabled. A schedule that requires two edge endpoints
+  to be built can be absent from this single-batch search.
+* Compare the full ``workload`` and ``keep_recipe`` (absent means false).
+  The ID names the alternative. It does not identify the weights,
+  device, input batch or control graph. With static fusion on, replacing
+  the installed block with a single-operation candidate can also remove
+  a previous rewrite.
+* For ``--dataset`` compare ``batch_sha256``, including the ordered
+  edges, auxiliary fields and requested labels after conversion to
+  model units. For a second edge endpoint use
+  ``edge_controls.batch_sha256``. Two batches of identical shape can
+  have different targets. Also match checkpoint tensors, target and loss
+  settings. Use new frames separately to test transfer.
+
+On six fitted MD17 aspirin attention models we compared four individual
+operations at two static settings on two batches of eight structures
+each. The 576 comparisons passed the :math:`10^{-4}` budget against
+the calibrated control and FP64. In the 384 CPU and deterministic
+V100 cases the error summaries matched exactly across commands. In
+the other 192 V100 cases even the ordinary path varied on repetition.
+Exchanging static controls in 288 pairs left 192 main error summaries
+unchanged. Checking the control and workload caught all exchanges.
 
 Read a diagnostic
 ~~~~~~~~~~~~~~~~~
