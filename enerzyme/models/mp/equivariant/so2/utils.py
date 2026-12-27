@@ -55,6 +55,7 @@ def can_pack_pair(linear, x):
     """Pack only measured large FP32 orders with ordinary unhooked linears."""
     return (
         not torch.compiler.is_compiling()
+        and not torch.jit.is_tracing() and allow_eager_kernels()
         and x.is_cuda
         and x.dtype == torch.float32
         and x.shape[0] >= 512
@@ -78,7 +79,7 @@ def can_pack_order_view(x, inputs):
     a storage bound, independent of the device's matrix throughput.
     """
     return (
-        not torch.compiler.is_compiling()
+        not torch.compiler.is_compiling() and not torch.jit.is_tracing()
         and x.device.type in ("cpu", "cuda")
         and x.dtype in (torch.float32, torch.float64)
         and x.layout == torch.strided
@@ -110,12 +111,18 @@ def frozen_order_input(linear, x):
     batch of two-row matmuls. A contiguous pair folds the signs into the
     edge dimension, as PyTorch already does for trainable weights.
     """
-    if (not torch.compiler.is_compiling() and x.device.type in ("cpu", "cuda")
-            and x.dtype in (torch.float32, torch.float64) and x.ndim == 3 and x.shape[1] == 2
-            and not x.is_contiguous() and x.stride(0) != 2 * x.stride(1)
-            and not torch.is_autocast_enabled(x.device.type) and allow_eager_kernels()
-            and (x.dtype != torch.float32 or full_precision_matmul())
-            and type(linear) is torch.nn.Linear and not linear.weight.requires_grad and can_inline(linear)):
+    if (
+        not torch.compiler.is_compiling() and not torch.jit.is_tracing()
+        and type(linear) is torch.nn.Linear and not linear.weight.requires_grad
+        and type(x) is torch.Tensor and x.layout == torch.strided
+        and x.device.type in ("cpu", "cuda") and x.dtype in (torch.float32, torch.float64)
+        and x.ndim == 3 and x.shape[1:] == (2, linear.in_features)
+        and not x.is_contiguous() and x.stride(0) != 2 * x.stride(1)
+        and not torch.is_autocast_enabled(x.device.type)
+        and not torch.are_deterministic_algorithms_enabled()
+        and allow_eager_kernels() and (x.dtype != torch.float32 or full_precision_matmul())
+        and can_inline(linear)
+    ):
         return x.contiguous()
     return x
 

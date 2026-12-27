@@ -126,6 +126,52 @@ def test_dpa4_force_loss(device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("convolution", [False, True])
+def test_gapped_order_projection_without_packing(device, convolution):
+    from enerzyme.models.mp.equivariant.so2 import ops
+
+    make = ops.SO2_m_Convolution if convolution else ops.SO2MLinear
+    limits = ([4], [2]) if convolution else (4, 2)
+    layer = make(1, 7, 19, *limits).double().to(device).eval().requires_grad_(False)
+    assert not getattr(layer, "pack", False)
+    grid = torch.randn(17, 19, 7, dtype=torch.double, device=device)
+    x = torch._neg_view(grid[:, 5:13].view(17, 2, 28)).requires_grad_()
+    assert not x.is_contiguous()
+    seen = []
+
+    original = ops.frozen_order_input
+
+    def project(fc, inputs):
+        value = original(fc, inputs)
+        seen.append(value.is_contiguous())
+        return value
+
+    def run():
+        y = layer(x)
+        dx, = torch.autograd.grad(y.square().sum(), x, create_graph=True)
+        return y, dx, torch.autograd.grad(dx.square().sum(), x)[0]
+
+    with patch.object(ops, "frozen_order_input", project):
+        with md_inference_kernels(False):
+            expected = run()
+        torch.testing.assert_close(run(), expected, rtol=1e-11, atol=1e-11)
+        with layer.fc.register_forward_pre_hook(lambda _, args: None):
+            layer(x)
+        layer.requires_grad_(True)
+        layer(x)
+    assert seen == [False, True, False, False]
+    layer.requires_grad_(False)
+    with torch.autocast(device):
+        assert ops.frozen_order_input(layer.fc, x) is x
+    with patch.object(torch, "are_deterministic_algorithms_enabled", return_value=True):
+        assert ops.frozen_order_input(layer.fc, x) is x
+    if not convolution:
+        layer.optimize = False
+        with patch.object(ops, "frozen_order_input", side_effect=AssertionError):
+            torch.testing.assert_close(run(), expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_unbatched_packing_follows_view_and_weight_shape(device, dtype):
     from enerzyme.models.mp.equivariant.so2 import ops
