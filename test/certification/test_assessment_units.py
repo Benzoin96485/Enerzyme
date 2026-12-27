@@ -85,6 +85,57 @@ def test_same_checkpoint_keeps_units_across_block_backends(tmp_path):
             compare_assessments(native, other)
 
 
+def test_bare_preset_and_modelhub_keep_the_same_units_across_backends(tmp_path):
+    from example.compiler.paired import summarize
+
+    path = tmp_path / "fit.pt"
+    torch.save(load_model("painn", init_seed=7).state_dict(), path)
+    opts = dict(checkpoint=path, dataset=dict(WATER, E=1.))
+    native = assess("painn", block_backend="native", **opts)
+    hub = EXAMPLES.parents[1] / "enerzyme/config/train.yaml"
+    recipe = assess(hub, ff_id="FF15", block_backend="recipe", **opts)
+    metric = "energy_mae_per_atom"
+    assert compare_assessments(native, recipe)["candidate_minus_baseline"][metric] == pytest.approx(0.)
+    assert "config_sha256" not in native["model"] and recipe["model"]["ff_id"] == "FF15"
+    shifted = assess(hub, ff_id="FF15", block_backend="recipe", energy_shift=5., **opts)
+    with pytest.raises(ValueError, match="energy-shift"):
+        compare_assessments(native, shifted)
+    assert not summarize([("pair", native, shifted)], [metric])["summary"]
+    old = dict(shifted, model={k: v for k, v in shifted["model"].items() if k != "uses_preset_defaults"})
+    compare_assessments(old, assess("painn", energy_shift=5., **opts))
+    with pytest.raises(ValueError, match="Reassess"):
+        compare_assessments(old, native)
+
+    # An execution-only override inherits the preset. Changing the physical
+    # cutoff preserves all parameter shapes but changes the potential.
+    from enerzyme.models.presets import default_params
+
+    params, _ = default_params("painn")
+    document = dict(Modelhub=dict(internal_FFs={
+        "FF01": dict(architecture="painn", build_params=dict(block_backend="recipe")),
+        "FF02": dict(architecture="painn", build_params=dict(params, cutoff_sr=4., block_backend="recipe")),
+    }))
+    with pytest.raises(ValueError, match="energy-shift"):
+        compare_assessments(native, assess(document, energy_shift=5., **opts))
+    changed = assess(document, ff_id="FF02", energy_shift=5., **opts)
+    assert not changed["model"]["uses_preset_defaults"] and recipe["model"]["uses_preset_defaults"]
+    compare_assessments(native, changed)
+
+    # Moving an explicit shift into the readout changes buffers only.
+    _, layers = default_params("painn")
+    reduce, = (layer for layer in layers if layer["name"] == "EnergyReduce")
+    reduce["params"] = dict(molecular_shift=5.)
+    scaled = dict(architecture="painn", layers=layers, build_params=params)
+    net = load_model(scaled, init_seed=7)
+    shifted_native = assess("painn", block_backend="native", energy_shift=5., **opts)
+    torch.save(net.state_dict(), path)
+    converted = assess(scaled, block_backend="native", **opts)
+    for reference in (shifted, shifted_native):
+        check = compare_assessments(reference, converted)
+        assert check["same_tensors"] == dict(parameters=True, buffers=False)
+        assert check["candidate_minus_baseline"][metric] == pytest.approx(0., abs=1e-6)
+
+
 def test_distinct_definitions_and_fits_can_use_their_own_conversion(tmp_path):
     path = tmp_path / "fit.pt"
     state = load_model(MODEL, init_seed=7).state_dict()

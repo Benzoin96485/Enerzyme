@@ -1524,15 +1524,21 @@ def compare_assessments(baseline, candidate):
     conversions = _normalization_keys(baseline, baseline["metrics"])
     # Loading the same predictor through another backend or prediction
     # branch can change both execution fingerprints without changing units.
+    # For mixed preset/document pairs only, old documents cannot prove
+    # an override. Ask for a fresh report if changing the units matters.
+    mixed = ("config_sha256" in a) != ("config_sha256" in b)
+    defaults = all(side.get("uses_preset_defaults", mixed) for side in (a, b))
     same_source = (
         all(side.get("weights") in ("stored", "EMA") for side in (a, b))
         and a.get("architecture") and a["architecture"] == b.get("architecture")
-        and (a.get("definition_sha256") and a["definition_sha256"] == b.get("definition_sha256")
+        and (defaults or a.get("definition_sha256") and a["definition_sha256"] == b.get("definition_sha256")
              or all(a.get(k) == b.get(k) for k in ("config_sha256", "ff_id")))
     )
     if (baseline["metrics"] and same_weights
             and (same_source or all(a.get(k) == b.get(k) for k in identity))
             and any(baseline.get(k) != candidate.get(k) for k, _ in conversions)):
+        if mixed and any("config_sha256" in s and "uses_preset_defaults" not in s for s in (a, b)):
+            raise ValueError("Reassess the older document to check --energy-scale and --energy-shift against a preset.")
         raise ValueError("Use the same --energy-scale and --energy-shift for the same model and weights.")
     # Only a shared program gives parameter names the same meaning. Older
     # reports record just the all-frozen flag checked above.

@@ -215,12 +215,21 @@ def _with_precision(model, policy):
     return apply_rotation_precision(model, policy)
 
 
+def _same_setting(a, b):
+    """Allow YAML 1 for a preset 1.0 without treating booleans as numbers."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same_setting(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same_setting(x, y) for x, y in zip(a, b))
+    return (type(a) is type(b) or {type(a), type(b)} == {int, float}) and a == b
+
+
 def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode):
     """A fresh private model can go straight into its first assessment."""
     import torch
 
-    from ..models.pipeline import build_model
-    from ..models.presets import get_architecture
+    from ..models.pipeline import _EXECUTION_SETTINGS, build_model
+    from ..models.presets import default_params, get_architecture
     from ..utils.config_handler import addict2dict
 
     if (init_seed is None) == (checkpoint is None):
@@ -250,6 +259,7 @@ def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights,
     # Fingerprint the selected definition before the builder changes it.
     # The named implementation is recorded separately as block_backend.
     definition = None
+    uses_preset_defaults = None
     if isinstance(source, dict) or Path(source).is_file():
         import yaml
 
@@ -263,6 +273,15 @@ def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights,
             for layer in selected[1] or ():
                 if layer["name"] == "Core":
                     (layer.get("params") or {}).pop("block_backend", None)
+            # Keep the original document and entry hashes for old reports.
+            # Check whether this entry reproduces the bare named model too.
+            defaults, template = addict2dict(default_params(name))
+            physical = {k: v for k, v in options.items() if k not in _EXECUTION_SETTINGS}
+            inherited = params is None or (bool(params) and not physical)
+            uses_preset_defaults = (
+                (inherited or _same_setting(physical, defaults))
+                and (layers is None or _same_setting(selected[1], template))
+            )
         definition = sha256(yaml.safe_dump(selected, sort_keys=True).encode()).hexdigest()
     with _construction(105 if init_seed is None else init_seed):
         model = build_model(name, layers, params, verbose=0)
@@ -282,6 +301,8 @@ def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights,
         model._certification_source["normalization"] = normalization
     if get_architecture(name).family not in ("recipe", "wrapper"):
         model._certification_source["block_backend"] = "recipe" if hasattr(model, "block_recipe") else "native"
+    if uses_preset_defaults is not None:
+        model._certification_source["uses_preset_defaults"] = uses_preset_defaults
     if definition is not None:
         payload = yaml.safe_dump(source, sort_keys=True).encode() if isinstance(source, dict) else Path(source).read_bytes()
         model._certification_source.update(config_sha256=sha256(payload).hexdigest(), ff_id=ff_id,

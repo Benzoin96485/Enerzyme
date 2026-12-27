@@ -631,6 +631,14 @@ When testing a buffer change, keep the units fixed. A different
 normalization alone can appear to improve the fit. The comparison
 requires identical conversions for the same program, options and
 nonempty set of parameter values, even when a buffer changed.
+This rule also covers switching between a named preset and its
+expanded Modelhub entry, such as ``painn`` and ``FF15`` in
+``enerzyme/config/train.yaml``, even across block backends. If an older
+report lacks evidence that distinguishes a preset from a custom
+definition, repeat the document assessment before changing the units.
+A fixed scale and shift inside ``EnergyReduce`` change the program.
+When checking that conversion, supply physical labels and apply the
+scale and shift externally only on the original side.
 Compare different fits using the conversions from their own training.
 
 .. _recipe-energy-objective:
