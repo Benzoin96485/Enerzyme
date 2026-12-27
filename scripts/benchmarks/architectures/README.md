@@ -824,6 +824,27 @@ was 1.087 on 2.13.0 and 1.100 on 2.5.1. Each toggle won eight comparisons.
 At 792 edges the ratios were 0.998 and 1.014. Peak memory and elapsed
 time can respond differently to the same change.
 
+A separate ablation explains why checking the consumer of a fused
+activation matters. In the frozen, unpacked recipe the S² grid could
+leave gaps between signed pairs for the next SO(2) projection. With
+6,336 edges a batch of two-row products erased the grid saving.
+Making the signed pairs contiguous lets one matrix multiplication
+consume all edges. The table gives the range of median ratios over
+both V100 stacks with and without stress. Each case has 12 trials
+with matched weights and a repeated control. The last column is the
+change in incremental peak for the larger graph.
+
+| local comparison, before / after | 362 and 792 edges | 6,336 edges | MiB |
+| --- | ---: | ---: | ---: |
+| Enable grid with original views | 1.103–1.122 | 0.913–0.915 | −55.34 |
+| Compact both projection inputs, grid on | 0.985–1.000 | 1.922–1.946 | +1.55 |
+| Enable grid with compact inputs | 1.107–1.119 | 1.094–1.100 | −53.98 |
+| Also pack weights when eligible | 0.999–1.008 | 1.030–1.032 | +59.09 |
+
+These are conditional changes within the local recipe. Do not multiply
+them by the upstream ratios. Input layout and weight packing have
+separate guards. The former alone can cost 1.5% on a small graph.
+
 | PyTorch, Xeon Platinum 8260, four threads | Atoms | Adapter | Named native | Named recipe |
 | --- | ---: | ---: | ---: | ---: |
 | 2.13.0 | 8 | 1.050 / 1.053 | 1.050 / 1.048 | 1.053 / 1.055 |
