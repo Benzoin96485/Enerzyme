@@ -309,6 +309,33 @@ def test_sparse_dispatch_values_and_double_gradients(device, dtype):
         torch.testing.assert_close(evaluate(True), evaluate(False), rtol=0, atol=0)
 
 
+def test_value_backward_supplies_positional_accumulator_for_autotune(monkeypatch):
+    from types import SimpleNamespace
+
+    pytest.importorskip("triton")
+    from enerzyme.models.mp.equivariant.kernels import _e2former_value as kernels
+
+    shape = n, h, c, k = 5, 2, 8, 4
+    v, a, indices = torch.randn(n, h, c), torch.randn(n, k, h), torch.zeros(n, k, dtype=torch.int32)
+    grad = torch.randn_like(v)
+    ctx = SimpleNamespace(saved_tensors=(v, a, indices), shape=shape)
+
+    class Launch:
+        def __getitem__(self, grid):
+            def trial(*args, **kwargs):
+                # Triton 3.1 uses reset_idx=[3] on this kernel, even if
+                # the launch passed some other arguments by keyword.
+                args[3].zero_()
+
+            return trial
+
+    monkeypatch.setattr(kernels, "_bwd_alpha_n_kernel", Launch())
+    monkeypatch.setattr(kernels, "_bwd_value_n_kernel", Launch())
+    with torch.no_grad():
+        dv, da, _ = kernels.SparseVAgg_N_Tiled_Fn.backward(ctx, grad)
+    assert torch.count_nonzero(dv) == torch.count_nonzero(da) == 0
+
+
 @pytest.mark.skipif(torch.cuda.device_count() < 2 or not _cuda_triton_ready(),
                     reason="two visible CUDA devices and Triton required")
 def test_triton_uses_input_device_and_restores_current_device(monkeypatch):

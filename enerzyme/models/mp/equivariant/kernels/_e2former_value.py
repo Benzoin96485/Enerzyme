@@ -247,16 +247,16 @@ class SparseVAgg_N_Tiled_Fn(torch.autograd.Function):
             s_vn0, s_vh0, s_vc0 = dV.stride()
 
             grid_value = lambda meta: (N, triton.cdiv(H, meta['BLOCK_H']), triton.cdiv(C, meta['BLOCK_C']))
-
-            
-            _bwd_value_n_kernel[grid_value](A=a, IDX=idx, GO=go, dV=dV, 
-                            N=N, H=H, C=C, Kdim=Kdim,
-                s_an=s_an0, s_ak=s_ak0, s_ah=s_ah0,
-                s_in=s_in,  s_ik=s_ik,
-                s_gn=s_gn,  s_gh=s_gh,  s_gc=s_gc,
-                s_vn=s_vn0, s_vh=s_vh0, s_vc=s_vc0,
-                )
-
+            # Triton 3.1 resets the atomic accumulator by its *positional*
+            # argument index between trials on a cold autotune cache.
+            _bwd_value_n_kernel[grid_value](
+                a, idx, go, dV,
+                N, H, C, Kdim,
+                s_an0, s_ak0, s_ah0,
+                s_in, s_ik,
+                s_gn, s_gh, s_gc,
+                s_vn0, s_vh0, s_vc0,
+            )
 
         return dV.to(v.dtype), dA.to(a.dtype), None
 
