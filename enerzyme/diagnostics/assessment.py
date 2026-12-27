@@ -256,7 +256,7 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             report, metrics = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode,
                                        reference, proof, witness, observables, loss_weights, check_batch, high,
                                        train_batch_size, policy_graphs, check_explicit, limits)
-        if witness is not None:
+        if witness is not None and "prediction_failure" not in report:
             report["fp64_control"] = _explain_force(model, high, witness, scale)
         if any(t._version != version for t, version in versions):
             raise ValueError("Model tensors were mutated during assessment.")
@@ -404,7 +404,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
 
     from ..models.mp.precision_identity import numerical_target
     from ..models.mp.fusion import direct_range
-    from ..models.mp.recipe.precision_report import MutableExecution, _dtypes, _format, _prepare
+    from ..models.mp.recipe.precision_report import MutableExecution, NonfinitePrediction, _dtypes, _format, _prepare
     from ..models.mp.recipe.symmetry import GROUPS
     from ..models.mp.recipe.continuity import input_pair_consumers
     from ..models.mp.recipe.contacts import requires_cell
@@ -442,8 +442,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     needs_cell, incomplete = requires_cell(model), None
     check_pairs = bool(input_pair_consumers(model))
     short_issue = None
-    probe = None
-    previous = None
+    probe = failure = None
+    previous = previous_digest = None
     batch_check = dict(pairs=0)
     checked, checked_pairs, nonzero, cyclic_shuffles = 0, 0, 0, 0
     eye = torch.eye(3, dtype=torch.double)
@@ -513,16 +513,33 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 reordered[split] += 1
             elif any(key in casts[dt][split] for dt, key in by_dtype.items()):
                 input_matches[split] += 1
-        if check:
-            if not checked and proof.evidence.get("gradient_consistency") == "conditional":
-                from ..certification.api import _source_view
+        targets.update(tensor_digest(labels.items()).encode())
+        count += len(graph["idx_i"])
+        atoms += size
+        n += 1
+        # Finish validating and identifying the selected dataset after a bad
+        # prediction, without measuring a faster, truncated workload.
+        if failure is not None:
+            continue
+        if check and not checked and proof.evidence.get("gradient_consistency") == "conditional":
+            from ..certification.api import _source_view
 
-                view = _source_view(model) if "layer_transfers" in proof.checks.get("rewrites", {}) else model
-                probe = _gradient_probe(view, graph, index, scale)
-            controls, predictions, repeated = _probe(
-                model, graph, GROUPS[symmetry] + ("permutation",), seed=(419 + index) % 2**32, rotate=True, fields=observables,
-                monitor=monitor.start(index, graph) if monitor else None, witness=witness,
-            )
+            view = _source_view(model) if "layer_transfers" in proof.checks.get("rewrites", {}) else model
+            probe = _gradient_probe(view, graph, index, scale)
+        try:
+            if check:
+                controls, predictions, repeated = _probe(
+                    model, graph, GROUPS[symmetry] + ("permutation",), seed=(419 + index) % 2**32,
+                    rotate=True, fields=observables, monitor=monitor.start(index, graph) if monitor else None,
+                    witness=witness,
+                )
+            else:
+                predictions = _pose(model, _prepare(graph, device, dtype, eye), eye)
+        except NonfinitePrediction as exc:
+            failure = dict(frame=index, graph_sha256=digest, completed_frames=n - 1, **exc.witness)
+            timings.clear()
+            continue
+        if check:
             if witness is not None:
                 rounded = _prepare(graph, device, dtype, eye)
                 reference_force, frame = _check_predictions(
@@ -541,10 +558,14 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             if check_batch:
                 current = index, graph, predictions
                 if previous is not None:
-                    _check_pair(model, (device, dtype), previous, current, scale, batch_check)
-                previous = current
-        else:
-            predictions = _pose(model, _prepare(graph, device, dtype, eye), eye)
+                    try:
+                        _check_pair(model, (device, dtype), previous, current, scale, batch_check)
+                    except NonfinitePrediction as exc:
+                        failed = digest if exc.witness["frame"] == index else previous_digest
+                        failure = dict(graph_sha256=failed, completed_frames=n - 1, **exc.witness)
+                        timings.clear()
+                        continue
+                previous, previous_digest = current, digest
         if check and ref is not None:
             compare_pose(reference, ref, "device", worst_device)
         # Rotation and label checks are per graph. Only the force-loss
@@ -602,7 +623,6 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                         worst_labels[key].update(atom=k // 3, axis="xyz"[k % 3])
                     elif key == "stress":
                         worst_labels[key].update(component="xyz"[k // 3] + "xyz"[k % 3])
-        targets.update(tensor_digest(labels.items()).encode())
         if time_step:
             if mode == "md":
                 # Measure both configurations on this exact graph. Alternate
@@ -626,14 +646,11 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                         gradient_issue = dict(**ids, reason=str(exc))
                 finally:
                     del net
-        count += len(graph["idx_i"])
-        atoms += size
-        n += 1
-    if pending:
+    if pending and failure is None:
         raise ValueError("Select a whole number of training batches among the control frames.")
     if not n:
         raise ValueError("Select at least one graph.")
-    if not initialized:
+    if not initialized and failure is None:
         if "E" in fields:
             metrics["energy_mae_per_atom"] = errors["E"] / n
         if "Fa" in fields:
@@ -641,7 +658,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         if "stress" in fields:
             metrics["stress_mae"] = errors["stress"] / (9 * n)
     witnesses = {}
-    for field in observables:
+    for field in (observables if checked else ()):
         metrics[f"repeat_{field}"] = maxima["repeat"][field]["value"]
         action = max((k for k in maxima if k != "repeat"), key=lambda k: maxima[k][field]["value"])
         key = f"symmetry_{field}"
@@ -654,6 +671,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                   nonzero_force_controls=nonzero,
                   symmetry_witnesses=witnesses, control_maxima=maxima, checked_frames=checked,
                   target=numerical_target(device), **_dtypes(model, (device, dtype)))
+    if failure is not None:
+        result.update(prediction_failure=failure, label_errors="incomplete")
     # With the same ordered inputs and seeds, older reports differ only
     # when at least one draw repeated the identity or reverse order.
     if cyclic_shuffles:
@@ -670,7 +689,9 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         names = sorted(k for k, p in model.named_parameters() if p.requires_grad)
         result["trainable_parameters_sha256"] = sha256(json.dumps(names).encode()).hexdigest()
     if check_batch:
-        if checked < 2:
+        if failure is not None:
+            batch_check["reason"] = "Incomplete predictions."
+        elif checked < 2:
             batch_check["reason"] = "Select at least two control frames."
         result["batch_check"] = batch_check
         # A measured violation survives a missing or disconnected reverse order.
@@ -812,6 +833,8 @@ def _verdict(report, metrics, limits, missing, review):
     if report["continuity"]["status"] != "guarded":
         review.append("continuity")
     invalid = []
+    if "prediction_failure" in report.get("sample", {}):
+        invalid.append("prediction")
     if "failure" in report.get("sample", {}).get("training_gradients", {}):
         invalid.append("training_gradients")
     status = "fail" if failed or invalid else "review" if missing or review else "pass"
@@ -1092,7 +1115,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             or any(sample.get("policy_reordered_graph_matches", {}).values())
             or any(sample.get("policy_input_graph_matches", {}).values())):
         review.append("precision_policy_overlap")
-    if (dataset is not None and not report["sample"]["nonzero_force_controls"]
+    if (dataset is not None and sample["checked_frames"] and not sample["nonzero_force_controls"]
             and metrics["symmetry_Fa"] == metrics["repeat_Fa"] == 0):
         review.append("zero_force_controls")
     if (dataset is not None or trajectory is not None) and any(
@@ -1172,6 +1195,8 @@ def compare_assessments(baseline, candidate):
                        for k, v in r["metrics"].items())):
             raise ValueError("Expected an assessment report.")
         _check_saved_verdict(r)
+        if "prediction_failure" in r.get("sample", {}):
+            raise ValueError("Incomplete target predictions. Inspect sample.prediction_failure.")
     if baseline["symmetry"] != candidate["symmetry"]:
         raise ValueError("Use the same symmetry group.")
     if baseline.get("graph_radius") != candidate.get("graph_radius"):
@@ -1453,10 +1478,17 @@ def _summary(report):
             if "policy_input_graph_matches" in data:
                 casts = "  ".join(f"{k} {v}" for k, v in data["policy_input_graph_matches"].items())
                 lines.append("  Additional matches at policy input precision  " + casts)
-        action = data["symmetry_witnesses"]["symmetry_Fa"]["action"]
-        worst = data["control_maxima"][action]["Fa"]
-        lines.append(f"Frame {worst['frame']}  {action} on {worst['atoms']} atoms  "
-                     f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
+        if "prediction_failure" in data:
+            w = data["prediction_failure"]
+            batch = f" with frame {w['partner']} in slot {1 - w['slot']}" if "partner" in w else ""
+            lines.append(f"  Non-finite {w['field']} on frame {w['frame']}  {w['action']}{batch}  "
+                         f"index {w['index']} of shape {w['shape']}  {w['value']}  "
+                         f"stopped after {w['completed_frames']} complete frames")
+        if data["checked_frames"]:
+            action = data["symmetry_witnesses"]["symmetry_Fa"]["action"]
+            worst = data["control_maxima"][action]["Fa"]
+            lines.append(f"Frame {worst['frame']}  {action} on {worst['atoms']} atoms  "
+                         f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
         for action, count in data.get("skipped_permutations", {}).items():
             lines.append(f"  {action} skipped on {count}/{data['checked_frames']} controls without a distinct order")
         probes = [r["fusion_warmup"] for r in data.get("timing", {}).get("graphs", ()) if "fusion_warmup" in r]
@@ -1537,6 +1569,8 @@ def _summary(report):
                          + (f"{probe['omitted_Fa']:.5g}" if "omitted_Fa" in probe else probe["reason"]))
     if report["metrics"]:
         lines.append("  ".join(f"{k}={v:.5g}" for k, v in report["metrics"].items()))
+    if "comparison_skipped" in report:
+        lines.append(f"Comparison skipped  {report['comparison_skipped']}")
     if "comparison" in report:
         diff = report["comparison"]
         lines.append(f"Baseline {diff['baseline']}  change in parameter count {diff['parameter_change']:+,}")
@@ -1573,7 +1607,12 @@ def run(args):
         )
         if args.baseline:
             baseline = json.loads(args.baseline.read_text(encoding="utf8"))
-            report["comparison"] = compare_assessments(baseline, report)
+            # A bad target prediction still needs its own reproducible witness,
+            # even though a partial run has no valid paired differences.
+            if "prediction_failure" in report.get("sample", {}):
+                report["comparison_skipped"] = "Incomplete target predictions."
+            else:
+                report["comparison"] = compare_assessments(baseline, report)
         encoded = json.dumps(report, allow_nan=False, indent=2)
         if args.output:
             with args.output.open("x", encoding="utf8") as stream:

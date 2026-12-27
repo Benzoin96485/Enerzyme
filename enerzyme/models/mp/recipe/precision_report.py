@@ -83,6 +83,19 @@ def _evaluate(model, args, q, autocast_dtype=None, *, require_double=False):
     return _aligned(out, positions, q, require_double=require_double)
 
 
+class NonfinitePrediction(ValueError):
+    """A nonfinite model output on an otherwise accepted graph."""
+
+    def __init__(self, field, values):
+        bad = ~torch.isfinite(values)
+        # Coordinates refer to the raw output on the evaluated pose, before
+        # pulling back a permutation or a rotation.
+        index = int(bad.flatten().byte().argmax())
+        self.witness = dict(field=field, index=index, shape=list(values.shape), count=int(bad.sum()),
+                            value=str(float(values.flatten()[index])), action="identity")
+        super().__init__(f"Non-finite {field} prediction at flat index {index}.")
+
+
 def _aligned(out, positions, q, *, require_double=False):
     if require_double and any(out[k].dtype != torch.float64 for k in ("E", "Fa")):
         raise ValueError("The promoted control must produce FP64 energies and forces.")
@@ -95,8 +108,10 @@ def _aligned(out, positions, q, *, require_double=False):
         e, f = e[0], f.movedim(-1, 0)
     else:
         raise ValueError("Expected one molecular energy and one force vector per atom per member.")
-    if not torch.isfinite(e).all() or not torch.isfinite(f).all():
-        raise ValueError("Non-finite energy or force in precision report.")
+    if not torch.isfinite(e).all():
+        raise NonfinitePrediction("E", e)
+    if not torch.isfinite(f).all():
+        raise NonfinitePrediction("Fa", f)
     return e, f if q is None else f @ q.T
 
 

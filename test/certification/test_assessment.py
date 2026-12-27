@@ -36,6 +36,160 @@ def design(taper=True):
     return spec
 
 
+@pytest.mark.parametrize(("field", "value", "call", "action"), [
+    ("E", "-inf", 1, "identity"), ("Fa", "nan", 2, "repeat"), ("Fa", "inf", 3, "rotation"),
+])
+def test_nonfinite_predictions_identify_the_failing_pose(monkeypatch, field, value, call, action):
+    from enerzyme.diagnostics import compare_assessments
+    from enerzyme.diagnostics.assessment import _summary
+    from enerzyme.models.mp.recipe import precision_report
+
+    align = precision_report._aligned
+    seen = 0
+
+    def inject(out, *args, **kwargs):
+        nonlocal seen
+        seen += 1
+        if seen == call:
+            out = dict(out)
+            out[field] = out[field].contiguous().clone()
+            out[field].view(-1)[-1] = float(value)
+        return align(out, *args, **kwargs)
+
+    monkeypatch.setattr(precision_report, "_aligned", inject)
+    report = assess(EXAMPLE, dataset=WATER, init_seed=5, repeats=1, compare_fp64=True)
+    assert report["status"] == "fail" and report["invalid"] == ["prediction"]
+    data = report["sample"]
+    w = data["prediction_failure"]
+    assert (w["frame"], w["completed_frames"], w["action"], w["seed"]) == (0, 0, action, 419)
+    assert (w["field"], w["index"], w["value"], w["count"]) == (field, 8 if field == "Fa" else 0, value, 1)
+    assert w["shape"] == ([1, 3, 3] if field == "Fa" else [1])
+    assert not data["checked_frames"] and len(w["graph_sha256"]) == 64
+    assert "timing" not in data and "fp64_control" not in data and not data["symmetry_witnesses"]
+    assert "Non-finite " + field in _summary(report) and action in _summary(report)
+    with pytest.raises(ValueError, match="Incomplete target predictions"):
+        compare_assessments(report, report)
+    json.dumps(report, allow_nan=False)
+
+
+def test_nonfinite_stress_is_a_target_failure(monkeypatch):
+    from enerzyme.diagnostics.assessment import _summary
+    from enerzyme.models.mp import stress
+
+    evaluate = stress.energy_forces_stress
+
+    def inject(*args, **kwargs):
+        out = evaluate(*args, **kwargs)
+        return dict(out, stress=torch.full_like(out["stress"], float("nan")))
+
+    monkeypatch.setattr(stress, "energy_forces_stress", inject)
+    report = assess(design(), init_seed=3, dataset=dict(WATER, cell=8 * np.eye(3)),
+                    graph_radius=5.1, mode="md", stress=True)
+    assert report["status"] == "fail" and report["invalid"] == ["prediction"]
+    assert report["sample"]["prediction_failure"]["count"] == 9
+    assert "Non-finite stress" in _summary(report)
+    json.dumps(report, allow_nan=False)
+
+
+def test_nonfinite_outside_controls_does_not_publish_partial_mae_or_cost(monkeypatch, tmp_path):
+    from enerzyme.diagnostics.assessment import _summary
+    from enerzyme.models.mp.recipe import precision_report
+
+    model = load_model(EXAMPLE, init_seed=5, dtype=torch.float32).eval()
+    frames = [dict(WATER, E=-7.), dict(Za=[1, 1], Ra=WATER["Ra"][:2], E=-1.), dict(WATER, E=-6.)]
+    checkpoint = tmp_path / "test.pt"
+    torch.save(dict(model=model.state_dict()), checkpoint)
+    opts = dict(all_frames=True, control_indices=[0], repeats=1, limits={"symmetry_Fa": 0.},
+                dtype=torch.float32, checkpoint=checkpoint)
+    clean = assess(EXAMPLE, dataset=frames, **opts)
+    assert clean["exceeded"] == ["symmetry_Fa"] and "energy_mae_per_atom" in clean["metrics"]
+    align = precision_report._aligned
+
+    def inject(out, positions, *args, **kwargs):
+        if positions[0] == 2:
+            out = dict(out, Fa=torch.full_like(out["Fa"], float("inf")))
+        return align(out, positions, *args, **kwargs)
+
+    monkeypatch.setattr(precision_report, "_aligned", inject)
+    report = assess(EXAMPLE, dataset=iter(frames), **opts)
+    assert report["status"] == "fail" and report["invalid"] == ["prediction"]
+    assert report["exceeded"] == clean["exceeded"] and "Non-finite Fa on frame 1" in _summary(report)
+    data = report["sample"]
+    w = data["prediction_failure"]
+    assert (w["frame"], w["completed_frames"], w["action"]) == (1, 1, "identity")
+    assert data["label_errors"] == "incomplete" and "timing" not in data
+    for key in ("graphs_sha256", "labels_sha256", "atoms", "frames", "directed_pairs"):
+        assert data[key] == clean["sample"][key]
+    assert not {"energy_mae_per_atom", "median_ms"}.intersection(report["metrics"])
+    with pytest.raises(ValueError, match="finite"):
+        assess(EXAMPLE, dataset=[*frames[:2], dict(WATER, E=float("nan"))], **opts)
+    json.dumps(report, allow_nan=False)
+
+
+@pytest.mark.parametrize("field", ["cross_Fa", "E"])
+def test_nonfinite_batch_identifies_member_and_order(monkeypatch, field):
+    from enerzyme.diagnostics.assessment import _summary
+
+    model = load_model(EXAMPLE, init_seed=3)
+    forward = type(model).forward
+
+    def inject(self, fields, *args, **kwargs):
+        out = forward(self, fields, *args, **kwargs)
+        if len(fields["N"]) == 2 and fields["N"][0] == 2:
+            # Reverse order only. A finite zero with a singular derivative on the partner.
+            energy = out["E"]
+            defect = fields["Ra"][0, 0].sqrt() if field == "cross_Fa" else float("nan")
+            out["E"] = torch.stack([energy[0], energy[1] + defect])
+        return out
+
+    monkeypatch.setattr(type(model), "forward", inject)
+    report = assess(model, dataset=[WATER, dict(Za=[1, 1], Ra=WATER["Ra"][:2])],
+                    all_frames=True, check_batch=True)
+    assert report["status"] == "fail" and report["invalid"] == ["prediction"]
+    w = report["sample"]["prediction_failure"]
+    assert (w["field"], w["frame"], w["partner"], w["slot"], w["action"]) == (field, 0, 1, 1, "batch")
+    assert "with frame 1 in slot 0" in _summary(report)
+    assert "batch_check" in report["missing"]
+    json.dumps(report, allow_nan=False)
+
+
+def test_nonfinite_reference_does_not_accuse_the_target(monkeypatch):
+    from enerzyme.models.mp.recipe import precision_report
+
+    align = precision_report._aligned
+
+    def inject(out, *args, **kwargs):
+        if kwargs.get("require_double"):
+            out = dict(out, E=out["E"] * float("nan"))
+        return align(out, *args, **kwargs)
+
+    monkeypatch.setattr(precision_report, "_aligned", inject)
+    with pytest.raises(ValueError, match="Non-finite E"):
+        assess(EXAMPLE, dataset=WATER, init_seed=5, compare_fp64=True)
+
+
+def test_nonfinite_prediction_cli_survives_json_output(monkeypatch, tmp_path, capsys):
+    from enerzyme.models.mp.recipe import precision_report
+
+    x = tmp_path / "water.npz"
+    np.savez(x, z=WATER["Za"], R=[WATER["Ra"]])
+    align = precision_report._aligned
+
+    def inject(out, *args, **kwargs):
+        return align(dict(out, E=out["E"] * float("nan")), *args, **kwargs)
+
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps(assess(EXAMPLE, init_seed=3, dataset=x)))
+    monkeypatch.setattr(precision_report, "_aligned", inject)
+    for extra in ([], ["--baseline", str(baseline)]):
+        monkeypatch.setattr(sys, "argv", ["enerzyme", "assess", str(EXAMPLE), "--init-seed", "3",
+                                          "--dataset", str(x), "--json", "--require-pass", *extra])
+        assert main() == 1
+        data = json.loads(capsys.readouterr().out)
+        assert data["sample"]["prediction_failure"]["value"] == "nan"
+        assert "comparison" not in data and ("comparison_skipped" in data) == bool(extra)
+
+
 def test_source_only_assessment_reads_eval_models_without_cloning(monkeypatch):
     from enerzyme.models.mp import calibration
 

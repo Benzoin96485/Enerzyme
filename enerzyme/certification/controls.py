@@ -34,7 +34,7 @@ def _pose(model, args, q, autocast_dtype=None, *, require_double=False):
     """Align observations for a molecule or a single right-deformed cell."""
     import torch
 
-    from ..models.mp.recipe.precision_report import _aligned, _evaluate
+    from ..models.mp.recipe.precision_report import NonfinitePrediction, _aligned, _evaluate
 
     if "cell" not in args:
         return _evaluate(model, args, q, autocast_dtype, require_double=require_double)
@@ -46,7 +46,7 @@ def _pose(model, args, q, autocast_dtype=None, *, require_double=False):
         raise ValueError("FP64 control needs double precision stress.")
     stress = out["stress"].detach().cpu().double()
     if not torch.isfinite(stress).all():
-        raise ValueError("Nonfinite periodic stress.")
+        raise NonfinitePrediction("stress", stress)
     return e, f, q @ stress @ q.T
 
 
@@ -69,13 +69,17 @@ def _cross_force(energies, coordinates, other):
     if not energies.requires_grad:
         return
     worst = 0.
-    for value in energies.reshape(-1):
+    for member, value in enumerate(energies.reshape(-1)):
         grad, = torch.autograd.grad(value, coordinates, retain_graph=True, allow_unused=True)
         if grad is None:
             return
         part = grad[other].detach().double().cpu().flatten()
         if not torch.isfinite(part).all():
-            raise ValueError("Nonfinite cross-molecule derivative.")
+            from ..models.mp.recipe.precision_report import NonfinitePrediction
+
+            exc = NonfinitePrediction("cross_Fa", part)
+            exc.witness["member"] = member
+            raise exc
         worst = max(worst, distance_upper(part, torch.zeros_like(part)))
     return worst
 
@@ -84,7 +88,7 @@ def _check_pair(model, fmt, previous, current, scale, report):
     """Compare against actual collated predictions, including local fragment indices."""
     import torch
 
-    from ..models.mp.recipe.precision_report import _aligned, _prepare
+    from ..models.mp.recipe.precision_report import NonfinitePrediction, _aligned, _prepare
     from ..diagnostics.harness import pack_graphs
 
     if previous[1].keys() != current[1].keys():
@@ -106,11 +110,15 @@ def _check_pair(model, fmt, previous, current, scale, report):
         for slot, (index, graph, alone) in enumerate(pair):
             end = start + len(graph["Za"])
             part = dict(E=out["E"][slot:slot + 1], Fa=out["Fa"][start:end])
-            joined = _aligned(part, graph["Ra"].shape, None)
             key = dict(frame=index, partner=pair[1 - slot][0], slot=slot)
-            gaps = dict(zip(("E", "Fa"), _gaps(alone, joined), strict=True))
             other = slice(0, start) if slot else slice(end, None)
-            cross = _cross_force(part["E"], xyz, other)
+            try:
+                joined = _aligned(part, graph["Ra"].shape, None)
+                cross = _cross_force(part["E"], xyz, other)
+            except NonfinitePrediction as exc:
+                exc.witness.update(action="batch", **key)
+                raise
+            gaps = dict(zip(("E", "Fa"), _gaps(alone, joined), strict=True))
             if cross is None:
                 report.setdefault("disconnected", key)
             else:
@@ -130,7 +138,7 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
     """Evaluate one graph inside the caller's fixed execution context."""
     import torch
 
-    from ..models.mp.recipe.precision_report import _format, _prepare
+    from ..models.mp.recipe.precision_report import NonfinitePrediction, _format, _prepare
 
     eye = torch.eye(3, dtype=torch.double)
     fmt = _format(model)
@@ -141,7 +149,11 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
         args = _prepare(graph, *fmt, q)
         if monitor is not None:
             monitor(label, args)
-        return _pose(model, args, q, autocast_dtype)
+        try:
+            return _pose(model, args, q, autocast_dtype)
+        except NonfinitePrediction as exc:
+            exc.witness.update(action=label, seed=seed)
+            raise
 
     def observe(label, graph, q=eye, inverse=None):
         e, f, *extra = evaluate(label, graph, q)

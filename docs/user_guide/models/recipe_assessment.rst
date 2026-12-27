@@ -807,8 +807,8 @@ Use the result in a workflow
      - Meaning
      - Next decision
    * - ``fail``
-     - A measured quantity exceeds a supplied limit or a training
-       control finds a non-finite target output, loss or gradient.
+     - A measured quantity exceeds a supplied limit, a target prediction
+       is non-finite or a training control finds a non-finite loss or gradient.
      - Inspect ``exceeded`` for budget violations and ``invalid`` for
        failed numerical checks. Read the witness and any missing evidence.
    * - ``review``
@@ -829,6 +829,24 @@ The comparison rechecks the saved verdict against its limits, recorded
 measurements and source checks. It cannot authenticate a file or recover
 deleted measurements. Rerun the assessment after changing any inputs or
 limits.
+
+If a target produces a NaN or infinity on a selected graph, inspect
+``sample.prediction_failure``. It identifies the first failing frame,
+graph digest, action, field, tensor shape, flat index, number of bad
+components and the value as text. Force indices use member, atom and
+Cartesian component order on the evaluated pose, before undoing a
+rotation or permutation. A batch failure also records the partner and
+slot. For a cross derivative the index belongs to the partner's
+coordinates. Replay the same weights, settings and frame, including the
+recorded seed for a randomized action.
+
+A failure stops model evaluations. Remaining inputs and labels are still
+validated and hashed. Earlier violations count, but a truncated run
+supplies neither mean label errors nor timings and cannot be compared to
+a baseline. With ``--baseline``, the CLI still writes the failing report
+and records ``comparison_skipped``. A malformed graph or an unusable
+reference is an assessment error. Such an error leaves the target
+undecided.
 
 For example, keep the inputs and limits fixed while comparing two
 complete definitions. These two commands run without a checkpoint.
