@@ -2,24 +2,26 @@
 
 import argparse
 import json
+import time
 from pathlib import Path
 
 import numpy as np
 import torch
 from flint import ctx
 
-from enerzyme.certification import load_model
+from enerzyme.certification import load_model, molecular_graph
+from enerzyme.certification._witness import rotations
 from enerzyme.certification._orbit.proof import compiled_reference
+from enerzyme.certification.orbit import _interior
 
+from .ethanol import CONFIG, SEED
 from .validation import tables
-
-CONFIG = Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_equiformer_v3.yaml"
 
 
 def build_recipe_model(path):
     if torch.get_default_dtype() != torch.float32:
         raise ValueError("the reference initialization uses FP32")
-    return load_model(path, init_seed=105, dtype=torch.float64)
+    return load_model(path, init_seed=SEED, dtype=torch.float64)
 
 
 def example(key):
@@ -31,21 +33,12 @@ def example(key):
         species = [8, 1, 6, 7]
     else:
         raise ValueError(key)
-    n = len(pos)
-    i, j = torch.where(~torch.eye(n, dtype=torch.bool))
-    offsets = torch.zeros((len(i), 3), dtype=torch.double)
+    data = molecular_graph(dict(Ra=pos, Za=species))
     if key == "image":
+        offsets = data["offsets"]
         offsets[0, 1:] = torch.tensor([1.0, 0.25])
         offsets[1] = -offsets[0]
-    return dict(
-        Ra=torch.tensor(pos, dtype=torch.double),
-        Za=torch.tensor(species),
-        idx_i=i,
-        idx_j=j,
-        offsets=offsets,
-        batch_seg=torch.zeros(n, dtype=torch.long),
-        N=[n],
-    )
+    return data
 
 
 def probe(model, data, expected, count):
@@ -57,12 +50,8 @@ def probe(model, data, expected, count):
     energy, force = forward(torch.eye(3, dtype=torch.double))
     np.testing.assert_allclose(expected[0], energy, atol=1e-12, rtol=1e-12)
     torch.testing.assert_close(expected[1], force, atol=1e-12, rtol=1e-12)
-    gen = torch.Generator().manual_seed(419)
     delta = []
-    for _ in range(count):
-        q, r = torch.linalg.qr(torch.randn(3, 3, dtype=torch.double, generator=gen))
-        q *= r.diagonal().sign()
-        q[:, -1] *= q.det().sign()
+    for q in rotations(count):
         e, f = forward(q)
         delta.append((abs(e - energy), (f - force @ q).norm().item()))
     return dict(
@@ -72,6 +61,16 @@ def probe(model, data, expected, count):
         max_energy=max(a for a, _ in delta),
         max_force=max(b for _, b in delta),
     )
+
+
+def check(model, data, count, *, response=False):
+    stages, shift = {}, {} if response else None
+    start = time.perf_counter()
+    graph = _interior(data, model.recipe_spec["cutoff"])
+    center = compiled_reference(model, graph, stages, response=shift)
+    elapsed = time.perf_counter()-start
+    measured = probe(model, data, center, count)
+    return dict(seconds=elapsed, bounds=stages, probe=measured, max_response=shift)
 
 
 def main():
@@ -92,16 +91,12 @@ def main():
         for key in args.case:
             data = example(key)
             for table in args.table or (["stored"] if args.recipe else ["default", "fp64"]):
-                report = {}
-                response = {} if args.max_response else None
                 if table != "stored":
                     tables(model, table == "fp64")
-                center = compiled_reference(model, data, report, response=response)
-                result = dict(
-                    case=key, table=table, bounds=report, probe=probe(model, data, center, args.rotations)
-                )
-                if response is not None:
-                    result["max_response"] = response
+                measured = check(model, data, args.rotations, response=args.max_response)
+                result = dict(case=key, table=table, bounds=measured["bounds"], probe=measured["probe"])
+                if args.max_response:
+                    result["max_response"] = measured["max_response"]
                 result["recipe"] = str(recipe)
                 print(json.dumps(result, allow_nan=False), flush=True)
 

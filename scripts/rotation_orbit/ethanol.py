@@ -9,6 +9,7 @@ import time
 import numpy as np
 import torch
 
+from enerzyme.certification._witness import forward as forward
 from enerzyme.diagnostics.harness import build, recipe_pipeline
 
 CONFIG = Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_equiformer_v3.yaml"
@@ -100,10 +101,6 @@ def batch(data, ids, device="cpu", dtype=torch.double):
     targets = dict(E=(data["energies"][ids].double() - data["mean"]) / data["scale"],
                    Fa=data["forces"][ids].double().reshape(-1, 3) / data["scale"])
     return inputs, {name: t.to(device, dtype) for name, t in targets.items()}
-
-
-def forward(model, inputs):
-    return model(dict(inputs, Ra=inputs["Ra"].detach().clone().requires_grad_()))
 
 
 def losses(out, labels):

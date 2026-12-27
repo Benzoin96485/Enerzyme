@@ -25,13 +25,16 @@ fitting and the last 50 for validation. The other 700 are unused.
 .. code-block:: bash
 
    python -m scripts.rotation_orbit.ethanol prepare /path/to/rmd17 ethanol.pt > split.json
-   git show a4045457ebbfb82ae865e6639f7986ec3255bcd3:enerzyme/config/recipe_equiformer_v3.yaml > ethanol-v3.yaml
-   python -m scripts.rotation_orbit.ethanol train ethanol.pt model.pt --config ethanol-v3.yaml > training.jsonl
-   python -m scripts.rotation_orbit.ethanol export ethanol.pt audit-v3 \
-       --config ethanol-v3.yaml --checkpoint model.pt
+   python -m scripts.rotation_orbit.ethanol train ethanol.pt model.pt > training.jsonl
+   python -m scripts.rotation_orbit.ethanol export ethanol.pt audit-v3 --checkpoint model.pt
 
-The V3 results on this page used ``sphere.edge_sign: -1`` with swapped
-edges. The current recipe uses ``+1`` to match the published MPTrj frame.
+The commands on this page use the current V3 recipe with
+``sphere.edge_sign: 1`` to match the published MPTrj frame. The
+reported V3 numbers used ``-1`` with swapped edges. Reproduce those
+numbers with the `original checkout and commands <https://github.com/Benzoin96485/Enerzyme/blob/a4045457ebbfb82ae865e6639f7986ec3255bcd3/docs/user_guide/models/recipe_checkpoint_audit.rst>`_.
+To check an earlier fit with the public tools, pass its original YAML
+to ``ethanol export`` using ``--config``. The fixed ``compare``,
+``validation`` and ``upstream_wigner`` scripts require the current V3 fit.
 Keep the exact YAML used for training. Its SHA-256 is checked at export.
 Force predictions can change with this convention even when every
 tensor loads successfully. See :doc:`layer_stack` for named checkpoints.
@@ -374,14 +377,13 @@ It is independent of the statistical diagnosis above.
 Compare rotations and table construction
 ----------------------------------------
 
-For V3, export to ``audit-v3`` and repeat the Python example above with
+For V3, reuse ``audit-v3`` and repeat the Python example above with
 the corresponding folder and checkpoint. For the initialization control,
 load the exported model with ``init_seed=105`` and no checkpoint, then
 cast it to FP64. The maximum-response option adds a second propagation.
 
 .. code-block:: bash
 
-   python -m scripts.rotation_orbit.ethanol export ethanol.pt audit-v3 --recipe v3 --checkpoint model.pt
    enerzyme certify audit-v3/model.yaml --checkpoint model.pt --dataset audit-v3/validation.jsonl \
      --frames 0 --method rigorous --bits 256 --max-response
    python -m scripts.rotation_orbit.validation ethanol.pt model.pt

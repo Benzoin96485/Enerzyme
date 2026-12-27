@@ -110,6 +110,8 @@ def test_export_for_ordinary_checkpoint_commands_preserves_inputs_and_weights(ex
                 channels=ethanol.WIDTH, source=ethanol.SOURCE, family=family)
     torch.save(dict(metadata=meta, state=source.state_dict()), checkpoint)
     if archived:
+        with pytest.raises(ValueError, match="frame convention"):
+            compare.variants(source)
         with pytest.raises(ValueError, match="mismatch"):
             ethanol.export(path, checkpoint, folder, family=family)
     info = ethanol.export(path, checkpoint, folder, family=family, config=config)

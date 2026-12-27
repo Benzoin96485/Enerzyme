@@ -36,6 +36,8 @@ def native(source):
 def variants(source):
     def copy_recipe(optimize):
         model = recipe(optimize=optimize)
+        if model.recipe_spec != source.recipe_spec:
+            raise ValueError("This comparison requires the current V3 recipe. Check the frame convention.")
         model.load_state_dict(source.state_dict(), strict=True)
         # Fixed global grid matrices are nonpersistent in the recipe.
         for old, new in zip(source.blocks[1:], model.blocks[1:], strict=True):

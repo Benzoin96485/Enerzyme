@@ -111,7 +111,7 @@ the graph domain.
 The current interpreter requires an uninstrumented CPU double model in
 evaluation mode, a single graph with nonempty receiver neighborhoods,
 distinct endpoints and interior distances outside the frame clamp.
-The frame path uses swapped edges with sign −1, full degree-two JD frames,
+The frame path uses swapped edges with the declared sign (−1 or +1), full degree-two JD frames,
 a SchNet Gaussian basis and an optional polynomial window. The spherical
 coordinate path uses receiver-first edges, degrees one through three,
 a cosine window and a Bernstein basis. Both use random atom embeddings,

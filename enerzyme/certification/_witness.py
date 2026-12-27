@@ -83,9 +83,8 @@ def search(model, data, count=2048, steps=14, size=16):
 
 
 def rotations(count, seed=419):
+    from ..models.mp.recipe.precision_report import _haar
+
     generator = torch.Generator().manual_seed(seed)
     for _ in range(count):
-        q, r = torch.linalg.qr(torch.randn(3, 3, dtype=torch.double, generator=generator))
-        q *= r.diagonal().sign()
-        q[:, -1] *= q.det().sign()
-        yield q
+        yield _haar(generator)
