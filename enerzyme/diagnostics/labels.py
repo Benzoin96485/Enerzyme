@@ -3,7 +3,6 @@
 import math
 
 from ..certification.inputs import _real, molecular_graph
-from ..models.mp.calibration import loss_label
 
 
 def label_arguments(parser, *, stress=False):
@@ -55,6 +54,8 @@ def graph_and_labels(sample, observables, index, build=molecular_graph, *, needs
 def model_targets(labels, weights, scale, shift, index):
     if not weights:
         return
+    from ..models.mp.calibration import loss_label
+
     terms = []
     for term, weight in weights.items():
         key = loss_label(term)
@@ -70,6 +71,7 @@ def training_batch(rows, *, scalars=None):
     """Keep labels separate from collated inputs and preserve the frame order."""
     import torch
 
+    from ..models.mp.calibration import loss_label
     from .harness import pack_graphs
 
     indices, graphs, terms = zip(*rows)
