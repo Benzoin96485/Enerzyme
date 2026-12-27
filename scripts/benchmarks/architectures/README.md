@@ -808,13 +808,15 @@ own upstream run.
 
 | PyTorch, 32 GiB V100 | Atoms | Adapter | Named native | Named recipe | Stress peak MiB, upstream / native / recipe |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 2.13.0 | 8 | 1.243 / 1.234 | 1.222 / 1.214 | 1.241 / 1.233 | 890 / 809 / 445 |
-| 2.13.0 | 64 | 1.154 / 1.152 | 1.148 / 1.148 | 1.265 / 1.264 | 6447 / 5800 / 2688 |
-| 2.5.1 | 8 | 1.136 / 1.132 | 1.120 / 1.118 | 1.131 / 1.124 | 890 / 809 / 445 |
-| 2.5.1 | 64 | 1.175 / 1.173 | 1.178 / 1.179 | 1.299 / 1.304 | 6447 / 5800 / 2688 |
+| 2.13.0 | 8 | 1.227 / 1.233 | 1.219 / 1.214 | 1.227 / 1.220 | 891 / 809 / 445 |
+| 2.13.0 | 64 | 1.750 / 1.748 | 1.732 / 1.731 | 2.039 / 2.041 | 6448 / 5800 / 2687 |
+| 2.5.1 | 8 | 1.131 / 1.128 | 1.112 / 1.110 | 1.123 / 1.122 | 891 / 809 / 445 |
+| 2.5.1 | 64 | 1.774 / 1.773 | 1.758 / 1.759 | 2.089 / 2.095 | 6448 / 5800 / 2687 |
 
-The last column gives each named run's largest incremental allocation
-plus retained pose over six stress graphs. The recipe uses the shared
+The last column gives the largest incremental allocation plus retained
+pose over six stress graphs. Upstream is taken from the recipe pair.
+The two upstream peaks agree to within 1 MiB on these named runs.
+The recipe uses the shared
 degree-gated rotation at 19 local by 25 full components on eligible
 edges. To isolate this one change, we enabled and disabled that kernel in
 the same recipe process on the 6,336-edge LiF input. With checkpointing
@@ -843,20 +845,29 @@ change in incremental peak for the larger graph.
 
 These are conditional changes within the local recipe. Do not multiply
 them by the upstream ratios. Input layout and weight packing have
-separate guards. The former alone can cost 1.5% on a small graph.
+separate guards. To avoid moving rows on small unpacked CUDA products
+we now check both the number of row pairs and the estimated work per
+pair. The [layout tests](../../../docs/developer_fusion.rst) include
+small regressions within the variation of repeated controls.
+
+With the older layout, the same named recipe on the 64-atom inputs
+gave ratios of 1.264–1.304 against the publisher. The updated layout
+raised them to 2.039–2.095. The 8-atom ratios barely changed. On CPU,
+the same dense row transformation also helps the smaller inputs.
+The measurements below used four threads and their own upstream runs.
 
 | PyTorch, Xeon Platinum 8260, four threads | Atoms | Adapter | Named native | Named recipe |
 | --- | ---: | ---: | ---: | ---: |
-| 2.13.0 | 8 | 1.050 / 1.053 | 1.050 / 1.048 | 1.053 / 1.055 |
-| 2.13.0 | 64 | 1.077 / 1.068 | 1.073 / 1.073 | 1.078 / 1.075 |
-| 2.5.1 | 8 | 1.053 / 1.044 | 1.044 / 1.046 | 1.050 / 1.051 |
-| 2.5.1 | 64 | 1.066 / 1.066 | 1.072 / 1.072 | 1.077 / 1.070 |
+| 2.13.0 | 8 | 1.372 / 1.366 | 1.385 / 1.377 | 1.458 / 1.449 |
+| 2.13.0 | 64 | 1.442 / 1.448 | 1.458 / 1.462 | 1.530 / 1.529 |
+| 2.5.1 | 8 | 1.377 / 1.369 | 1.349 / 1.349 | 1.418 / 1.454 |
+| 2.5.1 | 64 | 1.411 / 1.423 | 1.386 / 1.391 | 1.471 / 1.476 |
 
 All 48 rotated FP32 comparisons per route and device favored the port
 under both starting orders and both launch positions. The largest direct
-scaled component difference was below $2.72\times10^{-6}$. Including
+scaled component difference was below $2.60\times10^{-6}$. Including
 allowances for repeat drift, the comparisons to FP64 stayed below
-$8.58\times10^{-6}$. These are two software stacks on one GPU family
+$8.53\times10^{-6}$. These are two software stacks on one GPU family
 and one CPU family. Remeasure on the intended target.
 
 The single-cell FP64 probes on frame 19 give a different result. Both

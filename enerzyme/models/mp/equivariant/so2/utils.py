@@ -104,7 +104,7 @@ def can_pack_frozen_pair(linear, x):
     )
 
 
-def frozen_order_input(linear, x):
+def frozen_order_input(linear, x, *, allow_small_cuda=True):
     """Keep a sliced sign pair on the single-matrix linear path.
 
     A frozen weight and a gap between edges cause PyTorch to dispatch a
@@ -118,6 +118,11 @@ def frozen_order_input(linear, x):
         and x.device.type in ("cpu", "cuda") and x.dtype in (torch.float32, torch.float64)
         and x.ndim == 3 and x.shape[1:] == (2, linear.in_features)
         and not x.is_contiguous() and x.stride(0) != 2 * x.stride(1)
+        # Fold only substantial batches on the unpacked CUDA path. Count
+        # a logical weight read per two-row product, including dtype and
+        # both matrix dimensions. This is a work estimate, not an allocation.
+        and (allow_small_cuda or not x.is_cuda
+             or (x.shape[0] >= 1024 and x.shape[0] * linear.weight.numel() * x.element_size() >= 1 << 30))
         and not torch.is_autocast_enabled(x.device.type)
         and not torch.are_deterministic_algorithms_enabled()
         and allow_eager_kernels() and (x.dtype != torch.float32 or full_precision_matmul())

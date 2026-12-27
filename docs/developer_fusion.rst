@@ -317,6 +317,16 @@ to 46% and 24%. The following measurements target the remaining work.
   the existing edge and grid options enabled, the V100 EquiformerV3
   energy and force median went from 78.94 to 33.47 ms in FP64. The FP32
   force-loss median went from 66.42 to 63.82 ms.
+  When the complex weights are unpacked, the CUDA path now requires
+  at least 1,024 rows and :math:`E\,I\,J\,s\ge 2^{30}`. Here :math:`E`
+  is the number of pairs of rows, :math:`I,J` are the dimensions of
+  the stored linear weight and :math:`s` is the element size in bytes.
+  This counts the logical weight traffic of :math:`E` separate
+  multiplications. It predicts neither a memory allocation nor the
+  number of hardware reads. In 100 V100 comparisons, 70 kept the
+  original layout. Of 30 changed cases, 23 beat the repeated-control
+  variation in both orders. The remaining seven had medians
+  0.4–0.9% slower. Remeasure on a different target.
 * ``focus_order.json`` compares a real block matrix acting on both signs
   with that contiguous implementation for frozen projections. DPA4
   batches the same operation across focus streams. With :math:`I` inputs,

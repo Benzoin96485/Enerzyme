@@ -132,17 +132,19 @@ def test_gapped_order_projection_without_packing(device, convolution):
 
     make = ops.SO2_m_Convolution if convolution else ops.SO2MLinear
     limits = ([4], [2]) if convolution else (4, 2)
-    layer = make(1, 7, 19, *limits).double().to(device).eval().requires_grad_(False)
+    channels = 64 if device == "cuda" else 7
+    layer = make(1, channels, channels, *limits).double().to(device).eval().requires_grad_(False)
     assert not getattr(layer, "pack", False)
-    grid = torch.randn(17, 19, 7, dtype=torch.double, device=device)
-    x = torch._neg_view(grid[:, 5:13].view(17, 2, 28)).requires_grad_()
+    n = 1024 if device == "cuda" else 17
+    grid = torch.randn(n, 19, channels, dtype=torch.double, device=device)
+    x = torch._neg_view(grid[:, 5:13].view(n, 2, 4 * channels)).requires_grad_()
     assert not x.is_contiguous()
     seen = []
 
     original = ops.frozen_order_input
 
-    def project(fc, inputs):
-        value = original(fc, inputs)
+    def project(fc, inputs, **options):
+        value = original(fc, inputs, **options)
         seen.append(value.is_contiguous())
         return value
 
@@ -161,6 +163,13 @@ def test_gapped_order_projection_without_packing(device, convolution):
         layer(x)
     assert seen == [False, True, False, False]
     layer.requires_grad_(False)
+    with patch.object(ops, "frozen_order_input", project):
+        layer(x[:-1])
+        narrow = make(1, channels, channels - 1, *limits).double().to(device).eval().requires_grad_(False)
+        narrow(x)
+        with patch.object(layer, "pack", True, create=True):
+            layer(x[:17])  # too few rows for packing on either device
+    assert seen[-3:] == [device == "cpu", device == "cpu", True]
     with torch.autocast(device):
         assert ops.frozen_order_input(layer.fc, x) is x
     with patch.object(torch, "are_deterministic_algorithms_enabled", return_value=True):
