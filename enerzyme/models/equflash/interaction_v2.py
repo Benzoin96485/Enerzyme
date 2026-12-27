@@ -26,6 +26,7 @@ from ..mp.equivariant.e3nn.channelwise import (
     uvu_instructions as _uvu_instructions,
 )
 from ..mp.equivariant.e3nn.rms_norm import EquivariantRMSNormSH
+from ..mp.equivariant.e3nn.tensor_product import shared_tensor_product
 from .irreps import scale_irreps
 
 
@@ -230,16 +231,7 @@ class SymmetricContraction(nn.Module):
         for _ in range(int(contraction_degree) - 1):
             if not instructions:
                 break
-            self.products.append(
-                o3.TensorProduct(
-                    irreps,
-                    irreps,
-                    irreps,
-                    instructions,
-                    internal_weights=True,
-                    shared_weights=True,
-                )
-            )
+            self.products.append(shared_tensor_product(irreps, irreps, irreps, instructions))
 
     def forward(self, features: Tensor) -> Tensor:
         out = self.lin(features)

@@ -272,6 +272,16 @@ def external_tensor_product(left, right, output, instructions):
     )
 
 
+def shared_tensor_product(left, right, output, instructions):
+    """Internal shared weights and a stamp of the generated bilinear program."""
+    from .dispatch import _shared_signature, preserve_buffer_keys
+
+    tp = o3.TensorProduct(left, right, output, instructions, shared_weights=True, internal_weights=True)
+    if tp.weight_numel and all(i.connection_mode == "uuu" and i.has_weight for i in tp.instructions):
+        tp._shared_program = _shared_signature(tp, getattr(tp, "_compiled_main_left_right", None))
+    return preserve_buffer_keys(tp)
+
+
 class UUUTensorProduct(torch.nn.Module):
     """Channel-coupled (uuu) tensor product (TACE CgtpACE body-order recursion)."""
 

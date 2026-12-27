@@ -5,7 +5,6 @@ can expose additional sparse operations by emitting the same calls. No recipe
 template, preset name, channel count or instruction order is required.
 """
 
-import copy
 import operator
 from collections import defaultdict
 from functools import partial
@@ -18,7 +17,7 @@ from ..ops.attention import head_dot, sparse_head_dot, sparse_weighted_sum
 from ..ops.cartesian_messages import _harmonic
 from ..ops.csr import FrozenCSR
 from ..ops.scatter import gather_sender, scatter_sum
-from .cubic import FrozenCubic, pack_cubics, prepare_frozen_products
+from .cubic import FrozenCubic, _plan, _shared_original, pack_cubics, prepare_frozen_products
 
 
 class FrozenProjection(nn.Module):
@@ -59,7 +58,8 @@ def _read_only_projections(model):
     # Reject before any partial load, without polling weights on each step.
     if any(isinstance(m, (FrozenProjection, FrozenCubic)) for m in model.modules()):
         for m in model.modules():
-            if m is model or isinstance(m, (fx.GraphModule, nn.Linear, FrozenCubic)):
+            if (m is model or isinstance(m, (fx.GraphModule, nn.Linear, FrozenCubic))
+                    or vars(m).get("_shared_program") is not None):
                 m.register_load_state_dict_pre_hook(_reject_reload)
     return model
 
@@ -78,6 +78,49 @@ def _bound_layer(owner, node):
                 return None
         return layer
     return None
+
+
+def _residual_cubics(fn, owner):
+    """base + P(x,x) + Q(P(x,x),x) on a live, borrowed pair of modules."""
+    if owner is None:
+        return
+    graph = fn.graph
+    nodes = list(graph.nodes)
+    # Stay within one straight-line expression. No intervening calls, no
+    # other uses of either intermediate or module, no moved live reads.
+    get = ("call_function", operator.getitem)
+    call = ("call_method", "__call__")
+    add = ("call_function", operator.add)
+    for i, out in enumerate(nodes):
+        if i < 5 or (out.op, out.target) != add or not out.users:
+            continue
+        group = nodes[i - 5:i + 1]
+        if (tuple((n.op, n.target) for n in group) != (get, call, add, get, call, add)
+                or any(n.kwargs for n in group) or any(set(n.users).difference(group) for n in group[:-1])):
+            continue
+        a, p, mid, b, q, out = group
+        if (len(p.args) != 3 or len(mid.args) != 2
+                or any(len(n.args) != 2 or type(n.args[1]) is not int for n in (a, b))):
+            continue
+        products, x, base = a.args[0], p.args[1], mid.args[0]
+        if (not all(isinstance(v, fx.Node) and v not in group for v in (products, x, base))
+                or a.args != (products, 0) or p.args != (a, x, x) or mid.args != (base, p)
+                or b.args != (products, 1) or q.args != (b, p, x) or out.args != (mid, q)):
+            continue
+        layers = _bound_layer(owner, products)
+        if type(layers) is not nn.ModuleList or len(layers) != 2:
+            continue
+        plan = _plan(*layers, residual=True)
+        if plan is not None:
+            name = "_cubic_" + out.name
+            while hasattr(fn, name):
+                name += "_"
+            fn.add_module(name, plan)
+            with graph.inserting_before(out):
+                out.replace_all_uses_with(graph.call_module(name, (x, products, base)))
+            for n in reversed(group):
+                graph.erase_node(n)
+            yield "residual_cubic", products.name
 
 
 def _linear_calls(fn, owner):
@@ -317,6 +360,17 @@ def _sparse(fn, sparse):
     return selected
 
 
+def _evaluation_copy(model):
+    # Dual e3nn kernels reconstruct scripts from FX on deepcopy. Reject edits
+    # that a copy could lose or turn into a different eager program.
+    if any(vars(m).get("_shared_program") is not None and not _shared_original(m, rebuilding=True)
+           for m in model.modules()):
+        raise ValueError("cannot freeze a modified shared tensor product")
+    from ..equivariant.e3nn.dispatch import copy_for_freeze
+
+    return copy_for_freeze(model).eval().requires_grad_(False)
+
+
 @torch.inference_mode(False)
 @torch.no_grad()
 def freeze_recipe(model, batch=None, *, triton=False, compact=False):
@@ -339,7 +393,7 @@ def freeze_recipe(model, batch=None, *, triton=False, compact=False):
     if any(hasattr(b, "_row_state") or getattr(getattr(b, "fn", None), "fixed_ops", None)
            for b in model.blocks):
         raise ValueError("pass the original recipe when preparing another snapshot")
-    snapshot = copy.deepcopy(model).eval().requires_grad_(False)
+    snapshot = _evaluation_copy(model)
     snapshot.layer_plan = None
     if batch is None:
         if hasattr(snapshot, "_freeze_rows"):
@@ -398,7 +452,7 @@ def freeze_block(fn, layout):
             triton=layout.backend is not None,
             allow_unsorted=True,
         )
-    snapshot = specialize(copy.deepcopy(fn).eval().requires_grad_(False), layout)
+    snapshot = specialize(_evaluation_copy(fn), layout)
     return _read_only_projections(snapshot)
 
 
@@ -437,6 +491,7 @@ def specialize(result, layout, *, owner=None, sparse=None):
             raise ValueError("fixed graph optimization requires a functional recipe")
     rewrites = _pack(result, owner)
     rewrites.extend(pack_cubics(result))
+    rewrites.extend(_residual_cubics(result, owner))
     if not result.training:
         rewrites.extend(("symmetric_cubic", name) for name in prepare_frozen_products(result))
     rewrites.extend(_sparse(result, sparse if sparse is not None else _Sparse(layout)))

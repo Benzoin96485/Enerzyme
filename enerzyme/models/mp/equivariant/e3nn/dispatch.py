@@ -9,7 +9,7 @@ from e3nn.o3._spherical_harmonics import _spherical_harmonics
 from e3nn.util import jit
 from e3nn.util.codegen import CodeGenMixin
 
-from ...nn.guards import can_inline
+from ...nn.guards import can_inline, generated_signature
 from ...nn.md_kernels import layout_trial, linear_trial
 from ._multioutput import multioutput_linear, multioutput_plan
 
@@ -29,6 +29,14 @@ def preserve_buffer_keys(module):
         if isinstance(kernel, torch.fx.GraphModule):
             kernel._tracer_cls = _BufferTracer
     return module
+
+
+def _shared_signature(tp, graph, *, rebuilding=False):
+    # FX may regenerate code on scripting or copying. Check pending edits only
+    # at those boundaries, never emit source on the forward path.
+    code = generated_signature(graph)
+    if code is not None and (not rebuilding or graph.code == graph.graph.python_code("self").src):
+        return code, tp.irreps_in1, tp.irreps_in2, tp.irreps_out, tp.weight_numel, tp._in1_dim, tp._in2_dim
 
 
 def _dispatch_spherical_harmonics(lmax: int, x: torch.Tensor, y: torch.Tensor,
@@ -60,6 +68,12 @@ class _GeneratedKernel(torch.nn.Module):
         self._non_persistent_buffers_set = graph._non_persistent_buffers_set
         object.__setattr__(self, "_fx", graph)
         native = jit.compile(graph, recurse=False)
+        # Some opt_einsum_fx versions leave permute with a list of arguments.
+        # FX graph_copy requires an outer tuple. Keep the inner dimensions list.
+        for node in graph.graph.nodes:
+            if not isinstance(node.args, tuple):
+                node.args = tuple(node.args)
+        self._script_code = graph.code
         object.__setattr__(self, "_script", native)
         object.__setattr__(self, "_script_forward", native.forward)
         if self._multioutput is not None:
@@ -99,6 +113,7 @@ class _GeneratedKernel(torch.nn.Module):
     def __getstate__(self):
         state = super().__getstate__()
         graph = state.pop("_fx")
+        state.pop("_script_code", None)
         state.pop("_script")
         state.pop("_script_forward")
         state.pop("_script_buffers")
@@ -156,6 +171,66 @@ class _GeneratedKernel(torch.nn.Module):
                         trial["executed"] += 1
                     return out
         return self._script_forward(*args)
+
+
+def copy_for_freeze(model):
+    """Make an independent snapshot without serializing generated programs."""
+    memo = {}
+    programs = []
+    for path, source in reversed(list(model.named_modules())):
+        dual = type(source) is _GeneratedKernel
+        graph = source._fx if dual else source
+        if isinstance(graph, torch.fx.GraphModule):
+            # GraphModule.__deepcopy__ loses hooks and rebuilds forward.
+            if not can_inline(graph):
+                raise ValueError("fixed graph optimization requires uninstrumented modules")
+            if any(not isinstance(node.args, tuple) for node in graph.graph.nodes):
+                raise ValueError(f"FX nodes at {path!r} require a tuple of arguments for copying")
+            programs.append((path, graph, generated_signature(graph)))
+        if id(source) in memo:
+            continue
+        if dual:
+            if (source._script_forward is not source._script.forward or not can_inline(source._script)
+                    or graph.code != source._script_code or graph._buffers is not source._buffers
+                    or any(getattr(source._script, k, None) is not v for k, v in source._buffers.items())):
+                raise ValueError("cannot freeze a modified generated script or mismatched FX graph")
+        elif type(source) in (o3.Linear, o3.TensorProduct, o3.FullyConnectedTensorProduct,
+                               o3.FullTensorProduct, o3.ElementwiseTensorProduct, o3.TensorSquare):
+            names = vars(source).get("__codegen__")
+            if not names or any(not isinstance(source._modules.get(n), torch.fx.GraphModule) for n in names):
+                continue
+        else:
+            continue
+        # Copy the ordinary nn.Module state. e3nn's pickle path would
+        # serialize FX and its tensors, then retrace the generated Python.
+        state = torch.nn.Module.__getstate__(source)
+        if dual:
+            state.pop("_script_forward")
+            state.pop("_script_buffers")
+        target = object.__new__(type(source))
+        memo[id(source)] = target
+        torch.nn.Module.__setstate__(target, deepcopy(state, memo))
+        if dual:
+            object.__setattr__(target, "_script_forward", target._script.forward)
+            target._sync_script_buffers()
+    snapshot = deepcopy(model, memo)
+    # Copying executes pending graph edits and discards class overrides.
+    # Compare the actual executable programs, allowing FX to rename locals.
+    for path, graph, signature in programs:
+        target = snapshot.get_submodule(path)
+        if type(target) is _GeneratedKernel:
+            target = target._fx
+        before, after = type(graph), type(target)
+        if (signature is None or signature != generated_signature(target)
+                or getattr(before.__call__, "__code__", None) is not getattr(after.__call__, "__code__", None)
+                or before.forward.__defaults__ != after.forward.__defaults__
+                or before.forward.__kwdefaults__ != after.forward.__kwdefaults__):
+            raise ValueError(f"FX program changed during copy at {path!r}, recompile or restore the methods")
+        # FX re-registers only named buffers, dropping aliases and persistence.
+        target._tracer_cls = graph._tracer_cls
+        target._buffers = deepcopy(graph._buffers, memo)
+        target._non_persistent_buffers_set = deepcopy(graph._non_persistent_buffers_set, memo)
+    return snapshot
 
 
 def _split_linear_partitions(owner, name, graph):
@@ -239,7 +314,13 @@ def install_generated_kernels(model):
                         and all(n.target in graph._buffers for n in graph.graph.nodes if n.op == "get_attr")):
                     lowered = _split_linear_partitions(owner, name, graph)
                     plan = multioutput_plan(owner, lowered, single=True) if lowered is not graph else None
+                    # Scripting normalizes tensordot arguments in place. Carry only
+                    # a trusted constructor stamp across that transformation.
+                    stamp = vars(owner).get("_shared_program") if name == "_compiled_main_left_right" else None
+                    trusted = stamp is not None and stamp == _shared_signature(owner, graph, rebuilding=True)
                     kernel = _GeneratedKernel(lowered, multioutput=plan)
+                    if trusted:
+                        owner._shared_program = _shared_signature(owner, kernel._fx)
                     if lowered is not graph:
                         kernel._partitioned_linear = True
                     setattr(owner, name, kernel)

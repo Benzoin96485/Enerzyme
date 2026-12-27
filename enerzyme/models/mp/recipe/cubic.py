@@ -1,4 +1,4 @@
-"""Fuse a frozen channelwise cubic and reuse its Jacobian for forces."""
+"""Tabulate frozen channelwise products, optionally reusing a cubic Jacobian."""
 
 from collections import defaultdict
 from itertools import chain
@@ -43,6 +43,8 @@ def _table(tp, channels):
 
     out = tp(basis(tp.irreps_in1)[:, None], basis(tp.irreps_in2)[None, :])
     values = _group(out, channels, _dims(tp.irreps_out))
+    if tp.weight_numel:
+        return values.permute(3, 0, 1, 2)
     if torch.equal(values, values[:, :, :1].expand_as(values)):
         return values[:, :, 0].movedim(-1, 0)
 
@@ -84,28 +86,54 @@ class _Cubic(torch.autograd.Function):
         return ((jac * dy.unsqueeze(-1)).sum(-2),) + (None,) * len(pack)
 
 
-def _original(layer):
+def _shared_original(tp, *, rebuilding=False):
+    from e3nn import o3
+    from ..equivariant.e3nn.dispatch import _GeneratedKernel, _shared_signature
+
+    if (type(tp) is not o3.TensorProduct or getattr(tp, "_shared_program", None) is None
+            or not tp.shared_weights or not tp.internal_weights
+            or "_get_weights" in vars(tp) or "_prep_weights_python" in vars(tp)):
+        return False
+    kernel = getattr(tp, "_compiled_main_left_right", None)
+    if type(kernel) is _GeneratedKernel:
+        # The eager script and FX are hidden from modules() and must still
+        # refer to the same registered constants and unmodified call.
+        if (not can_inline(kernel._script) or kernel._fx._buffers is not kernel._buffers
+                or kernel._script_forward is not kernel._script.forward
+                or any(getattr(kernel._script, key, None) is not t for key, t in kernel._buffers.items())):
+            return False
+        kernel = kernel._fx
+    return tp._shared_program == _shared_signature(tp, kernel, rebuilding=rebuilding) and can_inline(kernel)
+
+
+def _original(layer, residual=False):
     from e3nn import o3
     from ..equivariant.e3nn.tensor_product import UUUTensorProduct
 
-    if type(layer) is not UUUTensorProduct or type(layer.tp) is not o3.TensorProduct:
-        return False
-    code = getattr(layer, "_uuu_program", None)
-    return (
-        code is not None
-        and code == generated_signature(getattr(layer.tp, "_compiled_main_left_right", None))
-        and all(not m.training and can_inline(m) for m in layer.modules())
-    )
+    if residual:
+        valid = _shared_original(layer)
+    else:
+        if type(layer) is not UUUTensorProduct or type(layer.tp) is not o3.TensorProduct:
+            return False
+        code = getattr(layer, "_uuu_program", None)
+        valid = code is not None and code == generated_signature(getattr(layer.tp, "_compiled_main_left_right", None))
+    return valid and all(not m.training and can_inline(m) for m in layer.modules())
 
 
 class FrozenCubic(nn.Module):
-    """Pack the nonzero rows and pair columns of a quadratic Jacobian."""
+    """Pack a cubic Jacobian or two bilinear maps with a residual."""
+
+    residual = False
 
     def __init__(self, first, second, channels, p, q):
         super().__init__()
         self.channels = channels
-        self.source = _dims(first.tp.irreps_in1)
-        self.target = _dims(second.tp.irreps_out)
+        self.source = _dims((first if self.residual else first.tp).irreps_in1)
+        self.target = _dims((second if self.residual else second.tp).irreps_out)
+        self._pack(p, q)
+        self._source_state = frozen_state(first, second, self)
+
+    def _pack(self, p, q):
         t = torch.einsum("dmk,mij->dijk", q, p)
         j, k = torch.triu_indices(t.size(1), t.size(1), device=t.device)
         w = _coefficients(t.unsqueeze(-1), j, k).squeeze(-1)
@@ -115,39 +143,78 @@ class FrozenCubic(nn.Module):
         self.register_buffer("k", k[cols], persistent=False)
         self.register_buffer("weight", w[rows][:, cols].T.contiguous(), persistent=False)
         self.register_buffer("order", order, persistent=False)
-        self._source_state = frozen_state(first, second, self)
+        self._workspace = max(self.order.numel(), self.j.numel())
 
-    def forward(self, x, first, second):
-        if (
+    def _accepts(self, x, first, second):
+        return not (
             torch.compiler.is_compiling() or torch.jit.is_tracing() or self.training or type(x) is not torch.Tensor
             or x.ndim != 2 or not x.numel() or x.layout != torch.strided
+            or x.size(1) != self.channels * sum(self.source)
             or x.dtype != torch.float64 or x.device != self.weight.device
             or torch.is_autocast_enabled(x.device.type)
             or torch.autograd.forward_ad._current_level >= 0 or is_batched(x)
             # Bound the largest intermediate (including the saved Jacobian).
-            or x.size(0) * self.channels * max(self.order.numel(), self.j.numel()) > 2**22
-            or not _original(first) or not _original(second)
+            or x.size(0) * self.channels * self._workspace > 2**22
+            or not _original(first, self.residual) or not _original(second, self.residual)
             or frozen_state(first, second, self) != self._source_state
-        ):
+        )
+
+    def forward(self, x, first, second):
+        if not self._accepts(x, first, second):
             return second(first(x, x), x)
         grouped = _group(x, self.channels, self.source)
         out = _Cubic.apply(grouped, self.order, self.j, self.k, self.weight)
         return _flat(out, self.target)
 
 
+def _bilinear(x, y, weight):
+    return torch.bmm((x.unsqueeze(-1) * y.unsqueeze(-2)).flatten(-2), weight)
+
+
+class _ResidualCubic(FrozenCubic):
+    residual = True
+
+    def __init__(self, first, second, *args):
+        super().__init__(first, second, *args)
+        self._programs = first._shared_program, second._shared_program
+
+    def _pack(self, p, q):
+        # Keeping both maps preserves (base + p) + q even if the first
+        # two terms cancel and the last term is much smaller.
+        for name, table in (("weight", p), ("right", q)):
+            weight = table.permute(3, 1, 2, 0).flatten(1, 2).contiguous()
+            self.register_buffer(name, weight, persistent=False)
+        self._workspace = max(self.weight.size(1), self.right.size(1))
+
+    def forward(self, x, products, base):
+        if (type(products) is nn.ModuleList and len(products) == 2
+                and self._accepts(x, products[0], products[1])
+                and self._programs == (products[0]._shared_program, products[1]._shared_program)
+                and type(base) is torch.Tensor and base.dtype == x.dtype and base.device == x.device
+                and base.layout == torch.strided and base.shape == (len(x), self.channels * sum(self.target))):
+            w = _group(x, self.channels, self.source).transpose(0, 1)
+            p = _bilinear(w, w, self.weight)
+            q = _bilinear(p, w, self.right)
+            return base + _flat(p.transpose(0, 1), self.target) + _flat(q.transpose(0, 1), self.target)
+        # Read the second module only after the first call and addition.
+        p = products[0](x, x)
+        return base + p + products[1](p, x)
+
+
 @torch.no_grad()
-def _plan(first, second):
-    if not _original(first) or not _original(second):
+def _plan(first, second, *, residual=False):
+    if not _original(first, residual) or not _original(second, residual):
         return None
-    p, q = first.tp, second.tp
+    p, q = (first, second) if residual else (first.tp, second.tp)
     if (
         not p.irreps_in1 or not p.irreps_out or not q.irreps_out
         or p.irreps_in1 != p.irreps_in2 or p.irreps_in1 != q.irreps_in2
         or p.irreps_out != q.irreps_in1
         or p.weight.device.type not in ("cpu", "cuda") or torch.is_autocast_enabled(p.weight.device.type)
         or (p.weight.is_cuda and torch.cuda.is_current_stream_capturing())
-        or p.weight_numel or q.weight_numel
-        or any(i.connection_mode != "uuu" or i.has_weight for i in chain(p.instructions, q.instructions))
+        or any(bool(t.weight_numel) != residual for t in (p, q))
+        or (residual and p.irreps_out != q.irreps_out)
+        or any(i.connection_mode != "uuu" or i.has_weight != residual for i in chain(p.instructions, q.instructions))
         or any(t.dtype != torch.float64 or t.device != p.weight.device or t.requires_grad or t.is_inference()
                for m in (first, second) for t in chain(m.parameters(), m.buffers()))
     ):
@@ -158,11 +225,17 @@ def _plan(first, second):
     a, mid, d = (layout.dim // channels for layout in (p.irreps_in1, p.irreps_out, q.irreps_out))
     # Include broadcasted inputs to both basis probes, even for a narrow
     # intermediate or a final projection with very few outputs.
-    if max(a * a * max(a, mid) * channels, mid * a * max(mid, a, d) * channels, d * a**3) > 1_000_000:
+    # The residual stores both channel-dependent maps. Only the unweighted
+    # chain needs to materialize all coefficients of the composed cubic.
+    volume = mid * a * (a + d) * channels if residual else d * a**3
+    if max(a * a * max(a, mid) * channels, mid * a * max(mid, a, d) * channels, volume) > 1_000_000:
+        return None
+    if residual and not torch.stack([_bounded(t) for m in (p, q) for t in chain(m.parameters(), m.buffers())]).all():
         return None
     left, right = _table(p, channels), _table(q, channels)
     if left is not None and right is not None and _bounded(left) & _bounded(right):
-        plan = FrozenCubic(first, second, channels, left, right)
+        cls = _ResidualCubic if residual else FrozenCubic
+        plan = cls(first, second, channels, left, right)
         if plan.weight.numel() and torch.isfinite(plan.weight).all():
             return plan.eval()
 

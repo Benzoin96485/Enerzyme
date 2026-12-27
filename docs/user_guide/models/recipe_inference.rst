@@ -9,6 +9,14 @@ call time on supported programs. Both paths use a private, read-only
 copy. Load a different checkpoint into the original network, then
 freeze again. An in-place edit can leave a packed table stale.
 
+An e3nn block may have both an FX graph and a scripted implementation.
+The snapshot can copy their existing programs and bind private tensors
+without regenerating the code. Remove instrumentation before freezing.
+Recompile an edited FX graph before using it. If the graph and script
+disagree, rebuild the original model from its definition and load the
+intended weights before making a snapshot. The copy checks reject
+changes that would disappear or become active during copying.
+
 .. _recipe-fixed-graph:
 
 Reusing a neighbor graph for force inference
@@ -55,6 +63,8 @@ The ``fixed_ops`` list shows what the compiler selected for each block.
   :download:`sparse attention example <../../../enerzyme/config/recipes/sparse_attention.yaml>`.
 * ``cubic`` combines two channelwise tensor products of a common
   input and reuses their Jacobian for forces. See :ref:`recipe-cubic`.
+* ``residual_cubic`` keeps the quadratic intermediate as an output
+  contribution when a second product uses it and the original input.
 * ``symmetric_cubic`` uses the same derivative for a mixture of first,
   second and third powers with a live scalar condition.
 * ``sum`` reduces incoming edge values. The sparse index handles
@@ -197,6 +207,76 @@ ranged from 1.62 to 1.78, and ratios with setup ranged from 1.22 to
 FP64 parameters across stacks. These are measurements of a small
 synthetic program. Include preparation in a short-run budget.
 
+When the intermediate contributes to the output
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Let :math:`P` and :math:`Q` be bilinear maps with frozen weights
+shared across rows. In each channel a residual block can compute
+
+.. math::
+
+   p=P(x,x),\qquad z=(b+p)+Q(p,x).
+
+The compiler tabulates each map by feeding in pairs of basis
+vectors. One matrix multiplication per map applies all channels to a
+batch of rows. With :math:`P_{mij}=P(e_i,e_j)_m` and
+:math:`Q_{dmk}=Q(e_m,e_k)_d`, this gives
+
+.. math::
+
+   p_m=\sum_{ij}P_{mij}x_i x_j,\quad q_d=\sum_{mk}Q_{dmk}p_m x_k,
+   \qquad z_d=(b_d+p_d)+q_d.
+
+For an incoming gradient :math:`v`, ordinary differentiation gives
+
+.. math::
+
+   \bar b_d &= v_d,\qquad
+   \bar p_m = v_m+\sum_{dk}v_d Q_{dmk} x_k,\\
+   \bar x_i &= \sum_{mj}\bar p_m(P_{mij}+P_{mji})x_j
+             +\sum_{dm} v_d Q_{dmi}p_m.
+
+Keeping the two additions in order matters. In FP64 a scalar example
+with :math:`b=-2^{54}, p=2^{54}, q=1` returns one. Evaluating
+:math:`b+(p+q)` loses the last term. The two tables also avoid
+recovering :math:`p` by dividing a cubic derivative by three before
+the cancellation. Each matrix multiplication may still round its own
+sum differently. Check the energy and its derivatives on your data.
+
+The compiler checks the two calls, operands, additions and uses.
+An extra consumer of :math:`p` prevents this rewrite. Explicit
+channel-product schedules and edge-specific weights stay separate.
+
+For example, use the recipe backend of the two-layer EquFlashV2
+preset and put these options under ``Core.params``.
+
+.. code-block:: yaml
+
+   nonlinear_type: symmetric_contraction
+   nonlinear_kwargs: {contraction_degree: 3}
+   ff_nonlinear_type: symmetric_contraction
+   ff_nonlinear_kwargs: {contraction_degree: 3}
+
+With 32 channels and :math:`\ell_{\max}=2`, the first block reported
+two ``residual_cubic`` entries. The scalar block kept its own
+channel-product path. This variant uses initialized weights. The
+released GGNN OAM model uses a different activation.
+
+We compared the same FP64 weights on aspirin, the buckyball catcher
+and periodic silicon. The silicon test includes stress. The other two
+include energy and forces. On PyTorch 2.5.1 and 2.13.0 the warm
+speedup over the ordinary recipe ranged from 1.17 to 1.43 on a
+single CPU thread and 1.49 to 1.56 on a V100. The largest absolute
+force difference from native was below :math:`1.25\times10^{-13}`.
+
+The two ordered tables required 746,496 bytes. The snapshot copies
+the model and its generated programs independently. Including the
+median time to prepare it, the estimated break-even point was
+5 to 21 calls on CPU and 15 to 17 on V100. Across 24 timed calls
+the speedup including that preparation was 1.03 to 1.13 on CPU and
+1.13 to 1.17 on V100. These estimates start from a constructed
+model. Measure setup and execution separately for each workload.
+
 .. _recipe-symmetric-cubic:
 
 Share derivatives across three polynomial degrees
@@ -275,6 +355,14 @@ updates. Writes through ``.data`` or external storage bypass version
 checks and can leave stale coefficients. Checkpoint keys are unchanged.
 When using a frozen recipe snapshot, rebuild it from the original model
 after any weight change.
+
+A separate FP64 test of a single-column symmetric product covered
+14, 48 and 160 atoms. On V100 the warm ratios were 1.18 to 1.30
+relative to the ordinary model. Including the first preparation
+reversed that result for 36 calls in both environments. Across two
+independent runs on the older stack the estimated payback for 14
+atoms varied from 24 to 395 calls. Repeat the cold measurement in
+fresh processes before extrapolating a warm result.
 
 .. _recipe-live-rows:
 
