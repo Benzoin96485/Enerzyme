@@ -1867,6 +1867,11 @@ def _summary(report):
                 if split := g.get("split"):
                     lines.append(f"    Signed error  loss signal {split['loss_signal']:+.5g}  "
                                  f"model response {split['model_response']:+.5g}")
+                    if parts := split.get("loss_signal_by_output"):
+                        values = "  ".join(f"{k} {v:+.5g}" for k, v in parts.items())
+                        lines.append(f"    Loss signal by output  {values}")
+                    if reason := split.get("by_output_unavailable"):
+                        lines.append(f"    Loss signal by output unavailable  {reason}")
                 if reason := g.get("split_unavailable"):
                     lines.append(f"    Gradient split unavailable  {reason}")
                 samples = g.get("samples", ())

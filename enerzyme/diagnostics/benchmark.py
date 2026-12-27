@@ -257,40 +257,75 @@ def _gradient_split(model, high, graph, terms, predictions, high_predictions, wo
     # Differentiate the loss on independent leaves. A hook on E or Fa can
     # also see paths between predictions, including the force derivative.
     stress = "cell" in graph
-    fmt = _format(model)
-    if not predictions or not high_predictions:
+    if not predictions or predictions.keys() != high_predictions.keys():
         raise ValueError("Supervised predictions changed across training repeats.")
-    names = tuple(predictions)
-    low = {k: predictions[k].to(fmt[0]).detach().requires_grad_() for k in names}
-    loss = sum(_loss_terms(low, stress, "mean", _targets(terms, *fmt, graph)).values())
-    seeds = torch.autograd.grad(loss, tuple(low.values()))
-    # Reuse the rounded target geometry of the original FP64 control.
+    # A prediction can feed multiple losses, e.g. E and E_per_atom.
+    # Replace one physical output at a time, independent of CLI order.
+    names = [k for k in ("E", "Fa", "stress") if k in predictions]
+    if len(names) != len(predictions):
+        raise ValueError("Unexpected supervised output in gradient replay.")
+
+    def seeds(values, fmt):
+        leaves = {k: values[k].to(fmt[0]).detach().requires_grad_() for k in names}
+        loss = sum(_loss_terms(leaves, stress, "mean", _targets(terms, *fmt, graph)).values())
+        return torch.autograd.grad(loss, tuple(leaves.values()))
+
+    observed = seeds(predictions, _format(model))
     wide = _format(high)
-    net = _benchmark_copy(high, "train").train()
+    # Reuse the rounded target geometry of the original FP64 control.
     data = _prepare(graph, *wide, torch.eye(3, dtype=torch.double))
-    with _fixed_execution(wide, models=(net,)):
-        net.zero_grad(set_to_none=True)
-        fields = _step_fields(data, stress)
-        out = _stress_output(net, fields) if stress else net(fields)
-        if not _same_predictions(high_predictions, out):
-            raise ValueError("Supervised FP64 predictions changed on replay.")
-        # The loss accepts either a scalar or a length-one total energy.
-        leaves = [(out[k], v.to(out[k]).reshape_as(out[k])) for k, v in zip(names, seeds) if out[k].requires_grad]
-        if not leaves:
-            return None
-        values, incoming = zip(*leaves)
-        weight = net.get_parameter(worst["name"])
-        # As in the measured loss, run the full backward including accumulation hooks.
-        torch.autograd.backward(values, incoming)
-        grad = weight.grad
-        if grad is None or grad.dtype != torch.float64:
-            return None
-        mixed = float(grad.flatten()[worst["index"]])
+
+    def replay(incoming):
+        # A fresh graph also supports custom backwards that release saved
+        # intermediates. Never retain multiple training graphs for this probe.
+        net = _benchmark_copy(high, "train").train()
+        with _fixed_execution(wide, models=(net,)):
+            fields = _step_fields(data, stress)
+            out = _stress_output(net, fields) if stress else net(fields)
+            if not _same_predictions(high_predictions, out):
+                raise ValueError("Supervised FP64 predictions changed on replay.")
+            # Total energy may be a scalar or a length-one vector.
+            leaves = [(out[k], v.to(out[k]).reshape_as(out[k])) for k, v in zip(names, incoming)
+                      if out[k].requires_grad]
+            if not leaves:
+                raise ValueError("No differentiated outputs in the FP64 replay.")
+            values, signals = zip(*leaves)
+            net.zero_grad(set_to_none=True)
+            # Run the full backward including accumulation hooks.
+            torch.autograd.backward(values, signals)
+            grad = net.get_parameter(worst["name"]).grad
+            if grad is None or grad.dtype != torch.float64:
+                raise ValueError("Missing FP64 parameter gradient on replay.")
+            result = float(grad.flatten()[worst["index"]])
+            if not math.isfinite(result):
+                raise ValueError("Nonfinite FP64 parameter gradient on replay.")
+            return result
+
     ref = worst["reference"]
-    signal = (mixed - ref) / (1 + abs(ref))
-    response = (worst["candidate"] - mixed) / (1 + abs(ref))
-    if all(math.isfinite(x) for x in (signal, response, mixed)):
-        return dict(fp64_with_target_seed=mixed, loss_signal=signal, model_response=response)
+    scale = 1 + abs(ref)
+    mixed = replay(observed)
+    signal = (mixed - ref) / scale
+    response = (worst["candidate"] - mixed) / scale
+    if not all(math.isfinite(x) for x in (signal, response)):
+        return None
+    result = dict(fp64_with_target_seed=mixed, loss_signal=signal, model_response=response)
+    if len(names) > 1:
+        # Retain the joint measurement even if a partially replaced seed
+        # would overflow or a user-defined backward cannot handle it.
+        try:
+            original = seeds(high_predictions, wide)
+            parts, previous = {}, ref
+            for i, name in enumerate(names, 1):
+                value = mixed if i == len(names) else replay(observed[:i] + original[i:])
+                parts[name] = (value - previous) / scale
+                if not math.isfinite(parts[name]):
+                    raise ValueError("Nonfinite contribution from a loss derivative.")
+                previous = value
+        except Exception as exc:
+            result["by_output_unavailable"] = str(exc) or type(exc).__name__
+        else:
+            result["loss_signal_by_output"] = parts
+    return result
 
 
 def _compare_training_gradients(model, reference, graph, repeats, terms=None, *, high=None, limits=None):

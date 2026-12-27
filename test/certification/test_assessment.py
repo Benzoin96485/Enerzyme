@@ -2504,6 +2504,9 @@ def test_fp64_training_control_uses_rounded_graph_and_supervised_loss(monkeypatc
     assert row["frame"] == 1 and 0 < row["worst"]["error"] == metrics["fp64_dL"]
     split = row["split"]
     assert abs(split["loss_signal"] + split["model_response"]) == pytest.approx(metrics["fp64_dL"])
+    assert list(split["loss_signal_by_output"]) == ["E", "Fa"]
+    assert sum(split["loss_signal_by_output"].values()) == pytest.approx(split["loss_signal"])
+    assert "Loss signal by output" in _summary(result)
     assert "Signed error" in _summary(result)
     text = _summary(result)
     assert row["worst"]["name"] in text and text.count("Training gradient ") == 1
@@ -2551,6 +2554,45 @@ def test_supervised_gradient_split_changes_only_the_seed(slope, monkeypatch):
     assert "split_unavailable" not in check(1.)
     fallback = check(0.)
     assert fallback["worst"] == row["worst"] and "No separate backward" in fallback["split_unavailable"]
+
+
+@pytest.mark.parametrize("block_partial", [False, True])
+def test_signal_by_output_detects_opposing_energy_and_force_errors(block_partial):
+    from enerzyme.diagnostics.benchmark import _compare_training_gradients
+
+    class Mixed(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.tensor([2.], dtype=torch.float32))
+
+        def forward(self, data):
+            e = f = self.w
+            if self.w.dtype == torch.float32:
+                e, f = e + 3, f - 1
+            elif block_partial:
+                def hook(g):
+                    if torch.allclose(g, g.new_tensor([14.])):
+                        raise RuntimeError("unsupported partial seed")
+                self.w.register_hook(hook)
+            return {"E": e, "Fa": f.expand_as(data["Ra"])}
+
+    # Deliberately provide forces first. The high gradient is 4+4 and
+    # replacing E, then Fa gives 10+4, then 10+2. All Jacobians agree.
+    terms = [("Fa", 1., torch.zeros(1, 3)), ("E_per_atom", 1., torch.zeros(1))]
+    rows, gaps = _compare_training_gradients(
+        Mixed().eval(), None, dict(Ra=torch.zeros(1, 3), N=[1]), 2, terms,
+        high=Mixed().double().eval(), limits={"fp64_dL": 0.},
+    )
+    assert not gaps
+    split = rows["fp64_dL"]["split"]
+    assert split["loss_signal"] == pytest.approx(4/9)
+    assert split["model_response"] == pytest.approx(0, abs=1.e-7)
+    if block_partial:
+        assert "loss_signal_by_output" not in split
+        assert "unsupported partial seed" in split["by_output_unavailable"]
+    else:
+        assert list(split["loss_signal_by_output"]) == ["E", "Fa"]
+        assert split["loss_signal_by_output"] == pytest.approx({"E": 6/9, "Fa": -2/9})
 
 
 def test_supervised_split_preserves_backward_hooks_and_singleton_energy_shapes():

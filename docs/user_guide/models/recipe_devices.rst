@@ -201,6 +201,44 @@ One extra FP64 backward pass outside the timer gives the middle value
   incoming derivatives. Inspect saved forward values, internal topology and
   derivative kernels. This term includes all three effects.
 
+For a supervised loss with several outputs, inspect
+``split.loss_signal_by_output``. The replay replaces incoming derivatives
+in the order ``E``, ``Fa``, ``stress``, skipping unused fields. Two
+energy losses on the same prediction contribute to a single ``E`` entry.
+Let :math:`a^{(0)}=a_{64}` and let :math:`a^{(k)}` use the first
+:math:`k` fields from :math:`a_p`. The signed contribution of field
+:math:`k` to the loss signal is
+
+.. math::
+
+   s_k = \frac{g_{64}(a^{(k)})-g_{64}(a^{(k-1)})}{D}.
+
+These contributions sum to the loss signal. They can have opposite signs.
+For ordinary linear pullbacks they are independent contributions up to
+roundoff. If a gradient hook clips the incoming values, interpret them
+in the stated order. Each intermediate combination uses a fresh FP64
+step outside the timer. If only a partial replay fails,
+``by_output_unavailable`` explains why the joint split stands alone.
+
+For example, in a released TorchMD-ET aspirin potential the energy mean
+is :math:`-406737.53125` kcal/mol. Adjacent FP32 values here are
+:math:`0.03125` kcal/mol apart. The difference between two quantized
+energies hides small residuals. Compare
+
+.. math::
+
+   (\hat E + m) - E_{\rm label}
+   \quad\text{and}\quad
+   \hat E - (E_{\rm label}-m)
+
+using the same stored labels. Factoring out the constant :math:`m`
+before forming the residual leaves the exact loss and force unchanged.
+On two CPU stacks the worst component was driven by the energy derivative
+on every one of 14 absolute-energy batches per stack. After centering,
+force errors dominated the remaining failures. The release control in
+:file:`scripts/benchmarks/architectures/vector.md` keeps the original
+convention for comparison.
+
 The terms can cancel. Their sum in absolute value is the measured error.
 A replay requires identical gradient repeats and identical supervised
 predictions within each precision. If the replay fails the report keeps
