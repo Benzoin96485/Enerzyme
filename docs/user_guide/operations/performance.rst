@@ -812,8 +812,14 @@ round marks the record unverified and keeps ``confirmation_failure``.
 These are repeats of the calibration input. Still validate on new frames.
 
 The key includes execution settings, including deterministic mode, the
-selected channel schedule and the e3nn and torch-scatter versions. CPU
-measurements also depend on the instruction set selected by PyTorch,
+selected channel schedule and the e3nn and torch-scatter versions.
+For packages that expose ``__version__``, an imported source checkout
+takes precedence over the installed distribution. Build the model in
+the same environment before checking its profile. A version string does
+not identify local edits. Recalibrate if you change the code without
+changing the version.
+
+CPU measurements also depend on the instruction set selected by PyTorch,
 the thread count and whether oneDNN is enabled. CUDA keys include Triton,
 cuDNN controls and environment overrides for TF32 and cuBLAS.
 Per-operation precision settings can override the process-wide matrix

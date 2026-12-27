@@ -9,6 +9,8 @@ import json
 from numbers import Integral, Real
 import os
 import platform
+import sys
+from types import ModuleType
 
 import torch
 
@@ -16,14 +18,24 @@ from .backend_precision import cudnn_precision, mkldnn_overrides
 
 
 @cache
-def _version(package):
+def _distribution_version(package):
     try:
         return version(package)
     except PackageNotFoundError:
         return None
 
 
-@cache
+def _version(package):
+    # A source checkout earlier on sys.path can shadow the installed wheel.
+    # Do not import optional kernels or cache answers from before their import.
+    module = sys.modules.get(package.replace("-", "_"))
+    if isinstance(module, ModuleType):
+        loaded = vars(module).get("__version__")
+        if isinstance(loaded, str) and loaded.strip():
+            return str(loaded)
+    return _distribution_version(package)
+
+
 def _versions():
     packages = ("enerzyme", "numpy", "scipy", "ase", "e3nn", "torch-scatter", "torch-geometric")
     return dict(python=platform.python_version(), torch=str(torch.__version__),

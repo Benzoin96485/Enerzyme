@@ -93,6 +93,31 @@ def test_cpu_profiles_require_matching_dispatch_and_libraries(monkeypatch):
         assert here() == "target mismatch"
 
 
+def test_evidence_uses_loaded_sources_even_after_querying_distribution(monkeypatch):
+    import sys
+    from types import ModuleType
+    from enerzyme.models.mp import precision_identity
+
+    # Simulate a checkout on PYTHONPATH with a different wheel installed.
+    monkeypatch.setattr(precision_identity, "_distribution_version", lambda package: "wheel")
+    for package in ("e3nn", "torch_scatter"):
+        monkeypatch.delitem(sys.modules, package, raising=False)
+    row = record()
+    policy = FusionPolicy(profile(row), expected_calls=100)
+    assert precision_identity.runtime()["e3nn"] == row["target"]["e3nn"] == "wheel"
+    assert "e3nn" not in sys.modules and "torch_scatter" not in sys.modules
+    for module in ("e3nn", "torch_scatter"):
+        with monkeypatch.context() as context:
+            source = ModuleType(module)
+            source.__version__ = "checkout"
+            context.setitem(sys.modules, module, source)
+            here = target("cpu")
+            assert here[module] == precision_identity.runtime()[module.replace("_", "-")] == "checkout"
+            assert policy.decide(here, row["workload"], 0)[1] == "target mismatch"
+            del source.__version__
+            assert target("cpu") == row["target"]
+
+
 def test_cuda_cost_needs_matching_library_and_execution_settings(monkeypatch):
     from enerzyme.models.mp import fusion_cost, precision_identity
     from enerzyme.models.mp.nn.md_kernels import channel_product_kernels, md_inference_kernels

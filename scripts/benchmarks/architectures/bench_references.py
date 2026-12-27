@@ -582,10 +582,10 @@ def main():
         if set(args.models) - set(COUPLINGS) or args.device != "cuda" or args.dtype != "float32":
             parser.error("Use CUDA FP32 and the NequIP or MACE models for product schedules and oeq.")
     device, dtype = torch.device(args.device), getattr(torch, args.dtype)
-    target = numerical_target(device)
     for name in args.models:
         nets = _models(name, args.routes, device, dtype, args.train, args.seed, allegro_lmax=args.allegro_lmax,
                        match_basis=args.match_basis_constants, release=release)
+        target = numerical_target(device)
         weights = tensor_digest(nets[0].named_parameters())
         for path in args.data:
             with np.load(path, allow_pickle=False) as data:
