@@ -2,6 +2,7 @@
 import torch
 
 from ..mp.ops.triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
+from .gto_md import _check_sites
 
 try:
     import triton
@@ -64,22 +65,25 @@ if triton is not None:
 
 
 _unavailable = set()
+_PARTIAL_BYTES = 64 << 20
 
 
 def fused_projection(positions, charges, batch, widths, n_images, grad):
     """Reduce independent column tiles in a fixed order. Bound partials to 64 MiB."""
     if triton is None or positions.device in _unavailable:
         return None
+    _check_sites(positions, charges, batch, widths, n_images, grad)
     n, channels = charges.shape
     n_widths = len(widths)
     # Avoid excessive compile-time specialization for custom projection widths.
-    if not n or n_widths > 4 or channels > 2:
+    if (not n or not 1 <= n_widths <= 4 or not 1 <= channels <= 2
+            or any(t is not None and t.device != positions.device for t in (charges, batch, widths, grad))):
         return None
     features = channels if grad is None else channels + 3
     cols, rows = 128, 8
     columns = triton.cdiv(n, cols)
-    per_group = max(1, (64 << 20) // (8 * n * n_widths * features))
-    result = charges.new_zeros(n, n_widths, features)
+    per_group = max(1, _PARTIAL_BYTES // (8 * n * n_widths * features))
+    result = None
     inputs = resolve_neg(positions, charges, batch, widths, grad, contiguous=True)
     try:
         with torch.cuda.device(positions.device):
@@ -90,7 +94,11 @@ def fused_projection(positions, charges, batch, widths, n_images, grad):
                     *inputs, partial, n, first,
                     n_images, n_widths, channels, grad is not None, rows, cols,
                 )
-                result.add_(partial.sum(dim=0))
+                # Use the first reduction as the accumulator. Release partials
+                # before allocating the next group of column tiles.
+                reduced = partial.squeeze_(0) if tiles == 1 else partial.sum(dim=0)
+                result = reduced if result is None else result.add_(reduced)
+                del partial, reduced
     except LAUNCH_ERRORS as error:
         if not toolchain_unavailable(error):
             raise
@@ -98,5 +106,5 @@ def fused_projection(positions, charges, batch, widths, n_images, grad):
         return None
     if grad is None:
         return result
-    result = result.sum(dim=1)
+    result = result.squeeze(1) if n_widths == 1 else result.sum(dim=1)
     return result[:, channels:], result[:, :channels]

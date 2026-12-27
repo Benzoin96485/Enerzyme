@@ -7,8 +7,18 @@ from torch.autograd.function import once_differentiable
 from .molecular_blocks import molecular_block_rows
 
 
+def _check_sites(positions, charges, batch, widths, n_images, grad):
+    # Each graph ID is read once per atom, not once per displaced site.
+    if (type(n_images) is not int or n_images < 1 or charges.ndim != 2
+            or positions.shape != (len(charges), 3) or batch.ndim != 1
+            or len(batch) * n_images != len(charges) or widths.ndim != 1
+            or (grad is not None and grad.shape != (len(charges), len(widths), charges.shape[1]))):
+        raise ValueError("Expected Cartesian Gaussian sites, matching charges and one batch index per atom")
+
+
 def _torch_projection(positions, charges, batch, widths, n_images, grad=None):
     """Stream receiver rows; only positions and charges persist between passes."""
+    _check_sites(positions, charges, batch, widths, n_images, grad)
     rows = molecular_block_rows(positions, bytes_per_pair=160)
     n_sites, channels = charges.shape
     origin = torch.arange(n_sites, device=charges.device) // n_images
