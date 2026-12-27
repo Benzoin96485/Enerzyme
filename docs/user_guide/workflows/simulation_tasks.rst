@@ -597,75 +597,55 @@ Changing atom counts or neighbor lists does not require rebuilding
 these tables. Compare the paired frames with the unprepared run and
 include the one-time preparation cost in short trajectories.
 
-We also measured the effect of sharing the lower-order coefficients on
-a V100 with the three released checkpoints. This ablation kept the
-other interaction and activation settings fixed. Each ratio divides
-the comparator time by the time with shared coefficients. Each cell
-combines two traversal directions using the geometric mean of their
-ratios of median times. The inputs were three consecutive frames from
-MD17 aspirin, MD22 buckyball catcher and MD22 double-walled nanotube.
-We used FP64, real-space electrostatics, energy and forces, and seven
-rounds after warmup. The maximum absolute force component difference
-from the publisher across these and the small validation systems was
-:math:`8.62\times10^{-12}` eV/Å.
+We ran each calculator in a fresh process on a V100, then repeated the
+three runs in reverse order. The publisher used MACE 0.3.18. All arms
+used PyTorch 2.13.0, ASE 3.27.0, e3nn 0.4.4, FP64 and real-space
+electrostatics. For each system, warm up on the three consecutive
+geometries and take the median over seven rounds. The ratios divide
+the reference time by the time with shared lower-order coefficients,
+then take the geometric mean over the two process orders. These runs
+used the ordinary converted calculator without the optional frozen tables.
 
-.. list-table:: V100 ratios against the publisher and the same port with sharing disabled
+.. list-table:: Energy and force time ratios for the public MACE-POLAR-1 releases
    :header-rows: 1
 
-   * - Atoms
-     - Model
-     - Publisher
-     - Sharing disabled
-     - Peak MiB, publisher / shared
-   * - 21
-     - S
-     - 1.463
-     - 1.006
-     - 183 / 152
-   * - 21
-     - M
-     - 1.001
-     - 1.024
-     - 632 / 380
-   * - 21
-     - L
-     - 0.911
-     - 1.090
-     - 1,630 / 749
-   * - 148
-     - S
-     - 1.109
-     - 1.045
-     - 1,392 / 689
-   * - 148
-     - M
-     - 1.047
-     - 1.347
-     - 3,108 / 769
-   * - 148
-     - L
-     - 1.147
-     - 1.625
-     - 8,125 / 1,506
-   * - 370
-     - S
-     - 1.340
-     - 1.101
-     - 4,534 / 1,311
-   * - 370
-     - M
-     - 1.190
-     - 1.475
-     - 7,908 / 1,386
-   * - 370
-     - L
-     - 1.191
-     - 1.664
-     - 20,673 / 2,338
+   * - System
+     - Atoms
+     - Publisher / shared (S / M / L)
+     - Sharing disabled / shared (S / M / L)
+     - L peak MiB, publisher / shared
+   * - Aspirin
+     - 21
+     - 1.521 / 1.046 / 0.935
+     - 1.003 / 1.068 / 1.062
+     - 1,633 / 748
+   * - Ala
+     - 42
+     - 1.469 / 1.078 / 1.089
+     - 0.993 / 1.135 / 1.351
+     - 2,691 / 1,078
+   * - Buckyball catcher
+     - 148
+     - 1.118 / 1.086 / 1.162
+     - 1.048 / 1.401 / 1.637
+     - 8,122 / 1,502
+   * - Double-walled nanotube
+     - 370
+     - 1.340 / 1.200 / 1.195
+     - 1.116 / 1.472 / 1.672
+     - 20,673 / 2,342
+   * - HcgC
+     - 545
+     - 1.615 / 1.315 / OOM
+     - 1.125 / 1.507 / 1.698
+     - OOM / 2,216
 
-The ablation created the calculators successively in one process.
-Peak values are PyTorch device allocations including other live
-tensors in that process. The M comparison on aspirin changed direction
-between trials, and L was slower than the publisher in both. Repeat
-the measurement with the target model, device and workload. V100 data
-alone give no speed guarantee on a different accelerator.
+The L model was slower on aspirin in both orders. At 545 atoms the
+publisher ran out of memory twice for L, so only the within-port
+comparison has a ratio. Peaks include all live PyTorch allocations
+in the calculator process. On the matched frames, including two small
+rotation controls, the maximum absolute differences were below
+:math:`2.28\times10^{-13}` eV/atom, :math:`2.48\times10^{-11}` eV/Å
+per force component and :math:`2.13\times10^{-13}` elementary charges.
+These timings cover a single GPU family. Measure on the target device
+and include setup when comparing short trajectories.

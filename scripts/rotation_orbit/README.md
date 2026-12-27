@@ -147,6 +147,27 @@ The force bound concerns the executed reverse program on a smooth branch.
 Testing a few rotations cannot establish a rounding bound or certify
 continuity at graph changes.
 
+### Compare a sample with an orbit
+
+These are the two commands above with PyTorch 2.13.0, e3nn 0.5.6 and
+python-flint 0.9.0. The second command uses the current V3 direction
+(`+1`). Numbers in the table are rounded for display. Use the JSON
+values to check a budget.
+
+| Input | S² constants | Sampled energy | $B_E$ | Sampled force norm | $B_F$ |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Four-channel recipe, molecule | stored | 1.43e-9 | 6.43e-9 | 2.55e-9 | 3.04e-8 |
+| V3, image | default | 1.03e-9 | 1.88e-9 | 8.94e-9 | 2.27e-8 |
+| V3, image | FP64 | 2.22e-15 | 5.59e-15 | 5.45e-15 | 2.61e-13 |
+| V3, molecule | default | 2.53e-9 | 6.70e-9 | 3.58e-9 | 1.64e-8 |
+| V3, molecule | FP64 | 5.33e-15 | 1.44e-14 | 6.33e-15 | 5.75e-13 |
+
+For a force budget of $10^{-8}$ the 64 samples on each default V3
+graph look acceptable, yet neither upper bound settles the question.
+With rebuilt tables, the uniform bounds settle it for both graphs in
+real arithmetic. Rebuilding changes the function. For a fitted model
+recheck accuracy before adopting the new tables.
+
 ## Measuring the effect of a detached maximum
 
 Add `--max-response` to either command to run the IR a second time.
