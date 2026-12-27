@@ -25,7 +25,16 @@ fitting and the last 50 for validation. The other 700 are unused.
 .. code-block:: bash
 
    python -m scripts.rotation_orbit.ethanol prepare /path/to/rmd17 ethanol.pt > split.json
-   python -m scripts.rotation_orbit.ethanol train ethanol.pt model.pt > training.jsonl
+   git show a4045457ebbfb82ae865e6639f7986ec3255bcd3:enerzyme/config/recipe_equiformer_v3.yaml > ethanol-v3.yaml
+   python -m scripts.rotation_orbit.ethanol train ethanol.pt model.pt --config ethanol-v3.yaml > training.jsonl
+   python -m scripts.rotation_orbit.ethanol export ethanol.pt audit-v3 \
+       --config ethanol-v3.yaml --checkpoint model.pt
+
+The V3 results on this page used ``sphere.edge_sign: -1`` with swapped
+edges. The current recipe uses ``+1`` to match the published MPTrj frame.
+Keep the exact YAML used for training. Its SHA-256 is checked at export.
+Force predictions can change with this convention even when every
+tensor loads successfully. See :doc:`layer_stack` for named checkpoints.
 
 The checkpoint contains parameters, buffers, normalization constants
 and hashes of the recipe and data pack. Keep the two files together.
@@ -92,8 +101,8 @@ to this particular split.
        --device cuda --dtype float32 --reference-device cpu --mode train \
        --loss E=0.05 --loss Fa=1 --repeats 4 --json
 
-Repeat for V3 with ``--recipe v3 --checkpoint model.pt`` in the export
-and the corresponding config and checkpoint in ``assess``. In FP32
+For V3, use the ``audit-v3`` folder exported above with ``model.pt``.
+In FP32
 we compared four V100 gradients on each control frame to one CPU
 gradient on that frame. Each step uses one structure without an update.
 The last column repeats the comparison without ``--loss``.

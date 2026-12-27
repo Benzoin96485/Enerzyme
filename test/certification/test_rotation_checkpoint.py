@@ -87,8 +87,8 @@ def test_development_checkpoint_identifies_recipe_and_preserves_original_grid(ex
     assert torch.isfinite(ethanol.forward(refined, x)["Fa"]).all()
 
 
-@pytest.mark.parametrize("family", ["v2", "v3"])
-def test_export_for_ordinary_checkpoint_commands_preserves_inputs_and_weights(example, tmp_path, family):
+@pytest.mark.parametrize("family,archived", [("v2", False), ("v3", False), ("v3", True)])
+def test_export_for_ordinary_checkpoint_commands_preserves_inputs_and_weights(example, tmp_path, family, archived):
     from enerzyme.certification import load_model, molecular_graph
     from enerzyme.certification.frames import frames
 
@@ -99,11 +99,20 @@ def test_export_for_ordinary_checkpoint_commands_preserves_inputs_and_weights(ex
     path, checkpoint, folder = tmp_path / "data.pt", tmp_path / "model.pt", tmp_path / "audit"
     torch.save(dict(z=x["Za"], coords=coords, ids=torch.arange(count), energies=torch.zeros(count),
                     forces=torch.zeros_like(coords), mean=2., scale=5.), path)
-    source = ethanol.recipe(family=family)
-    meta = dict(config=ethanol.digest(ethanol.RECIPES[family]), data=ethanol.digest(path),
+    original = ethanol.RECIPES[family]
+    config = None
+    if archived:
+        config = tmp_path / "earlier.yaml"
+        config.write_text(original.read_text().replace("edge_sign: 1", "edge_sign: -1"))
+        assert ethanol.digest(config) != ethanol.digest(original)
+    source = ethanol.recipe(family=family, config=config)
+    meta = dict(config=ethanol.digest(config or original), data=ethanol.digest(path),
                 channels=ethanol.WIDTH, source=ethanol.SOURCE, family=family)
     torch.save(dict(metadata=meta, state=source.state_dict()), checkpoint)
-    info = ethanol.export(path, checkpoint, folder, family=family)
+    if archived:
+        with pytest.raises(ValueError, match="mismatch"):
+            ethanol.export(path, checkpoint, folder, family=family)
+    info = ethanol.export(path, checkpoint, folder, family=family, config=config)
     assert json.loads((folder / "metadata.json").read_text()) == info
     assert info["ids"] == list(range(ethanol.TRAIN, count))
     assert info["scale"] == 5. and info["mean"] == 2.
@@ -124,7 +133,7 @@ def test_export_for_ordinary_checkpoint_commands_preserves_inputs_and_weights(ex
             assert torch.equal(graph[k], expected[k])
         assert torch.equal(ethanol.forward(source, expected)["Fa"], ethanol.forward(model, graph)["Fa"])
     with pytest.raises(FileExistsError):
-        ethanol.export(path, checkpoint, folder, family=family)
+        ethanol.export(path, checkpoint, folder, family=family, config=config)
 
 
 def test_identical_weights_and_mixed_gradients(example):

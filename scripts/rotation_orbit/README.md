@@ -23,6 +23,12 @@ python -m scripts.rotation_orbit.ethanol export ethanol.pt audit --recipe v3 --c
 enerzyme certify audit/model.yaml --checkpoint model.pt --dataset audit/validation.jsonl --method sampled --pairs 4
 ```
 
+For a checkpoint from the earlier V3 ethanol experiment, also pass
+`--config ethanol-v3.yaml` to `train` and `export`. Recover this file with
+`git show a4045457ebbfb82ae865e6639f7986ec3255bcd3:enerzyme/config/recipe_equiformer_v3.yaml > ethanol-v3.yaml`.
+Its local frames used `edge_sign: -1`. The current V3 recipe uses `+1`.
+The original config digest must match the checkpoint.
+
 For [EquiformerV2 and EFA](../../docs/user_guide/models/recipe_nonpolynomial.rst)
 the same interpreter reads the explicit grid activation or plane-wave rule.
 The following controls vary the local and world resolutions together
