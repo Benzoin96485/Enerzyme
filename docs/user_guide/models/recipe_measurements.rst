@@ -369,6 +369,20 @@ PyTorch 2.5.1 (:math:`1.53\times10^{-4}`). The same FP32 evaluation
 tensors gave :math:`2.89\times10^{-6}` with PyTorch 2.13.0 on V100.
 All FP64 measurements met :math:`10^{-8}`.
 
+Match the evaluation mode as well as the weights. On the failing
+GRACE-FS pair we obtained :math:`1.53\times10^{-4}` in ``frozen`` mode
+and :math:`7.55\times10^{-5}` with ``--mode eval``. The second run
+keeps the parameters trainable. Changing the partner's coordinates
+and element left the three-atom output unchanged at fixed shape.
+For that packed input one density changed from 0.0001314990 to
+0.0001315027 relative to its separate evaluation. A square-root
+readout has slope :math:`1/(2\sqrt{\rho})` at a positive density
+:math:`\rho` above the floor. Substituting the separate density at
+this one site while retaining the packed derivative reduced the
+force discrepancy to :math:`1.55\times10^{-6}`. This localizes a
+sensitivity in this untrained example. Changing the mode can mask
+the failure. Use the deployment mode for acceptance.
+
 A zero cross derivative
 checks local dependence at these two inputs. It does not ensure that
 the model meets a numerical budget when batch size changes. Repeat
@@ -823,14 +837,38 @@ when an interaction appears or disappears.
 For a scale check, we used Si, MgO and LiF at frames 0, 50 and 100
 of the same periodic trajectories. We tested the published M3GNet MP
 and MatterSim 1M and 5M weights with both the named and recipe blocks
-on a single CPU thread under PyTorch 2.5.1 and 2.13.0. Across 108 calls
-in each precision, the largest changes in total energy, force norm and
-stress norm were respectively
+on a single CPU thread and one V100 under PyTorch 2.5.1 and 2.13.0.
+Each row covers the same 108 comparisons. Values are maxima of the
+total energy change and the two difference norms in model units.
 
-* FP32, :math:`7.63\times10^{-6}` eV, :math:`6.35\times10^{-6}` eV/Å
-  and :math:`7.90\times10^{-8}` eV/Å³.
-* FP64, :math:`7.11\times10^{-15}` eV, :math:`1.38\times10^{-14}` eV/Å
-  and :math:`1.45\times10^{-16}` eV/Å³.
+.. list-table:: One periodic image change per model and frame
+   :header-rows: 1
+
+   * - Device
+     - Precision
+     - Energy (eV)
+     - Forces (eV/Å)
+     - Stress (eV/Å³)
+   * - CPU
+     - FP32
+     - 7.63e-6
+     - 6.35e-6
+     - 7.90e-8
+   * - V100
+     - FP32
+     - 7.63e-6
+     - 5.67e-6
+     - 7.98e-8
+   * - CPU
+     - FP64
+     - 7.11e-15
+     - 1.37e-14
+     - 1.45e-16
+   * - V100
+     - FP64
+     - 1.42e-14
+     - 1.24e-14
+     - 1.49e-16
 
 The direct cutoff masks stayed unchanged. These changes compare two
 representatives within each implementation. Use the unshifted frames
