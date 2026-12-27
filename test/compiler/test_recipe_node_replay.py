@@ -185,8 +185,9 @@ def test_actual_training_graph_reuses_only_proven_node_rewrites(
         model = build(
             "recipe", *recipe_pipeline(CONFIG / f"recipe_{name}.yaml")
         ).double()
-    a, b = [
-        make_batch(random_molecules(31, sizes), torch.double) for sizes in ([9], [4, 5])
+    # Vary the neighborhood without changing the structure count seen by the head.
+    a, b, single = [
+        make_batch(random_molecules(31, sizes), torch.double) for sizes in ([3, 6], [4, 5], [9])
     ]
     _, events = _step(model, a, torch.double, policy())
     expected, live = _step(model, b, torch.double, policy())
@@ -220,6 +221,9 @@ def test_actual_training_graph_reuses_only_proven_node_rewrites(
     )
     assert [e["workload"] for e in traces if e["selected"]] == [local["workload"]]
     assert find(traces, node_ops)["reason"] == "exact workload preferred"
+    _, different = _step(model, single, torch.double, calibrated)
+    assert find(different, node_ops)["workload"]["structures"] == 1
+    assert not any(e["selected"] for e in different)
 
 
 def test_projection_with_edge_weights_requires_bracketing_and_excludes_mixed_graphs():
@@ -239,16 +243,19 @@ def test_projection_with_edge_weights_requires_bracketing_and_excludes_mixed_gra
     def run(sizes, profile=None):
         return _step(net, batch(sizes), torch.double, FusionPolicy(profile, algebra=True))
 
-    lo, hi = [run(sizes)[1] for sizes in ([3, 3], [6])]
+    lo, hi, single = [run(sizes)[1] for sizes in ([3, 3], [1, 5], [6])]
     reference, middle = run([2, 4])
     assert all(find(rows)["edge_kernel"] for rows in (lo, middle, hi))
-    assert [find(rows)["workload"]["shape"][0] for rows in (lo, middle, hi)] == [12, 14, 30]
+    assert [find(rows)["workload"]["shape"][0] for rows in (lo, middle, hi)] == [12, 14, 20]
     mixed = [r for r in lo if "degree_modulate_sum" in r["workload"].get("operations", ())]
     assert mixed and all(not r.get("edge_kernel") for r in mixed)
     endpoints = [measured(find(rows)) for rows in (lo, hi)]
     profile = dict(format=FORMAT, algebra=True, interpolate_edges=True, records=endpoints, skipped=[])
     actual, events = run([2, 4], profile)
-    assert find(events)["selected"] and find(events)["source_edges"] == [12, 30]
+    assert find(events)["selected"] and find(events)["source_edges"] == [12, 20]
     torch.testing.assert_close(actual, reference)
+    # A high endpoint from a single structure does not bracket a two-structure batch.
+    profile["records"] = [endpoints[0], measured(find(single))]
+    assert not find(run([2, 4], profile)[1])["selected"]
     profile["records"] = endpoints[:1]
     assert not find(run([2, 4], profile)[1])["selected"]

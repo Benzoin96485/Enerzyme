@@ -108,7 +108,8 @@ def test_preset_coverage_counts_and_probe():
     assert summary["layer_matches"] == ["dimenet", "schnet"]
     assert summary["projection_groups"] == ["dimenet", "schnet"]
     assert list(summary["projection_requires_calibration"]) == ["dimenet"]
-    assert summary["calibration_candidates"] == ["penne"]
+    assert summary["calibration_candidates"] == ["schnet", "penne"]
+    assert "dense_pair_scores" in rows["schnet"]["calibration"].values()
     assert not summary["no_layer_candidate"]
     assert summary["basis_probes"] == 3
     assert not summary["ungrouped_basis_reads"]
