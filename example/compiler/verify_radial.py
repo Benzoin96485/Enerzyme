@@ -27,7 +27,7 @@ def probe(root):
         reports = []
         for window in (False, True):
             if window:
-                layers.insert(3, dict(name="RadialWindow", params=dict(envelope="polynomial", envelope_p=6)))
+                layers.insert(4, dict(name="RadialWindow", params=dict(envelope="polynomial", envelope_p=6)))
             entry = dict(architecture=name, layers=layers, build_params=params)
             path = root / f"{basis}-{window}.yaml"
             path.write_text(yaml.safe_dump({"Modelhub": {"internal_FFs": {"FF01": entry}}}))
@@ -35,7 +35,7 @@ def probe(root):
                             limits={"contact_work": 1.e-8, "contact_dF": 1.e-6})
             reports.append(report)
             print(basis, window, report["status"], report["metrics"])
-        assert compare_assessments(*reports)["same_tensors"]
+        assert compare_assessments(*reports)["same_tensors"] == dict(parameters=True, buffers=True)
         assert [r["status"] for r in reports] == ["fail", "pass"]
 
 

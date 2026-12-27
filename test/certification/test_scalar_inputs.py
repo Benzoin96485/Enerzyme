@@ -54,7 +54,7 @@ def test_scalar_embedding_measurements(tmp_path):
     assert report["embedding_inputs"] == {"condition": "graph", "site": "atom"}
     assert "fixed_embedding_inputs" in report["review"] and "held fixed" in _summary(report)
     for source in (path, xyz):
-        assert compare_assessments(report, run(source))["same_tensors"]
+        assert compare_assessments(report, run(source))["same_tensors"] == dict(parameters=True, buffers=True)
     metrics = report["metrics"]
     assert metrics["batch_Fa"] < 1e-10 and metrics["batch_cross_Fa"] == 0
     assert 0 < report["sample"]["control_maxima"]["reverse_atoms"]["Fa"]["reference_norm"]
