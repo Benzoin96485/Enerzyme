@@ -7,6 +7,7 @@ from e3nn import o3
 from e3nn.nn import Gate, Activation
 from torch.utils.checkpoint import checkpoint, set_checkpoint_early_stop
 
+from ..mp.equivariant.e3nn.construct import generated, reuse_e3nn_codegen
 from ..mp.ops import one_hot
 from ..layers.gto_electrostatics import (
     GaussianMultipoleEnergy,
@@ -48,29 +49,31 @@ class DensityInteraction(nn.Module):
 
     def __init__(self, angular, nodes, species, inputs, edges):
         super().__init__()
-        self.source_embedding = o3.Linear(species, angular[:1])
-        self.target_embedding = o3.Linear(species, angular[:1])
-        self.linear_up = o3.Linear(inputs, edges)
-        self.skip_tp = o3.Linear(inputs, nodes)
+        self.source_embedding = generated(o3.Linear, species, angular[:1])
+        self.target_embedding = generated(o3.Linear, species, angular[:1])
+        self.linear_up = generated(o3.Linear, inputs, edges)
+        self.skip_tp = generated(o3.Linear, inputs, nodes)
         sh = o3.Irreps.spherical_harmonics(3)
         mid, instructions = tp_out_irreps_with_instructions(edges, sh, angular)
-        self.conv_tp = o3.TensorProduct(
+        self.conv_tp = generated(
+            o3.TensorProduct,
             edges, sh, mid, instructions, shared_weights=False, internal_weights=False
         )
         self.conv_tp_weights = NormalizedMLP([1032, 64, 64, 64, self.conv_tp.weight_numel])
         self.density_fn = NormalizedMLP([1032, 64, 1])
         self.alpha = nn.Parameter(torch.empty(()))
         self.beta = nn.Parameter(torch.empty(()))
-        self.gate = Gate(
+        self.gate = generated(
+            Gate,
             angular[:1],
             [F.silu],
             o3.Irreps("512x0e+512x0e+512x0e"),
             [torch.sigmoid] * 3,
             angular[1:],
         )
-        self.linear_res = o3.Linear(edges, self.gate.irreps_in.simplify())
-        self.linear_1 = o3.Linear(mid, self.gate.irreps_in.simplify())
-        self.linear_2 = o3.Linear(angular, angular)
+        self.linear_res = generated(o3.Linear, edges, self.gate.irreps_in.simplify())
+        self.linear_1 = generated(o3.Linear, mid, self.gate.irreps_in.simplify())
+        self.linear_2 = generated(o3.Linear, angular, angular)
         self.reshape = reshape_irreps(angular)
 
     def forward(self, nodes, source, target, send, recv, sh, radial, cutoff, residual):
@@ -90,11 +93,12 @@ class PublishedReadout(GatedIrrepsMLP):
     def __init__(self, src, hidden, out):
         super().__init__(src, hidden, out)
         if self.gate is None:
-            self.gate = Activation(self.hidden_irreps, [F.silu])
-        self.linear_mid = o3.Linear(
+            self.gate = generated(Activation, self.hidden_irreps, [F.silu])
+        self.linear_mid = generated(
+            o3.Linear,
             self.gate.irreps_out, self.gate.irreps_in, biases=True
         )
-        self.linear_2 = o3.Linear(self.gate.irreps_out, self.irreps_out, biases=True)
+        self.linear_2 = generated(o3.Linear, self.gate.irreps_out, self.irreps_out, biases=True)
 
 
 class ScalarSpinField(PolarFieldLayer):
@@ -123,6 +127,7 @@ class ScalarCoulomb(GaussianMultipoleEnergy):
 class Polar1(nn.Module):
     cutoff = 6.0
 
+    @reuse_e3nn_codegen()
     def __init__(self, path, rows=64, grouped_rows=None, model="mace-polar-1-s",
                  *, electrostatics_backend="displaced"):
         super().__init__()
@@ -145,7 +150,7 @@ class Polar1(nn.Module):
         angular = o3.Irreps("512x0e+512x1o+512x2e+512x3o")
         nodes, species = angular[:depth], o3.Irreps("83x0e")
         self.sh = o3.SphericalHarmonics(list(range(4)), True, normalization="component")
-        self.embed = o3.Linear(species, angular[:1])
+        self.embed = generated(o3.Linear, species, angular[:1])
         self.interactions = nn.ModuleList()
         self.products = nn.ModuleList()
         self.readouts = nn.ModuleList()
@@ -156,7 +161,7 @@ class Polar1(nn.Module):
             self.products.append(EquivariantProductBasisBlock(angular, nodes, 3, num_elements=1))
             final_mlp = depth > 1 and i == depth - 1
             self.readouts.append(PublishedReadout(nodes, "16x0e", "0e") if final_mlp
-                                 else o3.Linear(nodes, "0e"))
+                                 else generated(o3.Linear, nodes, "0e"))
         field_class = ScalarSpinField if depth == 1 else PolarFieldLayer
         self.field = field_class(
             82,
@@ -178,8 +183,8 @@ class Polar1(nn.Module):
                 nodes, "32x0e+32x1o", f.spin_irreps + o3.Irreps("2x0e")
             )
         h = f.nonlocal_head
-        h.embed_density = o3.Linear(f.spin_irreps, nodes, biases=True)
-        h.embed_potential = o3.Linear(f.potential_irreps, nodes, biases=True)
+        h.embed_density = generated(o3.Linear, f.spin_irreps, nodes, biases=True)
+        h.embed_potential = generated(o3.Linear, f.potential_irreps, nodes, biases=True)
         h.mlp = NormalizedMLP([1024, 128, 128, 128, 1])
         for dst, src in {
             "atomic_numbers": "atomic_numbers",

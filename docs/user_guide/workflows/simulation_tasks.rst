@@ -665,3 +665,69 @@ rotation controls, the maximum absolute differences were below
 per force component and :math:`2.13\times10^{-13}` elementary charges.
 These timings cover a single GPU family. Measure on the target device
 and include setup when comparing short trajectories.
+
+Combine frozen products with receiver sums
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On the same frozen calculator, also try summing the contributions of
+adjacent edges that have the same receiver. Keep the context active
+during the whole measurement.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
+
+   with channel_product_kernels("segmented") as counts:
+       combined = benchmark_ase(calc, frames, rounds=7)
+   print(counts["executed"], "of", counts["attempts"], "products ran")
+   print(combined["median_ms_per_frame"])
+
+Compare four paths on the same frames. Measure ordinary execution and
+receiver sums alone before calling ``prepare_frozen_products``. Then time
+the prepared model with and without receiver sums. For peak memory and
+startup use a fresh process per path.
+
+The following FP64 comparison includes ASE neighbors and result transfers
+in the V100 environment above. We added an independent repeat of the
+ordinary port and the publisher, giving six processes per checkpoint
+in each launch order. Each time ratio divides publisher time by the
+combined time. The warm column gives the geometric mean over both orders.
+The 24-call column includes calculator loading, table preparation, the
+first frame and 23 subsequent calls at the measured median. It gives the
+worse of the two estimates. This assumes weights are already converted.
+The integrator, interpreter startup and imports are outside the timer.
+
+.. list-table:: Public MACE-POLAR-1 on three molecular systems
+   :header-rows: 1
+
+   * - System
+     - Warm S / M / L
+     - 24 calls S / M / L
+     - L peak MiB, publisher / combined
+   * - Aspirin
+     - 1.456 / 1.070 / 1.151
+     - 0.610 / 0.520 / 0.490
+     - 1,633 / 375
+   * - Buckyball catcher
+     - 1.082 / 1.193 / 1.856
+     - 0.607 / 0.682 / 1.041
+     - 8,124 / 652
+   * - Double-walled nanotube
+     - 1.541 / 1.684 / 2.544
+     - 0.996 / 1.133 / 1.619
+     - 20,677 / 1,049
+
+All nine warm comparisons beat the variation between the two ordinary
+runs in both orders. Against receiver sums alone, adding frozen products
+cleared the same test in four cases. The largest component differences
+over the controls were below :math:`3.47\times10^{-13}` eV/atom,
+:math:`1.49\times10^{-11}` eV/Å and :math:`2.02\times10^{-13}` elementary
+charges. For L, product tables retained 35.55 MiB but preparation used
+up to 84.52 additional MiB. A table size limit only bounds stored tables.
+
+One construction can reuse repeated e3nn programs while giving each
+layer independent parameters, buffers and initialization draws. In two
+separate runs, median calculator load times for S, M and L went from
+2.18, 4.07 and 6.08 seconds to 1.41, 2.55 and 3.91 seconds. These
+measurements used e3nn 0.4.4. Other code generation settings can disable
+reuse. Check the actual startup cost on each installation.

@@ -30,6 +30,7 @@ from e3nn import o3
 from torch import Tensor, nn
 from torch.nn.modules import module as nn_module
 
+from ..mp.equivariant.e3nn.construct import generated
 from ..mp.ops import scatter_sum
 from ..mp.nn.guards import can_inline
 from ..layers._base_layer import BaseFFLayer
@@ -110,7 +111,7 @@ class _LayerLinearSum(nn.Module):
     def __init__(self, irreps_in, irreps_out, n_layers: int) -> None:
         super().__init__()
         self.linears = nn.ModuleList(
-            [o3.Linear(irreps_in, irreps_out) for _ in range(n_layers)]
+            [generated(o3.Linear, irreps_in, irreps_out) for _ in range(n_layers)]
         )
 
     def forward(self, layers: Tensor) -> Tensor:
@@ -143,10 +144,11 @@ class OneBodyFieldUpdate(nn.Module):
         self.node_irreps = o3.Irreps(node_irreps)
         self.spin_irreps = o3.Irreps(spin_irreps)
         self.n_channels = uniform_multiplicity(self.node_irreps)
-        self.embed_potential = o3.Linear(potential_irreps, self.node_irreps)
-        self.embed_features = o3.Linear(self.node_irreps, self.node_irreps)
-        self.embed_charges = o3.Linear(self.spin_irreps, self.node_irreps)
-        self.species = o3.Linear(
+        self.embed_potential = generated(o3.Linear, potential_irreps, self.node_irreps)
+        self.embed_features = generated(o3.Linear, self.node_irreps, self.node_irreps)
+        self.embed_charges = generated(o3.Linear, self.spin_irreps, self.node_irreps)
+        self.species = generated(
+            o3.Linear,
             o3.Irreps(f"{max_Za + 1}x0e"),
             o3.Irreps(f"{self.n_channels}x0e"),
         )
@@ -205,8 +207,8 @@ class NonlocalEnergyHead(nn.Module):
         super().__init__()
         self.node_irreps = o3.Irreps(node_irreps)
         n_channels = uniform_multiplicity(self.node_irreps)
-        self.embed_density = o3.Linear(spin_irreps, self.node_irreps)
-        self.embed_potential = o3.Linear(potential_irreps, self.node_irreps)
+        self.embed_density = generated(o3.Linear, spin_irreps, self.node_irreps)
+        self.embed_potential = generated(o3.Linear, potential_irreps, self.node_irreps)
         self.dot_density = InvariantChannelDot(self.node_irreps)
         self.dot_potential = InvariantChannelDot(self.node_irreps)
         width = int(hidden)

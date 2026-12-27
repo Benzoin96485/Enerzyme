@@ -6,6 +6,7 @@ from torch import nn, Tensor
 from torch.nn import Module, Parameter
 import torch.nn.functional as F
 from e3nn import o3
+from ..mp.equivariant.e3nn.construct import generated
 from ..mp.nn.radial_mlp import e3nn_radial_mlp
 from e3nn.nn import Activation
 from e3nn.o3 import Irreps, TensorProduct, FullyConnectedTensorProduct
@@ -40,11 +41,8 @@ class EquivariantProductBasisBlock(nn.Module):
             num_elements=num_elements,
         )
         # Update linear
-        self.linear = o3.Linear(
-            target_irreps,
-            target_irreps,
-            internal_weights=True,
-            shared_weights=True,
+        self.linear = generated(
+            o3.Linear, target_irreps, target_irreps, internal_weights=True, shared_weights=True
         )
 
     def forward(
