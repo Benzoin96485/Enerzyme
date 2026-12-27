@@ -15,17 +15,30 @@ outcomes. The example below shows why both matter.
 Start with the definition
 -------------------------
 
+Start in an empty directory with an installed copy of Enerzyme.
+Copy a small vector network you can edit and compare it with SchNet.
+
 .. code-block:: bash
 
-   enerzyme assess schnet --block-backend recipe
-   enerzyme assess my_model.yaml --json --output design.json
+   enerzyme examples recipes/vector.yaml --output my_model.yaml
+   enerzyme assess schnet --block-backend recipe --output baseline.json
+   enerzyme assess my_model.yaml --baseline baseline.json --output design.json
 
-The first command needs no data. The second writes a new JSON file.
-Run ``enerzyme assess --help`` to see the budget names grouped by the
-measurements that supply them. Set only the limits the design must meet.
-A requested measurement that is missing prevents a pass.
-When no checkpoint is given, the loader uses seed 105. A pass at this
-stage says nothing about test error, speed or stability over an MD run.
+Read ``comparison.parameter_change`` in ``design.json``. These checks need
+no data, so ``comparison.candidate_minus_baseline`` is empty. Both models
+use seed 105 and have different untrained weights. For a first test of
+the candidate on three water geometries, run
+
+.. code-block:: bash
+
+   enerzyme examples water.extxyz --output poses.extxyz
+   enerzyme assess my_model.yaml --dataset poses.extxyz --all-frames --output observed.json
+
+Inspect ``symmetry_Fa`` for the largest change in forces under the
+tested transformations. A pass here says nothing about accuracy, speed
+or MD stability. See `Use the result in a workflow`_ for the verdicts.
+Run ``enerzyme assess --help`` for the budget names. A requested
+measurement that is missing prevents a pass.
 
 The report checks the output symmetry, permutation behavior, the force
 path through the energy, static recipe rewrites where applicable and
@@ -134,6 +147,7 @@ and changes only that choice. It runs in an installed copy of Enerzyme.
 .. code-block:: python
 
    from enerzyme import assess
+   from enerzyme.diagnostics import compare_assessments
 
    design = {
        "schema": 1, "channels": 8, "num_rbf": 4, "cutoff": 5.0,
@@ -156,6 +170,11 @@ and changes only that choice. It runs in an installed copy of Enerzyme.
    ops.insert(1, ["weight", "mul", "filter", "window"])
    second = assess(design)
    print(second["continuity"]["status"])           # guarded
+
+   changes = compare_assessments(first, second)
+   print(changes["baseline"], changes["candidate"])     # review pass
+   print(changes["changed_checks"]["continuity"])       # ['risk', 'guarded']
+   print(changes["parameter_change"])                   # 0
 
 Each issue gives the first operator path and a count. A proposed edit
 needs a new accuracy check. For attention, follow the normalization
@@ -270,11 +289,11 @@ and schedule. The following check needs no training data.
 .. code-block:: python
 
    from copy import deepcopy
-   from pathlib import Path
+   from importlib.resources import files
    import yaml
    from enerzyme import assess
 
-   source = Path("enerzyme/config/recipes/sparse_attention.yaml")
+   source = files("enerzyme").joinpath("config/recipes/sparse_attention.yaml")
    template = yaml.safe_load(source.read_text())
 
    def attention_case(taper):
@@ -665,11 +684,11 @@ keep their original positions in both runs.
 
 .. code-block:: python
 
-   from pathlib import Path
+   from importlib.resources import files
    import yaml
    from enerzyme import assess
 
-   path = Path("enerzyme/config/recipes/moment_normalization.yaml")
+   path = files("enerzyme").joinpath("config/recipes/moment_normalization.yaml")
    recipe = yaml.safe_load(path.read_text())
    probe = dict(Za=[8, 1, 1, 6], Ra=[
        [0., 0., 0.], [.7, .6, 0.], [-.8, .3, .1], [9., 1., 2.]])
@@ -912,35 +931,10 @@ ratio between models. With ``--require-pass`` the exit code is 1.
 A malformed graph or an unusable reference returns 2 and leaves the
 target undecided.
 
-For example, keep the inputs and limits fixed while comparing two
-complete definitions. These two commands run without a checkpoint.
-The result includes changes in the source contracts and the number
-of trainable parameters. The models have different initial weights.
-
-.. code-block:: bash
-
-   enerzyme assess schnet --block-backend recipe --output baseline.json
-   enerzyme assess painn --block-backend recipe --baseline baseline.json \
-     --output evidence.json --json
-
 With labels or timing, ``comparison.candidate_minus_baseline`` also
 contains signed differences in each measured metric. A negative value
 means a smaller error, lower latency or lower peak allocation. Read the
 individual verdicts first. The comparison has no aggregate score.
-
-These two static commands leave the metric differences empty. Look
-at ``comparison.parameter_change`` in ``evidence.json``. For an edit
-that changes a verdict, return to the two exchange programs above.
-The window changes the continuity result without adding parameters.
-
-.. code-block:: python
-
-   from enerzyme.diagnostics import compare_assessments
-
-   changes = compare_assessments(first, second)
-   print(changes["baseline"], changes["candidate"])     # review pass
-   print(changes["changed_checks"]["continuity"])       # ["risk", "guarded"]
-   print(changes["parameter_change"])                   # 0
 
 An inconclusive training step cannot erase a verified gradient
 violation on another step. Similarly, incompatible optional fields
@@ -977,7 +971,8 @@ selection on a new size can explain a missing speedup. See
 :ref:`fusion-warmup` for the distinction between a policy choice
 and a kernel launch.
 
-Use held-out data and explicit limits for a deployment decision.
+For a deployment decision replace the example recipe with your own
+definition. Use its fitted checkpoint, held-out data and explicit limits.
 
 .. code-block:: bash
 
