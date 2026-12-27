@@ -247,6 +247,28 @@ Input fields and metric definitions
   Graph construction, loading, checking and compilation are outside
   the timed steps. Time one size range at a time.
 
+.. _reconstruct-assessment:
+
+Check a number in a saved report
+---------------------------------
+
+The report's ``schema`` describes the measurements. It is independent
+of the recipe schema. In report version 2, the observations used to
+rebuild the summary include
+
+* ``sample.label_absolute_sums``. Divide ``E`` by the number of frames
+  (each residual was already normalized by atom count), ``Fa`` by three
+  times the total atom count and ``stress`` by nine times the frame count.
+* ``sample.pose_gaps``. Each pair compares two target calls on the
+  worst frame with the same reference call. Use the larger difference.
+  The frame index is in ``device_witnesses`` or ``kernel_witnesses``.
+* ``sample.neighborhood.witness.count``. This is the maximum number
+  of changed directed edges on one comparison. A null witness means
+  zero. The totals in ``directed_flips`` cover multiple comparisons.
+
+A version 1 report stores only the final values for these reductions.
+Rerun that assessment if you need to check how they were calculated.
+
 .. _fixed-embedding-inputs:
 
 When the model takes an extra scalar

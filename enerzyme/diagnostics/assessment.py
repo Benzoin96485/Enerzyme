@@ -44,8 +44,8 @@ _LIMITS = {
 }
 METRICS = tuple(name for group in _LIMITS.values() for name in group)
 _LIMIT_NAMES = (*METRICS, *_ACTION_METRICS)
-# These reductions have no per-frame values in the saved evidence.
-_STREAMED = (*_LABEL_METRICS, "cutoff_flips", *_LIMITS["--reference-device"], *_LIMITS["--mode md"])
+# Early reports kept only the final values of these reductions.
+_LEGACY_REDUCTIONS = (*_LABEL_METRICS, "cutoff_flips", *_LIMITS["--reference-device"], *_LIMITS["--mode md"])
 
 
 def _boundaries(report):
@@ -124,7 +124,7 @@ class _CutoffMonitor:
         if count > self.maximum:
             self.maximum = count
             edge = int(changed.to(torch.int8).argmax())
-            self.witness = dict(frame=self.index, action=label, directed_row=edge,
+            self.witness = dict(frame=self.index, action=label, directed_row=edge, count=count,
                                 i=int(self.graph["idx_i"][edge]), j=int(self.graph["idx_j"][edge]),
                                 before=float(previous[edge]), after=float(dist[edge]))
 
@@ -274,14 +274,14 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         if high is not None:
             versions.extend((t, t._version) for t in (*high.parameters(), *high.buffers()) if not t.is_inference())
         with _fixed_execution(_format(high), models=(high,)) if high is not None else nullcontext():
-            report, metrics = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode,
-                                       reference, proof, witness, observables, loss_weights, check_batch, high,
-                                       train_batch_size, policy_graphs, check_explicit, limits)
+            report = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode,
+                              reference, proof, witness, observables, loss_weights, check_batch, high,
+                              train_batch_size, policy_graphs, check_explicit, limits)
         if witness is not None and "prediction_failure" not in report:
             report["fp64_control"] = _explain_force(model, high, witness, scale)
         if any(t._version != version for t, version in versions):
             raise ValueError("Model tensors were mutated during assessment.")
-        return report, metrics
+        return report
 
 
 def _complete_pairs(graph):
@@ -441,7 +441,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     from ..models.mp.nn.md_kernels import md_inference_kernels
 
     device, dtype = _format(model)
-    maxima, metrics, timings = {}, {}, []
+    maxima, pose_gaps, timings = {}, {}, []
     skipped_permutations = Counter()
     actions = GROUPS[symmetry] + ("permutation",)
     if any(k.startswith("reimage_") for k in limits):
@@ -508,9 +508,9 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             name = label + "_" + field
             if not math.isfinite(first) or not math.isfinite(second):
                 raise ValueError(f"Non-finite {label} difference.")
-            delta = max(first, second)
-            if name not in metrics or delta * scale > metrics[name]:
-                metrics[name] = delta * scale
+            pair = [first * scale, second * scale]
+            if name not in pose_gaps or max(pair) > max(pose_gaps[name]):
+                pose_gaps[name] = pair
                 worst[name] = index
 
     scalars = embedding_inputs(model)
@@ -685,13 +685,6 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         raise ValueError("Select a whole number of training batches among the control frames.")
     if not n:
         raise ValueError("Select at least one graph.")
-    if not initialized and failure is None:
-        if "E" in fields:
-            metrics["energy_mae_per_atom"] = errors["E"] / n
-        if "Fa" in fields:
-            metrics["force_mae"] = errors["Fa"] / (3 * atoms)
-        if "stress" in fields:
-            metrics["stress_mae"] = errors["stress"] / (9 * n)
     result = dict(mode=mode, frames=n, atoms=atoms, directed_pairs=count, graphs_sha256=inputs.hexdigest(),
                   frozen=not any(p.requires_grad for p in model.parameters()),
                   labels=fields, labels_sha256=targets.hexdigest() if fields else None,
@@ -701,6 +694,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                   target=numerical_target(device), **_dtypes(model, (device, dtype)))
     if failure is not None:
         result.update(prediction_failure=failure, label_errors="incomplete")
+    elif not initialized and fields:
+        result["label_absolute_sums"] = {k: errors[k] for k in fields}
     if "reimage" in actions:
         result["reimage_frames"] = reimaged
     # With the same ordered inputs and seeds, older reports differ only
@@ -735,7 +730,6 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     if probe is not None:
         result["gradient_probe"] = probe
     if monitor and checked_pairs:
-        metrics["cutoff_flips"] = monitor.maximum
         result["neighborhood"] = monitor.report()
     if precision:
         result["fp64_predictions"] = precision
@@ -745,6 +739,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         result["label_witnesses"] = worst_labels
     if ref is not None or mode == "md":
         result["target_pose_calls"] = 2
+        result["pose_gaps"] = pose_gaps
     if ref is not None:
         result["reference_target"] = numerical_target(ref[0])
         # Tensor devices resolve aliases such as cpu:0 and the current CUDA index.
@@ -766,7 +761,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         if mode == "md":
             ratios = (row["disabled"]["median_ms"] / row["median_ms"] for row in timings)
             result["timing"]["median_speedup"] = median(ratios)
-    return result, metrics
+    return result
 
 
 def _contacts(model, trajectory, cutoff, scale, max_probes, external, stress, max_neighbors, splits):
@@ -847,7 +842,24 @@ def _verdict(report):
     limits, model = report["limits"], report.get("model", {})
     sample, boundary = report.get("sample", {}), report["continuity"]
     contacts, swaps = report.get("contacts"), report.get("swaps")
-    metrics = {k: v for k, v in report["metrics"].items() if k in _STREAMED}
+    metrics = {}
+    if report["schema"] == 1:
+        metrics.update({k: v for k, v in report["metrics"].items() if k in _LEGACY_REDUCTIONS})
+    elif sample:
+        if sample.get("label_errors") == "measured":
+            sums = sample["label_absolute_sums"]
+            n = sample["frames"]
+            counts = {"E": n, "Fa": 3 * sample["atoms"], "stress": 9 * n}
+            metrics.update({name: sums[k] / counts[k] for name, k in _LABEL_METRICS.items() if k in sample["labels"]})
+        for name, gaps in sample.get("pose_gaps", {}).items():
+            if (name not in (*_LIMITS["--reference-device"], *_LIMITS["--mode md"])
+                    or name not in sample[name.partition("_")[0] + "_witnesses"]
+                    or len(gaps) != 2 or any(not math.isfinite(g) or g < 0 for g in gaps)):
+                raise ValueError("Invalid comparison of repeated poses.")
+            metrics[name] = max(gaps)
+        if neighborhood := sample.get("neighborhood"):
+            witness = neighborhood["witness"]
+            metrics["cutoff_flips"] = witness["count"] if witness else 0
     missing, invalid = [], []
     review = [k for k, v in report["contracts"].items() if v["status"] != "certified"]
 
@@ -1111,8 +1123,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         if p.requires_grad:
             trainable += p.numel()
     weights_source = proof.metadata.setdefault("weights", "caller supplied")
-    report = dict(schema=1, model=proof.metadata, total_parameters=total, trainable_parameters=trainable,
-                  symmetry=symmetry, limits=limits, metrics={},
+    report = dict(schema=2, model=proof.metadata, total_parameters=total, trainable_parameters=trainable,
+                  symmetry=symmetry, limits=limits,
                   max_neighbors=max_neighbors, graph_radius=graph_radius,
                   contracts=proof.checks, scope="source rules and requested observations only",
                   assumptions=proof.assumptions,
@@ -1167,7 +1179,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         from ..models.mp.nn.md_kernels import md_inference_kernels
 
         with md_inference_kernels() if mode == "md" else nullcontext():
-            report["sample"], report["metrics"] = _samples(
+            report["sample"] = _samples(
                 model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
                 initialized, repeats, mode, reference_device, proof, compare_fp64, observables, loss_weights, check_batch,
                 train_batch_size, _policy_graphs(policies),
@@ -1265,7 +1277,8 @@ def compare_assessments(baseline, candidate):
     Use separate calls per device, precision and timing mode.
     """
     for r in (baseline, candidate):
-        if (not isinstance(r, dict) or r.get("schema") != 1 or r.get("status") not in ("pass", "review", "fail")
+        if (not isinstance(r, dict) or type(r.get("schema")) is not int or r["schema"] not in (1, 2)
+                or r.get("status") not in ("pass", "review", "fail")
                 or type(r.get("trainable_parameters")) is not int or r["trainable_parameters"] < 0
                 or ("total_parameters" in r and (type(r["total_parameters"]) is not int
                                                  or r["total_parameters"] < r["trainable_parameters"]))

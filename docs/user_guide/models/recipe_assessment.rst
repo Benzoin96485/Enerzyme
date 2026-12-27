@@ -352,6 +352,12 @@ report per design and seed, compare the attention runs with
        --pair 2027 "$A/all-2027.json" "$A/tapered-2027.json" \
        --pair 2028 "$A/all-2028.json" "$A/tapered-2028.json"
 
+Pairing rechecks each saved verdict against the observations before
+subtracting metrics. A stale summary can turn a bookkeeping error into
+a spurious improvement. Regenerate a mismatched report with the same
+inputs and limits. Use reports from a trusted run. The comparison
+cannot tell whether the underlying observations are genuine.
+
 ``pairs`` keeps both verdicts, tensor digests and candidate minus
 baseline changes. ``summary`` counts lower, tied and higher values
 for **each** quantity. A measured limit violation stays in the

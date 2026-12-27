@@ -578,6 +578,17 @@ def test_strict_checkpoint_observations_and_mae(tmp_path):
     assert r["status"] == "fail" and r["exceeded"] == ["energy_mae_per_atom"]
     assert r["metrics"]["energy_mae_per_atom"] == pytest.approx(.5)
     assert r["metrics"]["force_mae"] == pytest.approx(.5)
+    from enerzyme.diagnostics import compare_assessments
+    assert r["schema"] == 2
+    assert r["sample"]["label_absolute_sums"] == pytest.approx(dict(E=1., Fa=9.))
+    legacy = deepcopy(r)
+    legacy["schema"] = 1
+    del legacy["sample"]["label_absolute_sums"]
+    assert not any(compare_assessments(legacy, r)["candidate_minus_baseline"].values())
+    stale = deepcopy(r)
+    stale["metrics"]["force_mae"] = 0.
+    with pytest.raises(ValueError, match="Stale assessment metrics"):
+        compare_assessments(r, stale)
     worst = r["sample"]["label_witnesses"]
     assert worst["Fa"]["frame"] == worst["E"]["frame"] == 1
     assert worst["Fa"]["error"] == pytest.approx(-1)
@@ -1258,6 +1269,12 @@ def test_near_cutoff_precision_can_change_the_graph_despite_safe_window():
     assert low["exceeded"] == ["cutoff_flips"] and low["metrics"]["cutoff_flips"] == 2
     witness = low["sample"]["neighborhood"]["witness"]
     assert witness["action"] == "input_precision"
+    assert witness["count"] == 2
+    from enerzyme.diagnostics import compare_assessments
+    stale = deepcopy(low)
+    stale["metrics"]["cutoff_flips"] = 1
+    with pytest.raises(ValueError, match="Stale assessment metrics"):
+        compare_assessments(low, stale)
     assert witness["before"] < 5. == witness["after"]
     assert high["status"] == "pass" and high["metrics"]["cutoff_flips"] == 0
     assert high["sample"]["neighborhood"]["witness"] is None
@@ -1808,6 +1825,14 @@ def test_md_kernel_comparison_is_same_device_and_budgeted(monkeypatch):
     assert report["metrics"]["device_Fa"] == report["metrics"]["kernel_E"] == 0.
     sample = report["sample"]
     assert sample["kernel_witnesses"]["kernel_Fa"] == 1
+    assert max(sample["pose_gaps"]["kernel_Fa"]) == pytest.approx(.25)
+    assert sample["pose_gaps"]["device_Fa"] == [0., 0.]
+    from enerzyme.diagnostics import compare_assessments
+    for name in ("device_Fa", "kernel_Fa"):
+        stale = deepcopy(report)
+        stale["metrics"][name] = .3
+        with pytest.raises(ValueError, match="Stale assessment metrics"):
+            compare_assessments(report, stale)
     row, = sample["timing"]["graphs"]
     assert row["frame"] == 1 and row["disabled"]["median_ms"] > 0
     assert sample["timing"]["median_speedup"] == row["disabled"]["median_ms"] / row["median_ms"]
