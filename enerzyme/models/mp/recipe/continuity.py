@@ -385,7 +385,9 @@ def _layers(core):
         BesselRBFLayer,
         ExpNormalSmearing,
         GaussianRBFLayer,
+        PairGaussianRBFLayer,
         PathRadialLayer,
+        SpeciesGaussianRBFLayer,
         SphericalBesselRadialLayer,
         SmoothBesselRBFLayer,
         SphericalBesselRBFLayer,
@@ -400,24 +402,32 @@ def _layers(core):
     for layer in getattr(core, "pre_sequence", ()):
         if not _active(core, layer):
             continue
-        # Auxiliary expansions are published as recipe_<port>. Never
-        # substitute their envelope for that of the primary expansion.
-        radial = getattr(layer, "_name_mapping", {}).get("rbf", "rbf")
+        names = getattr(layer, "_name_mapping", {})
+        radial = names.get("rbf", "rbf")
+        gate = names.get("cutoff_values_sr", "cutoff_values_sr")
+        envelope = names.get("edge_envelope_weight", "edge_envelope_weight")
         if isinstance(layer, RangeSeparationLayer):
             radii.append(layer.cutoff_sr)
-            # The optional field can fall back to the recipe's own window
-            # when this range layer does not emit a weight (see _window_values).
-            windows["cutoff_values_sr"] = transition(layer) if layer.cutoff_fn is not None else None
-        elif isinstance(layer, RadiusGraphLayer):
+            if layer.cutoff_fn is None:
+                windows.setdefault(gate, None)  # No write. The recipe may use its own window.
+            else:
+                windows[gate] = transition(layer)
+            continue
+        # Every active writer replaces the previous field, even if its own
+        # vanishing order is unknown. RadialWindow only multiplies its input.
+        if type(layer) is not RadialWindowLayer:
+            for key in getattr(layer, "_output_fields", ()):
+                windows.pop(names.get(key, key), None)
+        if isinstance(layer, RadiusGraphLayer):
             radii.append(layer.cutoff)
             if layer.max_num_neighbors is not None:
                 caps.append(("RadiusGraph", layer.max_num_neighbors))
         elif isinstance(layer, EdgeEnvelopeLayer):
-            windows["edge_envelope_weight"] = (layer.window.kind, layer.window.cutoff)
+            windows[envelope] = (layer.window.kind, layer.window.cutoff)
         elif isinstance(layer, ExpNormalSmearing):
             windows[radial] = ("cosine", layer.cutoff_sr)
         elif isinstance(layer, PathRadialLayer):
-            windows["triplet_rbf"] = ("polynomial_p", layer.basis.cutoff)
+            windows[names.get("triplet_rbf", "triplet_rbf")] = ("polynomial_p", layer.basis.cutoff)
         elif isinstance(layer, SmoothBesselRBFLayer):
             windows[radial] = ("smooth_bessel", layer.cutoff_sr)
         elif isinstance(layer, SphericalBesselRBFLayer):
@@ -439,7 +449,7 @@ def _layers(core):
             except ImportError:
                 continue
             if type(layer.embedding) is XEmbedding and type(layer.embedding.cutoff_fn) is CosineCutoff:
-                windows["edge_envelope_weight"] = ("unclamped_cosine", layer.embedding.cutoff_fn.cutoff)
+                windows[envelope] = ("unclamped_cosine", layer.embedding.cutoff_fn.cutoff)
         elif type(layer) is RadialWindowLayer:
             # Attenuation alone is not a cutoff. With the explicit envelope
             # the previous expansion need only be bounded here.
@@ -451,7 +461,7 @@ def _layers(core):
             filters = layer.filters
             if type(filters) is not FACTOFilters:
                 continue
-            windows["edge_envelope_weight"] = ("facto", filters.cutoff)
+            windows[envelope] = ("facto", filters.cutoff)
             if all(_projection_issue(m) is None for m in filters.tensor_filters):
                 windows[radial] = ("facto", filters.cutoff)
         elif type(layer) is DPA3RadialLayer and layer.num_rbf is not None:
@@ -475,23 +485,26 @@ def _layers(core):
                         fields.append((layer.dim_embedding, "pair_basis", "polynomial_p", layer.cutoff_sr))
             windows[radial] = _Columns(tuple(fields))
         elif isinstance(layer, DPA4RadialLayer):
-            windows["edge_envelope_weight"] = windows[radial] = ("c3", layer.cutoff_sr)
+            windows[envelope] = windows[radial] = ("c3", layer.cutoff_sr)
         elif isinstance(layer, DPA4CRadialLayer):
             # This producer exports a separate envelope and *raw* amplitudes.
-            windows["edge_envelope_weight"] = ("c3", layer.cutoff_sr)
-        elif isinstance(layer, (PairChemicalRadialLayer, DPA4ProjectionLayer)) and "rbf" in windows:
+            windows[envelope] = ("c3", layer.cutoff_sr)
+        elif isinstance(layer, (PairChemicalRadialLayer, DPA4ProjectionLayer)) and radial in windows:
             # These two producers use a bias-free projection of the same
             # expansion. A user-supplied replacement still needs inspection.
             pair = isinstance(layer, PairChemicalRadialLayer)
             projection = layer.basis if pair else layer.radial_feat_mlp
             field = "edge_embedding" if pair else "edge_radial_features"
             if _projection_issue(projection) is None:
-                windows[field] = windows["rbf"]
+                windows[names.get(field, field)] = windows[radial]
+        elif type(layer) in (PairGaussianRBFLayer, SpeciesGaussianRBFLayer):
+            # Changing the distance or Gaussian parameters by species adds no envelope.
+            windows[radial] = ("raw_gaussian", None)
         elif isinstance(layer, BaseRBF):
             # DistanceBasis.get_rbf uses the supplied range weight in preference
             # to its own transition. Certain bases include an internal envelope.
             if layer.apply_cutoff_fn:
-                windows[radial] = windows.get("cutoff_values_sr") or transition(layer)
+                windows[radial] = windows.get(gate) or transition(layer)
             elif type(layer) is GaussianRBFLayer:
                 windows[radial] = (
                     ("polynomial_p", layer.cutoff_sr)
@@ -507,6 +520,14 @@ def _layers(core):
             }:
                 radius = layer.basis_cutoff if layer.flavor == "gemnet" else layer.cutoff_sr
                 windows[radial] = ("polynomial_p", radius)
+    # Resolve aliases at the consumer after all pre-Core writes.
+    fields = windows.copy()
+    for key, name in getattr(core, "_name_mapping", {}).items():
+        if key != name:
+            if name in fields:
+                windows[key] = fields[name]
+            else:
+                windows.pop(key, None)
     return windows, radii, caps
 
 

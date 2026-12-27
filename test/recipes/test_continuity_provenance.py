@@ -304,3 +304,56 @@ def test_native_dipole_taper_cannot_clear_short_range_issues():
     long = [r for r in report["checks"] if r["graph"] == "long"]
     assert long and all(r["status"] == "guarded" and r["power"] == 3 for r in long)
     assert any(r["status"] == "risk" and r["graph"] == "short" for r in report["checks"])
+
+
+@pytest.mark.parametrize("basis, params", [
+    ("PairGaussianRBFLayer", dict(max_Za=94)),
+    ("SpeciesGaussianRBFLayer", dict(max_Za=94)),
+    ("BesselRBFLayer", dict(flavor="painn")),
+])
+def test_last_active_radial_writer_owns_the_gate(basis, params):
+    from enerzyme.models import layers as L
+
+    model = _model([["weight", "linear_no_bias", "rbf", 8]])
+    model.pre_sequence[2] = L.GaussianRBFLayer(4, 5., cutoff_fn="cosine").double()
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(11)
+        raw = getattr(L, basis)(num_rbf=4, cutoff_sr=5., **params).double().eval()
+    model.pre_sequence.insert(3, raw)
+    report = assess(model)
+    assert "continuity" in report["review"]
+    coarse, fine = _cross(model, 5., survivor=True)
+    if basis == "BesselRBFLayer":
+        assert report["continuity"]["status"] == "unknown"
+        assert fine["max_dF"] > 1.e-4
+    else:
+        assert report["continuity"]["issues"][0]["witness"]["reason"] == "nonzero_radial"
+        assert fine["max_jump"] > 1.e-4
+        assert fine["max_jump"] == pytest.approx(coarse["max_jump"], rel=1.e-4)
+
+    raw.train_only = True
+    assert explain_continuity(model)["status"] == "guarded"
+    raw.train_only = False
+    raw.reset_field_name(rbf="raw")
+    assert explain_continuity(model)["status"] == "guarded"
+    model._name_mapping["rbf"] = "raw"
+    assert explain_continuity(model)["status"] == report["continuity"]["status"]
+    window = L.RadialWindowLayer(5.).double()
+    window.reset_field_name(rbf="raw")
+    model.pre_sequence.insert(4, window)
+    assert explain_continuity(model)["status"] == "guarded"
+    assert _cross(model, 5., survivor=True)[-1]["max_jump"] < 1.e-9
+
+
+def test_radial_cutoff_binding_uses_the_selected_field():
+    from enerzyme.models.layers import GaussianRBFLayer
+    from enerzyme.models.mp.basis.envelope import cosine_transition
+
+    model = _model([["weight", "linear_no_bias", "rbf", 8]])
+    model.pre_sequence[1].cutoff_fn = cosine_transition
+    basis = GaussianRBFLayer(4, 8., cutoff_fn="cosine").double()
+    model.pre_sequence[2] = basis
+    assert explain_continuity(model)["status"] == "guarded"
+    basis.reset_field_name(cutoff_values_sr="other")
+    assert explain_continuity(model)["checks"][0]["reason"] == "window_too_wide"
+    assert _cross(model, 5., survivor=True)[-1]["max_jump"] > 1.e-4
