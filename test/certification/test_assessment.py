@@ -780,6 +780,33 @@ def test_paired_fits_retain_budget_failures_and_block_incomplete_comparisons(tmp
     assert not summarize(pairs, [metric])["summary"]
 
 
+def test_modelhub_recipe_accepts_training_metadata_and_rejects_duplicate_operations(tmp_path):
+    from textwrap import indent
+
+    from enerzyme.models.mp.recipe.ir import load_model_document
+    from enerzyme.models.presets.recipe import _standalone_params
+    from enerzyme.utils.config_handler import YamlHandler
+
+    params = _standalone_params(design())
+    source = ("references: {1: 0.25}\nshared: &settings\n" + indent(yaml.safe_dump(params), "  ")
+              + "Modelhub:\n  internal_FFs:\n    FF01:\n      architecture: recipe\n"
+                "      build_params:\n        <<: *settings\n")
+    path = tmp_path / "model.yaml"
+    path.write_text(source)
+    assert load_model_document(path)[1]["build_params"] == params
+
+    parsed = YamlHandler(str(path)).read_yaml()
+    direct, training = [assess(cfg, init_seed=113)["model"] for cfg in (path, parsed)]
+    assert direct["definition_sha256"] == training["definition_sha256"]
+    assert direct["tensors_sha256"] == training["tensors_sha256"]
+    path.write_text(source + "extra: {<<: {a: 1, a: 2}}\n")
+    with pytest.raises(ValueError, match="duplicate key 'a'"):
+        load_model_document(path)
+    path.write_text(source.replace("ops:", "ops: []\n        ops:"))
+    with pytest.raises(ValueError, match="duplicate key 'ops'"):
+        load_model_document(path)
+
+
 def test_paired_modelhub_uses_selected_build_inputs(tmp_path):
     from enerzyme.models.presets.recipe import _standalone_params
     from example.compiler.paired import summarize
@@ -992,6 +1019,7 @@ def test_trajectory_overlap_is_independent_of_label_selection(tmp_path):
 @pytest.mark.parametrize("swaps", [False, True])
 def test_trajectory_only_pairs_preserve_order_and_fit_ids(tmp_path, swaps):
     from example.compiler.paired import summarize
+    from enerzyme.diagnostics.assessment import _summary
     from enerzyme.diagnostics import compare_assessments
 
     opts = dict(cutoff=5., max_neighbors=1) if swaps else {}
@@ -1011,6 +1039,8 @@ def test_trajectory_only_pairs_preserve_order_and_fit_ids(tmp_path, swaps):
     assert "checkpoint_trajectory_overlap" in overlap["review"]
     assert not summarize([("a", overlap, overlap)], [metric])["summary"]
     clean = measure(xyz, [2, 8])
+    assert "source checks only" not in _summary(clean)
+    assert "local_energy_forces" not in _summary(clean)
     result = summarize([("a", clean, clean)], [metric])
     assert result["summary"] and not result["pairs"]["a"]["unverified"]
     with pytest.raises(ValueError, match="same"):

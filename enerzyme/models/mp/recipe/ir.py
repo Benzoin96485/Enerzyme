@@ -90,13 +90,20 @@ def _require(valid, message):
 
 
 class _Loader(yaml.SafeLoader):
-    def construct_mapping(self, node, deep=False):
+    modelhub = False
+
+    def compose_mapping_node(self, anchor):
+        # Check each literal mapping once, before SafeLoader flattens <<
+        # defaults. This also checks unanchored maps used only in a merge.
+        node = super().compose_mapping_node(anchor)
         keys = set()
         for key, _ in node.value:
-            name = self.construct_object(key, deep=deep)
-            _require(isinstance(name, str) and name not in keys, f"non-string or duplicate key {name!r}")
+            merge = self.modelhub and key.tag == "tag:yaml.org,2002:merge"
+            name = "<<" if merge else self.construct_object(key)
+            valid = isinstance(name, str) or self.modelhub and type(name) in (int, float)
+            _require(valid and name not in keys, f"non-string or duplicate key {name!r}")
             keys.add(name)
-        return super().construct_mapping(node, deep=deep)
+        return node
 
 
 # PyYAML normally requires a decimal point and a signed exponent. JSON
@@ -105,6 +112,11 @@ class _Loader(yaml.SafeLoader):
 _Loader.add_implicit_resolver(
     "tag:yaml.org,2002:float", re.compile(r"^-?[0-9]+(?:\.[0-9]+)?[eE][+-]?[0-9]+$"), list("-0123456789")
 )
+
+
+class _ModelhubLoader(_Loader):
+    # Accept numeric configuration keys and YAML merge defaults as in training.
+    modelhub = True
 
 
 def load_recipe(path):
@@ -152,14 +164,14 @@ def load_model_document(path, ff_id="FF01"):
 
     Named configurations follow the YAML conventions used for training,
     including merge keys and numeric keys in unrelated data settings.
-    Standalone and inline recipes retain their stricter symbol checks.
+    Recipe documents reject duplicate keys. Standalone recipes require string keys.
     """
     text = Path(path).read_text(encoding="utf8")
     document = yaml.safe_load(text)
     entry = modelhub_entry(document, ff_id, allow_named=True)
     if entry is not None and entry["architecture"] != "recipe":
         return document, entry
-    document = yaml.load(text, Loader=_Loader)
+    document = yaml.load(text, Loader=_ModelhubLoader if entry is not None else _Loader)
     return document, modelhub_entry(document, ff_id, allow_named=True)
 
 

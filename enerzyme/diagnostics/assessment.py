@@ -1511,7 +1511,8 @@ def _summary(report):
     counts = f"{trainable:,} trainable parameters"
     if report.get("total_parameters", trainable) != trainable:
         counts += f" of {report['total_parameters']:,} total"
-    scope = "" if report.get("sample") else "  source checks only"
+    trajectory = report.get("contacts", report.get("swaps", {}))
+    scope = "" if report.get("sample") or trajectory else "  source checks only"
     lines = [
         f"{report['status'].upper()}{scope}  {model['architecture']} ({model['weights']})  {counts}",
         "  ".join(f"{k}={v['status']}" for k, v in report["contracts"].items()),
@@ -1521,11 +1522,6 @@ def _summary(report):
     if "molecular_pairs_in_cell" in report.get("review", ()):
         outputs = ", ".join(boundary["molecular_pair_outputs"])
         lines.append(f"  Molecular interactions in {outputs} ignore periodic images.")
-    if trainable and (tiles := report.get("local_energy_tiles")):
-        if tiles["eligible"]:
-            lines.append("  E/F training can use local_energy_forces with whole receiver neighborhoods.")
-        elif "aggregated sender" in tiles["reason"]:
-            lines.append("  " + tiles["reason"])
     if policy := report.get("precision_policy"):
         lines.append(f"Precision policy {policy['selected']}  {policy['policy_sha256'][:12]}  current assessment only")
     scale, shift = report["energy_scale"], report["energy_shift"]
@@ -1578,7 +1574,6 @@ def _summary(report):
                              f"  (rounded inputs in FP64 {row['rounded']}/{row['tested']})")
         if obs["coincident_groups"]:
             lines.append(f"  Measured together  {obs['coincident_groups']} group(s)  individual jumps unresolved")
-    trajectory = report.get("contacts", report.get("swaps", {}))
     if "fit_id_matches" in trajectory:
         matches = "  ".join(f"{k} {v}" for k, v in trajectory["fit_id_matches"].items())
         lines.append("  Trajectory frame ID matches  " + (matches or "unverified (no source indices)"))
@@ -1655,6 +1650,12 @@ def _summary(report):
             hint = ". Use --loss for supervised gradients." if data.get("labels") else ""
             lines.append(f"  Training loss  zero targets in model units  {objective}{hint}")
         if "training_gradients" in data:
+            if trainable and "stress" not in report["contracts"] and (tiles := report.get("local_energy_tiles")):
+                if tiles["eligible"]:
+                    lines.append("  E/F training can use local_energy_forces with whole receiver neighborhoods.")
+                elif "aggregated sender" in tiles["reason"]:
+                    lines.append("  " + tiles["reason"])
+
             def location(row):
                 return f"frames {row['frames']}" if "frames" in row else f"frame {row['frame']}"
 

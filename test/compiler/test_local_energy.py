@@ -220,8 +220,12 @@ def test_assessment_shows_storage_options_separately_from_quality():
 
     one = assess(FIRST, init_seed=5)
     assert one["local_energy_tiles"]["eligible"]
-    assert "local_energy_forces" in _summary(one)
-    two = assess(network("two_hop"))
+    assert "local_energy_forces" not in _summary(one)
+    frame = dict(Za=[1, 1], Ra=[[0., 0., 0.], [.8, 0., 0.]])
+    training = assess(FIRST, init_seed=5, dataset=frame, mode="train")
+    assert "local_energy_forces" in _summary(training)
+    two = assess(network("two_hop"), dataset=frame)
+    assert "aggregated sender" not in _summary(two)
     assert not two["local_energy_tiles"]["eligible"]
     assert "aggregated sender" in two["local_energy_tiles"]["reason"]
     assert "local_energy_tiles" not in two["review"]

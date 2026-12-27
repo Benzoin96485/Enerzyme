@@ -255,6 +255,12 @@ def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights,
         dtype = torch.get_default_dtype()
     if dtype not in (None, torch.float32, torch.float64):
         raise ValueError("Use torch.float32 or torch.float64.")
+    if isinstance(source, dict) and type(source) is not dict:
+        # The training YAML reader returns nested addict.Dict instances.
+        # Normalize them before construction and source fingerprinting.
+        from ..utils.config_handler import addict2dict
+
+        source = addict2dict(source)
     name, layers, params = _definition(source, ff_id)
     if block_backend is not None:
         if block_backend not in ("native", "recipe") or get_architecture(name).family in ("recipe", "wrapper"):
