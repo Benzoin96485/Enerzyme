@@ -651,8 +651,12 @@ normalization branch needs separate evidence.
   as the cell changes.
 
 The assessment also checks pair counting. For a directly recognizable
-short-range list and a head that requires both directions, a supplied
-graph must include each active directed pair exactly once. Extra skin
+short-range list, a supplied graph must include each active directed
+pair exactly once when a head requires both directions or when checking
+``--stress`` for a short-range Core. A graph missing periodic images
+can still rotate perfectly with its cell. If ``input_pair_coverage``
+is missing, check ``sample.short_pair_issue`` and supply Cartesian
+offsets or rebuild the graph with ``--graph-radius``. Extra skin
 pairs at or beyond the strict cutoff are ignored. For periodic images
 the Cartesian offset is part of the key. Without a cell, image coverage
 is unknown. An ``ordered_sparse`` long-range term expects one direction

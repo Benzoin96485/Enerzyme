@@ -306,11 +306,15 @@ def _input_radius(model, graph_radius, max_neighbors, dataset):
     return external
 
 
-def _needs_short_pairs(model, boundary):
-    """Only heads normalized for both directions of the short-range list."""
+def _needs_short_pairs(model, boundary, stress):
+    """Check image coverage for periodic short-range cores and pair counting for symmetric heads."""
     from ..models.layers.reduce import EdgeEnergyReduceLayer
-    from ..models.mp.fusion import _active
+    from ..models.mp.fusion import _active, direct_range
 
+    # A list missing periodic images can rotate perfectly with its cell.
+    if (stress and getattr(getattr(model, "requires", None), "edge_set", None) == "sr"
+            and direct_range(model, allow_added_self=True)):
+        return True
     if any(check["graph"] == "short" for check in boundary["pair_energies"]):
         return True
     return any(type(m) is EdgeEnergyReduceLayer and m.pair_symmetry and _active(model, m)
@@ -1076,7 +1080,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                 model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
                 initialized, repeats, mode, reference_device, proof, compare_fp64, observables, loss_weights, check_batch,
                 train_batch_size, _policy_graphs(policies),
-                graph_radius is None and _needs_short_pairs(model, report["continuity"]), limits,
+                graph_radius is None and _needs_short_pairs(model, report["continuity"], stress), limits,
             )
         report["sample"]["control_indices"] = control_indices
         if periodic:

@@ -1536,6 +1536,22 @@ def test_periodic_assessment_measures_tensor_labels_and_rotates_the_cell(tmp_pat
     assert contact["index"] in range(9)
 
 
+def test_stress_requires_periodic_images_for_an_atom_readout():
+    from enerzyme.data.neighbor_list import cutoff_neighbor_list
+
+    cell = np.eye(3) * 3.9
+    i, j, offsets = cutoff_neighbor_list(WATER["Ra"], 5.1, cell, True)
+    full = dict(WATER, cell=cell, idx_i=i, idx_j=j, offsets=offsets)
+    opts = dict(stress=True, init_seed=1, dtype=torch.double, limits={"symmetry_stress": 1e-10})
+    assert assess(EXAMPLE, dataset=full, **opts)["status"] == "pass"
+    for bad in (dict(molecular_graph(WATER), cell=cell), dict(full, offsets=np.rint(offsets / 3.9))):
+        # An ordinary molecular list and integer lattice shifts both pass
+        # the symmetry test. Check coverage even outside the timed subset.
+        report = assess(EXAMPLE, dataset=[full, bad], all_frames=True, control_indices=[0], **opts)
+        assert report["status"] == "review" and "input_pair_coverage" in report["missing"]
+        assert report["sample"]["short_pair_issue"]["frame"] == 1
+
+
 def test_periodic_assessment_preserves_full_cells_and_checks_explicit_images():
     from enerzyme.diagnostics import compare_assessments
 
