@@ -233,6 +233,47 @@ def spherical_harmonic_degree(l: int, x: Tensor, normalize: bool, normalization:
     raise ValueError(f"unknown e3nn normalization {normalization!r}")
 
 
+def _frozen_sh(vecs, lmax=None, *, provider=None):
+    """Accept normalized e3nn components, with normalization still in ATen."""
+    if torch.compiler.is_compiling() or torch.jit.is_tracing():
+        return
+    from ..nn.md_kernels import md_cuda_enabled, solid_trial, staged_tables
+
+    counts = solid_trial()
+    if counts is None:
+        return
+    counts["attempts"] += 1
+    if (staged_tables() is None or counts.get("unavailable") or torch.is_inference_mode_enabled()
+            or torch.are_deterministic_algorithms_enabled() or type(vecs) is not torch.Tensor
+            or vecs.layout != torch.strided or vecs.dtype != torch.float32 or vecs.ndim != 2
+            or vecs.shape[1] != 3 or not vecs.numel() or vecs.is_inference() or vecs.is_neg()
+            or not md_cuda_enabled(vecs)
+            or (vecs.is_cuda and vecs.device.index != torch.cuda.current_device())):
+        return
+    if provider is not None:
+        from e3nn.o3 import SphericalHarmonics
+        from ..equivariant.e3nn.dispatch import _dispatch_spherical_harmonics
+        from ..nn.guards import can_inline
+
+        if (type(provider) is not SphericalHarmonics or provider.training or not can_inline(provider)
+                or provider.normalize is not True or provider.normalization != "component"
+                or provider._is_range_lmax is not True
+                or provider.sph_func is not _dispatch_spherical_harmonics):
+            return
+        lmax = provider._lmax
+    if type(lmax) is not int or not 2 <= lmax <= 4:
+        return
+    try:
+        from ._solid_cuda import fused
+    except ModuleNotFoundError as ex:
+        if ex.name not in ("triton", "triton.language"):
+            raise
+        return
+    if provider is not None:
+        vecs = torch.nn.functional.normalize(vecs, dim=-1)
+    return fused(lmax, vecs, counts)
+
+
 def spherical_harmonics(
     vecs: Tensor, degrees: Sequence[int] | int | None = None, *,
     lmax: Optional[int] = None, layout: SHLayout = "so3krates",
@@ -266,17 +307,21 @@ def spherical_harmonics(
 
         if max_l > 11:
             raise NotImplementedError("e3nn spherical harmonics support degrees up to 11")
-        x, y, z = vecs.unbind(dim=-1)
-        packed = _spherical_harmonics(max_l, x, y, z)
+        packed = _frozen_sh(vecs, max_l) if normalize_input is True else None
+        if packed is None:
+            x, y, z = vecs.unbind(dim=-1)
+            packed = _spherical_harmonics(max_l, x, y, z)
         norm = normalization or "component"
         if norm == "norm":
             # Each degree is normalized independently, including repeats.
             return torch.cat([
-                packed[..., l * l : (l + 1) ** 2] / math.sqrt(2 * l + 1)
-                for l in degrees
+                packed[..., degree * degree : (degree + 1) ** 2] / math.sqrt(2 * degree + 1)
+                for degree in degrees
             ], dim=-1)
         if list(degrees) != list(range(max_l + 1)):
-            packed = torch.cat([packed[..., l * l : (l + 1) ** 2] for l in degrees], dim=-1)
+            packed = torch.cat([
+                packed[..., degree * degree : (degree + 1) ** 2] for degree in degrees
+            ], dim=-1)
         if norm == "integral":
             return packed / math.sqrt(4 * math.pi)
         if norm == "component":
@@ -363,7 +408,7 @@ class RealSphericalHarmonics(Module):
                 f"This implementation supports l_max in [0, 4], got {max_l}"
             )
         self.degrees: List[int] = degrees
-        self.m_tot = sum(2 * l + 1 for l in degrees)
+        self.m_tot = sum(2 * degree + 1 for degree in degrees)
 
     def forward(self, vecs: Tensor) -> Tensor:
         """Evaluate SH on displacement vectors.

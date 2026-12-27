@@ -1,7 +1,7 @@
 """Paired periodic energy, force and stress measurements on one fixed graph at a time."""
 
 import argparse
-from contextlib import nullcontext
+from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
 from statistics import median
@@ -13,7 +13,9 @@ from enerzyme.certification.inputs import tensor_digest
 from enerzyme.diagnostics.harness import measure_steps
 from enerzyme.models.mp.calibration import _step_fields, _stress
 from enerzyme.models.mp.nn.md_kernels import (
-    CHANNEL_SCHEDULES, channel_product_kernels, grouped_irrep_linears, md_inference_kernels,
+    CHANNEL_SCHEDULES, channel_product_kernels, frozen_irrep_layouts, frozen_irrep_rms,
+    frozen_spherical_harmonics,
+    grouped_irrep_linears, md_inference_kernels,
 )
 from enerzyme.models.mp.stress import _stress_output, _validate_stress_batch
 from scripts.audits.contacts.check_crystal_releases import (
@@ -88,15 +90,40 @@ def _check_polynomial(schedule, counts):
         raise ValueError(f"Incomplete segmented dispatch {counts}")
 
 
-def _replay(model, batch, schedule, *, linears=False):
+_FROZEN = {"rms": frozen_irrep_rms, "sh": frozen_spherical_harmonics, "layouts": frozen_irrep_layouts}
+
+
+def _require_frozen(name, counts):
+    # Warmup alone does not show that both kernels made it into the graph.
+    fwd, bwd = counts.get("captured"), counts.get("captured_vjp")
+    if (not fwd or not bwd or counts.get("unavailable") or counts["higher"]
+            or counts["attempts"] != counts["forward"] or counts["forward"] % fwd
+            or counts["forward"] * bwd != counts["vjp"] * fwd):
+        raise ValueError(f"Incomplete frozen {name} dispatch {counts}")
+
+
+@contextmanager
+def _replay_options(schedule, linears, frozen):
+    # The replay key includes every execution setting active during capture.
+    with ExitStack() as scope:
+        scope.enter_context(md_inference_kernels())
+        dispatch = scope.enter_context(channel_product_kernels(schedule))
+        counts = scope.enter_context(grouped_irrep_linears()) if linears else None
+        probes = {name: scope.enter_context(_FROZEN[name]()) for name in frozen}
+        yield dispatch, counts, probes
+
+
+def _replay(model, batch, schedule, *, linears=False, **trials):
     from enerzyme.models.mp.replay import PeriodicStressReplay
 
     args = ("Ra", "idx_i", "idx_j", "offsets", "cell")
-    with (md_inference_kernels(), channel_product_kernels(schedule) as dispatch,
-          grouped_irrep_linears() if linears else nullcontext() as counts):
+    frozen = [k for k, value in trials.items() if value]
+    with _replay_options(schedule, linears, frozen) as (dispatch, counts, probes):
         graph = PeriodicStressReplay(model, _port_fields(batch))
     if linears:
         _require_linears(counts)
+    for name, counter in probes.items():
+        _require_frozen(name, counter)
     _check_polynomial(schedule, dispatch)
     if schedule == "channels_last" and not dispatch["reordered"]:
         raise ValueError("The capture did not use channels_last.")
@@ -104,8 +131,7 @@ def _replay(model, batch, schedule, *, linears=False):
         raise ValueError("The capture did not use segmented reduction.")
 
     def step():
-        with (md_inference_kernels(), channel_product_kernels(schedule),
-              grouped_irrep_linears() if linears else nullcontext()):
+        with _replay_options(schedule, linears, frozen):
             e, f, s = graph(*(batch[k] for k in args))
         if graph.misses:
             raise ValueError("Unexpected fallback on a fixed input.")
@@ -113,6 +139,8 @@ def _replay(model, batch, schedule, *, linears=False):
 
     step.dispatch = dispatch
     step.projection_dispatch = counts
+    step.rms_dispatch = probes.get("rms")
+    step.frozen_dispatch = probes
     step.graph = graph
     return step
 
@@ -140,10 +168,14 @@ def _publisher_replay(call, batch):
     return step
 
 
-def _capture(steps, net, batch, upstream, publisher, schedule):
+def _capture(steps, net, batch, upstream, publisher, schedule, frozen=()):
     setups = {}
-    targets = ["md", "md_linears"] if "md_linears" in steps else ["md"]
-    for k in (targets + [publisher] if publisher else targets):
+    base = "md_linears" if "md_linears" in steps else "md"
+    targets = {"md": (), base: ()}
+    # Keep each ablation cumulative and directly compare its own predecessor.
+    for i in range(1, len(frozen) + 1):
+        targets[base + "_" + "_".join(frozen[:i])] = frozen[:i]
+    for k in [*targets, *([publisher] if publisher else [])]:
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         baseline = torch.cuda.memory_allocated()
@@ -152,7 +184,8 @@ def _capture(steps, net, batch, upstream, publisher, schedule):
         name = k + "_replay"
         # A failed CUDA capture can invalidate all graphs in this process.
         # Propagate the original error before collecting any timings.
-        steps[name] = (_replay(net, batch, schedule, linears=k == "md_linears")
+        linears = k.startswith("md_linears")
+        steps[name] = (_replay(net, batch, schedule, linears=linears, **dict.fromkeys(targets[k], True))
                        if k in targets else _publisher_replay(upstream[k], batch))
         steps[name]()
         torch.cuda.synchronize()
@@ -162,7 +195,9 @@ def _capture(steps, net, batch, upstream, publisher, schedule):
                             reserved_delta_mib=(torch.cuda.memory_reserved() - reserved) / 2**20)
         if k in targets:
             setups[name]["dispatch"] = steps[name].dispatch
-            if k == "md_linears":
+            for op, counter in steps[name].frozen_dispatch.items():
+                setups[name][op + "_dispatch"] = counter
+            if linears:
                 setups[name]["projection_dispatch"] = steps[name].projection_dispatch
     return setups
 
@@ -292,8 +327,10 @@ def _pair(args, net, batch, upstream, name):
         first[key] = perf_counter() - start
     capture = "compiled" if args.ggnn_compiled else "publisher"
     setups = {}
+    frozen = tuple(op for op in _FROZEN if getattr(args, "frozen_" + op, False))
     if args.replay:
-        setups = _capture(steps, net, batch, upstream, capture if args.ggnn_replay else None, args.schedule)
+        setups = _capture(steps, net, batch, upstream, capture if args.ggnn_replay else None,
+                          args.schedule, frozen)
     times = {k: [] for k in steps}
     memory = {k: [] for k in steps}
     delta = {k: [] for k in steps}
@@ -316,7 +353,7 @@ def _pair(args, net, batch, upstream, name):
             if not active or active != tuple(grads):
                 raise ValueError("Empty or different parameter gradient sets.")
             snapshot["grad"] = torch.cat([g.detach().cpu().flatten() for g in grads.values()])
-        if upstream:
+        if upstream or frozen:
             sweeps[position // len(steps)][key] = snapshot
         if key == "bmm" and "grouped" in steps and receiver is None:
             receiver = snapshot
@@ -333,6 +370,13 @@ def _pair(args, net, batch, upstream, name):
     for key, step in steps.items():
         if key in setups and hasattr(step, "graph"):
             setups[key]["misses"] = step.graph.misses
+        for op in frozen:
+            if key.endswith("_" + op + "_replay"):
+                baseline = key.removesuffix("_" + op + "_replay") + "_replay"
+                report[key]["against_unfused_" + op] = [_difference(row[baseline], row[key]) for row in sweeps]
+                if op == frozen[-1] and len(frozen) > 1:
+                    control = "md_linears_replay" if "md_linears_replay" in setups else "md_replay"
+                    report[key]["against_unfused"] = [_difference(row[control], row[key]) for row in sweeps]
         if upstream and key.removesuffix("_replay") not in upstream:
             controls = [k + "_replay" for k in upstream if k + "_replay" in steps] if key in setups else upstream
             if controls:
@@ -369,12 +413,20 @@ def main():
     parser.add_argument("--ggnn", type=Path, help="also time GGNN with uniform_1d, inference only")
     parser.add_argument("--ggnn-compiled", action="store_true", help="include the publisher's fullgraph wrapper")
     parser.add_argument("--replay", action="store_true", help="also replay the fixed-size Enerzyme OAM step")
+    parser.add_argument("--frozen-rms", action="store_true",
+                        help="also replay fused flat RMS on the last MD route, with both derivative kernels checked")
+    parser.add_argument("--frozen-sh", action="store_true",
+                        help="append fused solid harmonics to the last MD replay, checking both kernels")
+    parser.add_argument("--frozen-layouts", action="store_true",
+                        help="also pack projection layouts within the grouped MD replay")
     parser.add_argument("--ggnn-replay", action="store_true",
                         help="also replay GGNN. Stage species indices and any scalar fills lifted during tracing")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=10)
     args = parser.parse_args()
+    if args.frozen_layouts and not args.grouped_linears:
+        parser.error("--frozen-layouts requires --grouped-linears.")
     if args.grouped_linears and args.tile:
         parser.error("--grouped-linears measures untiled calls.")
     if args.per_atom and not args.train:
@@ -385,6 +437,9 @@ def main():
         parser.error("Use distinct frame indices and distinct cell sizes.")
     if args.ggnn_compiled and not args.ggnn:
         parser.error("--ggnn-compiled requires --ggnn.")
+    if any(getattr(args, "frozen_" + op) for op in _FROZEN) and (
+            not args.replay or args.device != "cuda" or args.train):
+        parser.error("Frozen kernels require --device cuda and --replay in evaluation mode.")
     if args.ggnn_replay and (not args.replay or not args.ggnn):
         parser.error("--ggnn-replay requires --ggnn and --replay.")
     if args.md_kernels and (args.device != "cuda" or args.train):

@@ -8,7 +8,7 @@ from e3nn import o3
 
 from ...backend_precision import full_precision_matmul
 from ...nn.guards import can_inline
-from ...nn.md_kernels import channel_kernel_enabled, staged_tables
+from ...nn.md_kernels import channel_kernel_enabled, md_cuda_enabled, staged_tables
 
 
 class _Block(NamedTuple):
@@ -88,10 +88,11 @@ def _match(owner, graph):
     return _Plan(sizes, weights, tuple(blocks))
 
 
-def multioutput_plan(owner, lowered):
-    """Recognize repeated projections with one path per output, after linear partitioning."""
+def multioutput_plan(owner, lowered, *, single=False):
+    """Match one path per output. Only explicit layout trials also support one per input."""
     if (type(owner) is not o3.Linear or not owner.internal_weights or not owner.shared_weights
-            or owner.bias_numel or owner.weight.ndim != 1 or len(owner.instructions) <= len(owner.irreps_in)
+            or owner.bias_numel or owner.weight.ndim != 1
+            or (not single and len(owner.instructions) <= len(owner.irreps_in))
             or sorted(t.i_out for t in owner.instructions) != list(range(len(owner.irreps_out)))
             or not isinstance(lowered, torch.fx.GraphModule) or not can_inline(owner) or not can_inline(lowered)
             or lowered.code != lowered.graph.python_code("self").src):
@@ -129,7 +130,7 @@ def _matrices(kernel, plan, weight):
     return entry[2]
 
 
-def multioutput_linear(kernel, plan, x, weight, bias):
+def multioutput_linear(kernel, plan, x, weight, bias, *, grouped=True, layouts=None):
     """Return None to retain the original generated call on unsupported inputs."""
     if (plan is None or torch.compiler.is_compiling() or torch.jit.is_tracing()
             or kernel.trace_adapter is not None or kernel._script_forward is not kernel._script.forward
@@ -142,9 +143,26 @@ def multioutput_linear(kernel, plan, x, weight, bias):
             or torch.are_deterministic_algorithms_enabled()
             or (x.dtype == torch.float32 and not full_precision_matmul())):
         return
+    packed = None
+    if (layouts is not None and not layouts.get("unavailable") and staged_tables() is not None
+            and not kernel.training and not weight.requires_grad and type(weight) is torch.nn.Parameter
+            and weight.is_contiguous() and not weight.is_neg() and not weight.is_inference()
+            and x.dtype == torch.float32 and md_cuda_enabled(x)):
+        layouts["attempts"] += 1
+        try:
+            from ._layout_cuda import packed
+        except ModuleNotFoundError as error:
+            if error.name not in ("triton", "triton.language"):
+                raise
+    if not grouped and packed is None:
+        return
     matrices = _matrices(kernel, plan, weight)
     if matrices is None:
         return
+    if packed is not None:
+        y = packed(plan, x, weight, matrices, layouts)
+        if y is not None or not grouped:
+            return y
     result = [None] * len(plan.weights)
     for src, block, w in zip(x.split(plan.inputs, -1), plan.blocks, matrices):
         a = src.unflatten(-1, (block.channels, block.dim))

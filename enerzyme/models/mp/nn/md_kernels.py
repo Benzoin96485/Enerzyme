@@ -17,6 +17,9 @@ _nvrtc_unavailable = set()
 _edge_limit = ContextVar("enerzyme_md_edge_limit", default=0)
 _enabled = ContextVar("enerzyme_md_kernels", default=None)
 _products = ContextVar("enerzyme_channel_products", default=False)
+_layouts = ContextVar("enerzyme_frozen_irrep_layouts", default=None)
+_solid = ContextVar("enerzyme_frozen_spherical_harmonics", default=None)
+_rms = ContextVar("enerzyme_frozen_rms", default=None)
 _linears = ContextVar("enerzyme_grouped_irrep_linears", default=None)
 _tables = ContextVar("enerzyme_md_tables", default=None)
 
@@ -76,6 +79,43 @@ def grouped_irrep_linears():
         _linears.reset(token)
 
 
+@contextmanager
+def _frozen_trial(key):
+    counts = dict(attempts=0, forward=0, vjp=0, higher=0)
+    token = key.set(counts)
+    try:
+        yield counts
+    finally:
+        key.reset(token)
+
+
+def frozen_irrep_layouts():
+    """Try fused projection layouts on private, frozen e3nn graphs."""
+    return _frozen_trial(_layouts)
+
+
+def layout_trial():
+    return _layouts.get()
+
+
+def frozen_irrep_rms():
+    """Opt in to flat irrep RMS on private frozen CUDA graphs."""
+    return _frozen_trial(_rms)
+
+
+def frozen_spherical_harmonics():
+    """Opt in to normalized real harmonics on private frozen CUDA graphs."""
+    return _frozen_trial(_solid)
+
+
+def solid_trial():
+    return _solid.get()
+
+
+def rms_trial():
+    return _rms.get()
+
+
 def linear_trial():
     active = _linears.get()
     return active if active is not None and allow_eager_kernels() else None
@@ -117,6 +157,12 @@ def allow_eager_kernels():
 def md_kernel_settings():
     """Execution context for offline policy checks, including explicit opt-out."""
     settings = dict(enabled=_enabled.get(), edge_limit=_edge_limit.get())
+    if _layouts.get() is not None:
+        settings["frozen_irrep_layouts"] = True
+    if _solid.get() is not None:
+        settings["frozen_spherical_harmonics"] = True
+    if _rms.get() is not None:
+        settings["frozen_irrep_rms"] = True
     if _linears.get() is not None:
         settings["grouped_irrep_linears"] = True
     if _products.get():
@@ -178,6 +224,7 @@ def channel_kernel_enabled(x, training, *, planned=False, portable=False):
 def _cuda_enabled(x):
     return (x.is_cuda and torch.version.cuda is not None
             and x.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled()
+            and not torch._C._functorch.is_legacy_batchedtensor(x)
             and getattr(torch.autograd.forward_ad, "_current_level", 0) < 0
             and not torch._C._are_functorch_transforms_active())
 

@@ -1122,6 +1122,107 @@ Supply at least four independent periodic frames with the same atom
 ordering, species and cell. Inspect ``choices`` on the test frames.
 A fallback is a valid accuracy check and remains part of the latency.
 
+.. _frozen-geometry-replay:
+
+Try three optional kernels during frozen CUDA replay
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For repeated FP32 energy, force and stress steps, benchmark the same
+frozen snapshot with and without each change. These trials are opt-in.
+They require CUDA with a working Triton toolchain. Keep the same settings
+during capture and replay, supply the current graph and cell each time
+and serialize calls on one stream. A new topology can miss the captured
+graph. Count the cost of those misses on a real trajectory.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.nn.md_kernels import (
+       md_inference_kernels, grouped_irrep_linears,
+       frozen_irrep_rms, frozen_spherical_harmonics, frozen_irrep_layouts,
+   )
+   from enerzyme.models.mp.replay import PeriodicStressReplay
+
+   # model is in eval mode. batch contains one fully periodic CUDA graph.
+   with md_inference_kernels(), grouped_irrep_linears(), \
+           frozen_irrep_rms() as rms, frozen_spherical_harmonics() as sh, \
+           frozen_irrep_layouts() as layouts:
+       replay = PeriodicStressReplay(model, batch)
+       for counter in (rms, sh, layouts):
+           print(counter.get("captured", 0), counter.get("captured_vjp", 0))
+       E, F, stress = replay(batch["Ra"], batch["idx_i"], batch["idx_j"],
+                             batch["offsets"], batch["cell"])
+
+An enabled option with a zero counter gives no evidence of acceleration
+for that operation. The two counters record forward calls and vector–Jacobian
+products (VJPs) during capture. Each compiled graph can then run many
+times. Check ``replay.misses`` separately. The benchmark
+``scripts.benchmarks.architectures.bench_periodic`` checks both counters
+and rejects unexpected fallback. Time a representative range of sizes,
+include setup and peak memory, and check all observables against the
+unmodified path and a double-precision control. Repeat on the intended
+hardware. In particular, the throughput of FP64 arithmetic matters here.
+
+**Weighted RMS.** The three flat normalizations use the actual balance
+weights :math:`b`, affine scales :math:`a` and divisor :math:`d` of each
+module. Let :math:`P` subtract the mean of the leading scalar channels
+when centered and act as identity elsewhere. With bias :math:`\beta`
+on those channels, the forward operation and VJP for an incoming
+cotangent :math:`g` are
+
+.. math::
+
+   z &= Px,\qquad s=(\epsilon+d^{-1}\textstyle\sum_j b_j z_j^2)^{-1/2},\\
+   y &= s(a\odot z)+\beta,\qquad h=a\odot g,\\
+   \bar x &= sP\left(h-(b\odot z)
+       \frac{\langle h,z\rangle}{d\epsilon+\sum_j b_jz_j^2}\right).
+
+The uncentered kernel forms the projection in FP64 before scaling.
+When :math:`h` points nearly along :math:`b\odot z`, two large terms
+can cancel. The centered kernel subtracts the residual scalar mean
+once more, using :math:`P^2=P`. It saves two means and the inverse scale
+per row. The trials keep the source path below :math:`\epsilon=10^{-5}`
+for centered rows or :math:`10^{-12}` otherwise. These are limits of
+tested coverage. They do not establish an error bound.
+
+**Real spherical harmonics.** With normalized e3nn coordinates
+:math:`(x,y,z)`, put :math:`q=x^2+y^2+z^2` and :math:`C_0+iS_0=1`.
+For :math:`m>0` use
+:math:`C_m+iS_m=k_m(z+ix)(C_{m-1}+iS_{m-1})`, with
+:math:`k_1=\sqrt{3}` and :math:`k_m=\sqrt{(2m+1)/(2m)}` for larger
+orders. Start at :math:`R_{mm}=1` and :math:`R_{m+1,m}=\sqrt{2m+3}\,y`.
+For :math:`\ell\ge m+2`,
+
+.. math::
+
+   R_{\ell m} &=
+   \sqrt{\frac{4\ell^2-1}{\ell^2-m^2}}\, y R_{\ell-1,m}
+   -\sqrt{\frac{(2\ell+1)((\ell-1)^2-m^2)}
+                  {(2\ell-3)(\ell^2-m^2)}}\, q R_{\ell-2,m}.
+
+In component normalization, entry :math:`\ell(\ell+1)+m` is
+:math:`C_mR_{\ell m}`. For :math:`m>0` the negative order is
+:math:`S_mR_{\ell m}`. The VJP differentiates the polynomial recurrence,
+including :math:`dq=2(x\,dx+y\,dy+z\,dz)`. Direction normalization stays
+in PyTorch. The trial covers maximum degrees 2 through 4.
+
+**Projection layouts.** An eligible linear map has one input path per
+output block. For magnetic index :math:`m`, input channels :math:`c`
+and output channels :math:`j`, write
+:math:`y_{nmj}=s\sum_c x_{ncm}W_{cj}`. Group outputs sharing the input
+when their path scales are compatible. The packing kernel moves
+:math:`(n,c,m)` to rows :math:`(n,m)` and columns :math:`c`. The
+unpacking kernel restores output block order. Both preserve the
+specified side of the scale multiplication. For the VJP exchange the
+two layouts and use :math:`W^{\mathsf T}`. Matrix products still use
+PyTorch. This requires partitioned e3nn linear maps, full-precision
+matrix products and frozen weights. An FX model without the dual
+generated kernels may have no eligible projections.
+
+These trials keep higher derivatives on differentiable PyTorch paths
+and leave ordinary training and saved weights unchanged. A successful
+replay only checks the requested first derivatives. It cannot validate
+a force-loss backward pass.
+
 .. _angle-calibration:
 
 Measuring angular sums

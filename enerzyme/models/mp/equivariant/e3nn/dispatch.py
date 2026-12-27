@@ -10,7 +10,7 @@ from e3nn.util import jit
 from e3nn.util.codegen import CodeGenMixin
 
 from ...nn.guards import can_inline
-from ...nn.md_kernels import linear_trial
+from ...nn.md_kernels import layout_trial, linear_trial
 from ._multioutput import multioutput_linear, multioutput_plan
 
 _SCRIPTED_SH = torch.jit.script(_spherical_harmonics)
@@ -144,12 +144,16 @@ class _GeneratedKernel(torch.nn.Module):
             if self._buffers.get(name) is not value:
                 return self._fx(*args)
         if self._multioutput is not None and len(args) == 3:
-            trial = linear_trial()
-            if trial is not None and self._fx.code == self._multioutput_code:
-                trial["attempts"] += 1
-                out = multioutput_linear(self, self._multioutput, *args)
+            plan = self._multioutput
+            trial = linear_trial() if len(plan.weights) > len(plan.inputs) else None
+            layouts = layout_trial()
+            if (trial is not None or layouts is not None) and self._fx.code == self._multioutput_code:
+                if trial is not None:
+                    trial["attempts"] += 1
+                out = multioutput_linear(self, plan, *args, grouped=trial is not None, layouts=layouts)
                 if out is not None:
-                    trial["executed"] += 1
+                    if trial is not None:
+                        trial["executed"] += 1
                     return out
         return self._script_forward(*args)
 
@@ -234,7 +238,7 @@ def install_generated_kernels(model):
                         and not graph._modules
                         and all(n.target in graph._buffers for n in graph.graph.nodes if n.op == "get_attr")):
                     lowered = _split_linear_partitions(owner, name, graph)
-                    plan = multioutput_plan(owner, lowered) if lowered is not graph else None
+                    plan = multioutput_plan(owner, lowered, single=True) if lowered is not graph else None
                     kernel = _GeneratedKernel(lowered, multioutput=plan)
                     if lowered is not graph:
                         kernel._partitioned_linear = True

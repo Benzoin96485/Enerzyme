@@ -1,8 +1,10 @@
 """Edge harmonics and tensor-product convolutions for flat irreps."""
 
+import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ..basis.angular import _frozen_sh
 from ..basis.envelope import polynomial_envelope
 from ..block import Block, BlockState
 from ..core import Embed
@@ -46,7 +48,9 @@ class IrrepsEmbed(Embed):
             raise ValueError("idx_i_sr, idx_j_sr, and vij_sr must share the edge axis")
         if ctx.rbf.shape[0] != ctx.num_edges:
             raise ValueError("rbf and vij_sr must describe the same edges")
-        sh = self.sph(ctx.vec)
+        sh = None if self.training or torch.jit.is_scripting() else _frozen_sh(ctx.vec, provider=self.sph)
+        if sh is None:
+            sh = self.sph(ctx.vec)
         if self.projection is None:
             return BlockState(equi=x, edge=sh)
         if hasattr(self, "fn"):
