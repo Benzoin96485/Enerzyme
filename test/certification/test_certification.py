@@ -477,6 +477,11 @@ def test_response_requires_a_known_cut_and_checks_slope_options():
     model = load_model("penne", init_seed=105)
     result = certify(model, molecule(), method="response", direction=molecule()["Ra"])
     assert result.status == "diagnostic" and result.evidence["slope"]["seed"] is None
+    slope = result.evidence["slope"]
+    assert "One-sided slopes" in result.summary()
+    assert (slope["left"] + slope["right"]) / 2 == pytest.approx(slope["finite_difference"])
+    small = certify(model, molecule(), method="response", step=1.e-100, direction=molecule()["Ra"])
+    assert small.status == "unsupported" and "distinct" in small.evidence["reason"]
     for options in (dict(step=-1), dict(direction=[[0., 1.]]), dict(seed=4),
                     dict(observables="E"), dict(direction=molecule()["Ra"], seed=1)):
         with pytest.raises(ValueError):

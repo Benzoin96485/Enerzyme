@@ -43,9 +43,19 @@ returned force. The force with the measured response restored is
 ``executed + correction``, in the model's force units. The optional
 slope compares both negative force projections along the unit direction
 :math:`u` to
-:math:`[E(R+hu)-E(R-hu)]/(2h)`. Vary :math:`h` to check truncation and
-cancellation. A small slope residual along one direction cannot certify
-all coordinates.
+:math:`[E(R+hu)-E(R-hu)]/(2h)`. Check the one-sided slopes too.
+
+.. math::
+
+   s_- = \frac{E(R)-E(R-hu)}{h},\qquad
+   s_+ = \frac{E(R+hu)-E(R)}{h}.
+
+The centered estimate is their mean. A common shift in both displaced
+energies cancels from that mean. It moves the two slopes in opposite
+directions. For smooth energies the difference :math:`s_+-s_-` usually
+shrinks linearly with :math:`h`. If it grows, compare several steps,
+check the precision of the energy subtraction and inspect changes of
+frame or neighbor list. A single direction cannot certify all coordinates.
 
 How several stopped derivatives compose
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

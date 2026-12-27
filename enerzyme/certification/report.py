@@ -325,6 +325,8 @@ class CertificationReport:
                 slope = self.evidence["slope"]
                 lines.append(f"Energy slope  finite difference {slope['finite_difference']:.8g}  "
                              f"executed {slope['executed']:.8g}  restored {slope['restored']:.8g}")
+                if "left" in slope:
+                    lines.append(f"One-sided slopes  left {slope['left']:.8g}  right {slope['right']:.8g}")
         elif self.method == "sensitivity":
             for key, item in self.checks.items():
                 lines.append(f"{key}  max observed {item['observed']:.6g}  "

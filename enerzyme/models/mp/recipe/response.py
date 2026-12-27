@@ -229,12 +229,20 @@ def measure_force_response(model, data, *, direction=None, step=1.e-5, jacobians
         samples = []
         for sign in (-1, 1):
             probe = _Recorder(rec)
-            value, _ = probe.evaluate(model, data, (x.detach() + sign*step*h).requires_grad_())
+            displaced = x.detach() + sign*step*h
+            if torch.equal(displaced, x) or not torch.isfinite(displaced).all():
+                raise ValueError("Slope step does not give a distinct, finite pose.")
+            value, _ = probe.evaluate(model, data, displaced.requires_grad_())
             if ([c.metadata.get("steps") for c in probe.cuts] != [c.metadata.get("steps") for c in rec.cuts]
                     or len(probe.polar) != len(rec.polar) or len(probe.maxima) != len(rec.maxima)):
                 raise ValueError("Solver or interpolation schedule changed during the slope control.")
             samples.append(value.detach().item())
         fd = (samples[1] - samples[0]) / (2*step)
-        result["slope"] = dict(step=step, finite_difference=fd, executed=float(-(force*h).sum()),
-                               restored=float(-((force+gap)*h).sum()))
+        # A common energy offset on both sides cancels in the centered quotient.
+        center = energy.detach().item()
+        slopes = dict(finite_difference=fd, left=(center - samples[0]) / step, right=(samples[1] - center) / step,
+                      executed=float(-(force*h).sum()), restored=float(-((force+gap)*h).sum()))
+        if not all(map(math.isfinite, slopes.values())):
+            raise ValueError("Nonfinite directional slope.")
+        result["slope"] = dict(step=step, **slopes)
     return result
