@@ -978,12 +978,7 @@ def explain_continuity(model, *, order=1, max_neighbors=None, external_cutoff=No
         raise ValueError("order must be 0, 1 or 2")
     if max_neighbors is not None and (type(max_neighbors) is not int or max_neighbors < 1):
         raise ValueError("max_neighbors must be a positive integer")
-    report = _inspect(model, order, max_neighbors, external_cutoff=external_cutoff)
-    if suggest:
-        from .continuity_design import design_advice
-
-        report["design"] = design_advice(model, report, max_neighbors)
-    return report
+    return _inspect(model, order, max_neighbors, external_cutoff=external_cutoff, suggest=suggest)
 
 
 def _live_mismatch(model, spec, programs):
@@ -1020,7 +1015,7 @@ def _live_mismatch(model, spec, programs):
         return ("module_structure",)
 
 
-def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input=None):
+def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input=None, suggest=False):
     windows, radii, caps = _layers(model)
     spec, repeats, source = _source(model, radii)
     external = spec is not None and spec.get("edge_set") == "lr"
@@ -1066,6 +1061,7 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
     if max_neighbors is not None:
         caps.append(("external", max_neighbors))
     views = None
+    programs = {}
     if spec is None:
         record("short", None, _Fact(None, "missing_recipe", ()))
     else:
@@ -1197,4 +1193,8 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
             report["molecular_pair_outputs"] = molecular
     statuses = {row["status"] for row in checks}
     report["status"] = "risk" if "risk" in statuses else "guarded" if statuses == {"guarded"} else "unknown"
+    if suggest:
+        from .continuity_design import design_advice
+
+        report["design"] = design_advice(model, report, max_neighbors, programs, windows)
     return report

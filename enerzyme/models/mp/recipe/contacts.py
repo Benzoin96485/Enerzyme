@@ -110,17 +110,20 @@ class Pairs:
 
     def events(self, frames, radius=None):
         for step, switches in self._roots(frames, radius):
-            events = ((float(t), int(k), leaving) for times, ids, leaving in switches for t, k in zip(times, ids))
-            for t, k, leaving in sorted(events):
-                yield dict(
-                    step=step,
-                    alpha=t,
-                    pair=k,
-                    leaving=leaving,
-                    i=int(self.i[k]),
-                    j=int(self.j[k]),
-                    shift=self.shifts[k].tolist(),
-                )
+            yield from self._step_events(step, switches)
+
+    def _step_events(self, step, switches):
+        events = ((float(t), int(k), leaving) for times, ids, leaving in switches for t, k in zip(times, ids))
+        for t, k, leaving in sorted(events):
+            yield dict(
+                step=step,
+                alpha=t,
+                pair=k,
+                leaving=leaving,
+                i=int(self.i[k]),
+                j=int(self.j[k]),
+                shift=self.shifts[k].tolist(),
+            )
 
 
 class _StrainedPairs(Pairs):
@@ -351,12 +354,16 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale, inputs):
 
     if isinstance(model, dict) or not getattr(model, "pre_sequence", None):
         raise ValueError("provide a built layer pipeline or an evaluate callback")
-    probe = _copy_model(model).double().eval().requires_grad_(False)
-    device = next(probe.parameters(), torch.empty(0)).device
-    z = torch.tensor(numbers, device=device, dtype=torch.long)
-    inputs = {k: value.to(device=device) for k, value in inputs.items()}
+    probe = device = z = None
 
     def evaluate(frames, cells=None, *, directed=None):
+        nonlocal probe, device, z, inputs
+        # A window with only unresolved crossings never needs a model copy.
+        if probe is None:
+            probe = _copy_model(model).double().eval().requires_grad_(False)
+            device = next(probe.parameters(), torch.empty(0)).device
+            z = torch.tensor(numbers, device=device, dtype=torch.long)
+            inputs = {k: value.to(device=device) for k, value in inputs.items()}
         energies, forces, stresses = [], [], []
         for index, frame in enumerate(frames):
             cell = None if cells is None else cells[index]
@@ -631,12 +638,12 @@ def calibrate_continuity(
         atoms = Atoms(numbers=z, positions=x[start], cell=cell[start] if stress else cell, pbc=cell is not None)
         pairs = kind(atoms, cutoff, outer=outer, skin=skin, sparse=not full)
         frames = states[start:stop]
-        if max_probes is not None:
-            count += sum(len(ids) for _, roots in pairs._roots(frames, cutoff) for _, ids, _ in roots)
-            rows = list(islice(pairs.events(frames), max_probes - probed))
-        else:
-            rows = list(pairs.events(frames))
-            count += len(rows)
+        rows = []
+        for step, switches in pairs._roots(frames, cutoff):
+            # Count every crossing, sorting and materializing only steps still in budget.
+            remaining = None if max_probes is None else max(0, max_probes - count)
+            rows.extend(islice(pairs._step_events(step, switches), remaining))
+            count += sum(len(ids) for _, ids, _ in switches)
         if rows:
             probed += len(rows)
             if stress:

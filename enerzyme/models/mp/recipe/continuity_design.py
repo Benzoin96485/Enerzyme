@@ -3,8 +3,8 @@
 from copy import deepcopy
 from types import SimpleNamespace
 
-from .continuity import _POWERS, _SUM, _layers, explain_continuity
-from .ir import _instructions, check_recipe
+from .continuity import _POWERS, _SUM, explain_continuity
+from .ir import _instructions
 
 _ADVICE = {
     "live_recipe_mismatch": (
@@ -112,13 +112,11 @@ def _gate(spec, program, row, at_sum):
     return None
 
 
-def _candidate(model, report, max_neighbors, *, at_sum=False):
+def _candidate(model, report, programs, windows, *, at_sum=False):
     # Native bindings are templates. Editing a template cannot change a native block.
     if report["source"] != "recipe":
         return None
     spec = deepcopy(model if isinstance(model, dict) else model.recipe_spec)
-    _, programs = check_recipe(spec)
-    windows, _, _ = _layers(model)
     # Prefer the actual layer envelope only if no existing consumer would change.
     if (
         spec["schema"] == 2
@@ -146,12 +144,12 @@ def _candidate(model, report, max_neighbors, *, at_sum=False):
     # Re-use the original stack to resolve optional external windows and readouts.
     shadow = SimpleNamespace(
         recipe_spec=spec,
+        test_mode=getattr(model, "test_mode", False),
         pre_sequence=getattr(model, "pre_sequence", ()),
         post_sequence=getattr(model, "post_sequence", ()),
     )
     try:
-        after = explain_continuity(shadow, order=report["order"], max_neighbors=max_neighbors,
-                                   external_cutoff=report.get("external_cutoff"))
+        after = explain_continuity(shadow, order=report["order"], external_cutoff=report.get("external_cutoff"))
     except (TypeError, ValueError, NotImplementedError):
         # The typed language need not support scalar multiplication for every port.
         return None
@@ -207,7 +205,7 @@ def _input_contract(model, report, max_neighbors):
     return None
 
 
-def design_advice(model, report, max_neighbors):
+def design_advice(model, report, max_neighbors, programs, windows):
     actions = []
     for i, row in enumerate(report["checks"]):
         if row["status"] == "guarded":
@@ -237,13 +235,14 @@ def design_advice(model, report, max_neighbors):
             )
         actions.append(dict(check=i, action=action, advice=message))
     candidate = None
-    if actions and not any(
+    # A radial gate cannot remove an external cap. Only changed recipes need rechecking.
+    if actions and max_neighbors is None and not any(
         row["status"] == "unknown" and row["reason"] != "unspecified_radial_gate" for row in report["checks"]
     ):
-        candidate = _candidate(model, report, max_neighbors)
+        candidate = _candidate(model, report, programs, windows)
         if candidate is None:
             # Several independent biased paths may feed the same receiver.
-            candidate = _candidate(model, report, max_neighbors, at_sum=True)
+            candidate = _candidate(model, report, programs, windows, at_sum=True)
     return dict(
         actions=actions, candidate=candidate, input_contract=_input_contract(model, report, max_neighbors)
     )

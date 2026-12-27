@@ -53,6 +53,31 @@ def test_measure_radius_and_keep_static_status():
     json.dumps(result, allow_nan=False)
 
 
+def test_limited_unresolved_contacts_need_one_scan_and_no_model_copy(monkeypatch):
+    from enerzyme.certification import load_model
+    from enerzyme.models.mp import calibration
+    from enerzyme.models.mp.recipe.contacts import Pairs
+
+    # Two coincident crossings at each transition. Limit the probes, but
+    # count both directions and all later events in the same interval.
+    path = frames(4.9, 4.9, 5.1, 4.9)
+    path = np.concatenate((path, -path[:, 1:]), axis=1)
+    net = load_model(scalar(), init_seed=19)
+    scans = []
+    roots = Pairs._roots
+
+    def scan(self, states, radius):
+        if len(states) > 2:  # Exclude isolation checks on bracket endpoints.
+            scans.append(len(states))
+        return roots(self, states, radius)
+
+    monkeypatch.setattr(Pairs, "_roots", scan)
+    monkeypatch.setattr(calibration, "_copy_model", lambda m: pytest.fail("No isolated measurements"))
+    data = calibrate_continuity(net, path, atomic_numbers=[8, 1, 1], max_probes=1)["calibration"]
+    assert scans == [4]
+    assert (data["events"], data["probed"], data["coverage"]) == (4, 1, "unresolved")
+
+
 def test_missing_data_is_not_a_pass():
     def unexpected(_):
         pytest.fail("no isolated events")
@@ -183,6 +208,22 @@ def test_projected_gate_repeated_block_is_checked_once_and_original_is_unchanged
     cap = explain_continuity(spec, max_neighbors=4, suggest=True)
     assert cap["design"]["candidate"] is None
     assert "check_replacements" in [x["action"] for x in cap["design"]["actions"]]
+
+
+@pytest.mark.parametrize("mode", [False, True])
+def test_continuity_edit_preserves_conditional_readout(mode):
+    from enerzyme import assess
+    from enerzyme.models.presets.recipe import _standalone_params, default_layers
+
+    spec = load_recipe(ROOT / "example/compiler/exchange_unwindowed.yaml")
+    layers = default_layers(spec)
+    readout = next(layer for layer in layers if layer["name"] == "SimpleReadout")
+    readout["params"]["shallow_ensemble_size"] = 2
+    layers.append(dict(name="ShallowEnsembleReduce", params=dict(var=["E", "Fa"], test_only=True)))
+    entry = dict(architecture="recipe", layers=layers, build_params=_standalone_params(spec))
+    source = {"Modelhub": {"internal_FFs": {"FF01": entry}}}
+    report = assess(source, init_seed=5, test_mode=mode)
+    assert report["continuity"]["proposed_edits"] and report["continuity"]["status"] == "risk"
 
 
 def test_higher_order_candidate_and_unnamed_window():
