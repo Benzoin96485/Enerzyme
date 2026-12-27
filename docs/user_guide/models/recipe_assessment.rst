@@ -436,7 +436,11 @@ Code 0 means the available records agree. Inspect the verdicts and
   program. Two partial freezes can leave the same number of parameters
   but test different gradients. ``eval`` and ``train`` also compare a digest of
   the parameter names. Use the same unit conversions for a fixed
-  predictor, including when loading a different checkpoint wrapper.
+  predictor, including when loading a different checkpoint wrapper,
+  switching a preset between ``native`` and ``recipe`` or enabling
+  ``--test-mode``. For example, if both sides load the same normalized
+  weights, pass ``--energy-scale std`` on both commands. A change of
+  scale alone can make the force error appear smaller.
 * Check ``unused_normalization`` on a checkpoint with stored statistics.
   A direct ``--baseline`` comparison carries these warnings for both
   sides. Its deltas are arithmetic differences in the requested units.

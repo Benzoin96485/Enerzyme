@@ -247,8 +247,8 @@ def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights,
         for layer in layers or ():
             if layer["name"] == "Core" and "block_backend" in (layer.get("params") or {}):
                 layer["params"]["block_backend"] = block_backend
-    # Hash exactly the selected constructor inputs, after YAML aliases and
-    # explicit overrides, before a builder can modify its nested settings.
+    # Fingerprint the selected definition before the builder changes it.
+    # The named implementation is recorded separately as block_backend.
     definition = None
     if isinstance(source, dict) or Path(source).is_file():
         import yaml
@@ -256,6 +256,13 @@ def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights,
         # Training expands YAML anchors into separate objects. Fingerprint
         # the selected values, independent of container identity and aliases.
         selected = addict2dict([name, layers, params])
+        if get_architecture(name).family not in ("recipe", "wrapper"):
+            options = selected[2] or {}
+            options.pop("block_backend", None)
+            selected[2] = options or None
+            for layer in selected[1] or ():
+                if layer["name"] == "Core":
+                    (layer.get("params") or {}).pop("block_backend", None)
         definition = sha256(yaml.safe_dump(selected, sort_keys=True).encode()).hexdigest()
     with _construction(105 if init_seed is None else init_seed):
         model = build_model(name, layers, params, verbose=0)

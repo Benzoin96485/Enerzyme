@@ -59,6 +59,32 @@ def test_checkpoint_units_are_visible_and_cannot_flip_a_paired_verdict(tmp_path)
         compare_assessments(full, drift)
 
 
+def test_same_checkpoint_keeps_units_across_block_backends(tmp_path):
+    from enerzyme.models.presets import default_params
+
+    params, layers = default_params("schnet")
+    core = next(layer for layer in layers if layer["name"] == "Core")
+    core["params"].update(hidden_channels=8, num_interactions=1)
+    cfg = dict(architecture="schnet", layers=layers, build_params=dict(params, dim_embedding=8, num_rbf=4))
+    path = tmp_path / "fit.pt"
+    torch.save(dict(model=load_model(cfg, init_seed=7).state_dict(), std=3.), path)
+    opts = dict(checkpoint=path, dataset=WATER)
+    native = assess(cfg, block_backend="native", energy_scale="std", **opts)
+    recipe = assess(cfg, block_backend="recipe", energy_scale=3., **opts)
+    assert compare_assessments(native, recipe)["candidate_minus_baseline"]["force_mae"] == pytest.approx(0.)
+    with pytest.raises(ValueError, match="energy-scale"):
+        compare_assessments(native, assess(cfg, block_backend="recipe", **opts))
+    # Moving the setting into YAML changes the document hash, not the potential.
+    declared = dict(cfg, build_params=dict(cfg["build_params"], block_backend="recipe"))
+    changed = assess(declared, energy_scale=1., **opts)
+    assert native["model"]["config_sha256"] != changed["model"]["config_sha256"]
+    assert native["model"]["definition_sha256"] == changed["model"]["definition_sha256"]
+    assert changed["model"]["block_backend"] == "recipe"
+    for other in (changed, assess(cfg, test_mode=True, energy_scale=1., **opts)):
+        with pytest.raises(ValueError, match="energy-scale"):
+            compare_assessments(native, other)
+
+
 def test_distinct_definitions_and_fits_can_use_their_own_conversion(tmp_path):
     path = tmp_path / "fit.pt"
     state = load_model(MODEL, init_seed=7).state_dict()
