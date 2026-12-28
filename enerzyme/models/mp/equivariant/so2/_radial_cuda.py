@@ -8,7 +8,7 @@ from ...ops.rotated_sum import _gated_rotation_vjp
 from ...ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, toolchain_unavailable
 
 
-@triton.jit
+@triton.jit(debug=True)
 def _radial(
     X,
     G,
@@ -141,7 +141,6 @@ def _launch(inputs, grad=None, needs=(False, False, False), tangent=None, output
             block,
             tangent is not None,
             num_warps=4 if full > 16 else 1,
-            debug=True,
         )
     return y, dx, dg, da
 

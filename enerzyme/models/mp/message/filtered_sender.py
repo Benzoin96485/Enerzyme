@@ -24,7 +24,7 @@ if triton is not None:
         tl.device_assert(valid, "node index outside the feature matrix")
         return node[:, None] * F + channel[None, :], valid[:, None]
 
-    @triton.jit
+    @triton.jit(debug=True)
     def _sender_weight(x, weight, envelope, sender, receiver, out, edges, nodes,
                        F: tl.constexpr, BF: tl.constexpr, BE: tl.constexpr,
                        SCALED: tl.constexpr, WRAP: tl.constexpr, REDUCE: tl.constexpr):
@@ -44,7 +44,7 @@ if triton is not None:
         else:
             tl.store(out + offset, h * w, mask=active)
 
-    @triton.jit
+    @triton.jit(debug=True)
     def _sender_weight_grad(grad, x, weight, envelope, sender, receiver, dx, dw, ds, edges, nodes,
                             F: tl.constexpr, BF: tl.constexpr, BE: tl.constexpr,
                             SCALED: tl.constexpr, WRAP: tl.constexpr, REDUCE: tl.constexpr, NEED_X: tl.constexpr,
@@ -117,7 +117,7 @@ class _FilteredSender(torch.autograd.Function):
             _sender_weight[(triton.cdiv(edges, 8),)](
                 x, weight, envelope, sender, receiver, out, edges, x.shape[0], width,
                 triton.next_power_of_2(width), 8, envelope is not None, wrap, receiver is not None,
-                enable_fp_fusion=False, debug=True,
+                enable_fp_fusion=False,
             )
         return out
 

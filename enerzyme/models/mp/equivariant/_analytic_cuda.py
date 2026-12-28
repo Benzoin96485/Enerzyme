@@ -25,7 +25,7 @@ def _column_offset(channel, stride, start: tl.constexpr, step: tl.constexpr):
     return (start + channel.to(tl.int64) * step) * stride
 
 
-@triton.jit
+@triton.jit(debug=True)
 def _contract(
     A,
     B,

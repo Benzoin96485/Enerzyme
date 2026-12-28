@@ -18,7 +18,7 @@ def _gate_column(feature, head_stride, F: tl.constexpr, HEAD: tl.constexpr):
         return (feature // HEAD).to(tl.int64) * head_stride + feature % HEAD
 
 
-@triton.jit
+@triton.jit(debug=True)
 def _forward(vector, direction, dir_gate, vec_gate, receiver, sender, out, num_edges, num_nodes,
              vector_stride, direction_stride, dir_stride, vec_stride, dir_head_stride, vec_head_stride,
              M: tl.constexpr, F: tl.constexpr, HEAD: tl.constexpr, BLOCK_E: tl.constexpr, BLOCK_F: tl.constexpr):
@@ -270,7 +270,7 @@ class _GatedVectorSum(torch.autograd.Function):
         with torch.cuda.device(vector.device):
             _forward[grid](vector, direction, dir_gate, vec_gate, receiver, sender, out,
                            receiver.numel(), num_nodes, *_layout(vector, direction, dir_gate, vec_gate),
-                           block_e, block_f, enable_fp_fusion=False, debug=True)
+                           block_e, block_f, enable_fp_fusion=False)
         return out
 
     @staticmethod

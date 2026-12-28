@@ -19,7 +19,7 @@ from ..mp.ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve
 from ._zbl import _native
 
 
-@triton.jit
+@triton.jit(debug=True)
 def _screened_pair(Z, P, D, E, RECEIVER, SENDER, S, C, B, G, Y, DP, DD, DE, PARTIAL,
                    PP, PD, PE, PS, PC, PB, n, edges, kehalf, fixed_scale, exponent,
                    COVALENT: tl.constexpr, ORDER: tl.constexpr, BLOCK: tl.constexpr):
@@ -194,7 +194,7 @@ def _evaluate(inputs, settings, order, probes=None):
     with torch.cuda.device(z.device):
         _screened_pair[(groups,)](
             *inputs, y, dp, dd, de, partial, *probes, z.numel(), d.numel(),
-            half, fixed_scale, float(exponent or 0), covalent, order, block, debug=True, enable_fp_fusion=False,
+            half, fixed_scale, float(exponent or 0), covalent, order, block, enable_fp_fusion=False,
         )
     if partial is not None:
         # Avoid contended global atomics on the nine shared scalar parameters.

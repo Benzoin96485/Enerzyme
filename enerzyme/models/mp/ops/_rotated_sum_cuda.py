@@ -9,7 +9,7 @@ from ..backend_precision import full_precision_matmul
 from .triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, row_input, toolchain_unavailable
 
 
-@triton.jit
+@triton.jit(debug=True)
 def _rotate(W, X, A, Receiver, Y, n, sw, sx, sk, sa, sr, st,
             R: tl.constexpr, K: tl.constexpr, C: tl.constexpr, D: tl.constexpr):
     # Padded lanes compute stride products before the masked loads.
@@ -30,7 +30,7 @@ def _rotate(W, X, A, Receiver, Y, n, sw, sx, sk, sa, sr, st,
                   ok & (r[:, None] < R), sem="relaxed")
 
 
-@triton.jit
+@triton.jit(debug=True)
 def _pullback(W, X, A, Receiver, G, PW, PX, PA, DW, DX, DA, DG, n, sw, sx, sk, sa, sr, st,
               R: tl.constexpr, K: tl.constexpr, C: tl.constexpr, D: tl.constexpr,
               TK: tl.constexpr, SECOND: tl.constexpr):
@@ -100,7 +100,7 @@ def _vjp(w, x, a, i, g, probes=None):
         # A single warp keeps the reductions across components and channels local.
         _pullback[(x.shape[0],)](
             w, x, a, i, g, *inputs, *outputs, dg, g.shape[0], *_sizes(w, x, a),
-            triton.next_power_of_2(x.shape[1]), probes is not None, num_warps=1, debug=True,
+            triton.next_power_of_2(x.shape[1]), probes is not None, num_warps=1,
         )
     return (*outputs, dg)
 
@@ -151,7 +151,7 @@ class _RotatedSum(torch.autograd.Function):
         w, x, a, i = resolve_neg(w, x, a, i)
         y = x.new_zeros((n, a.shape[1], x.shape[2]))
         with torch.cuda.device(x.device):
-            _rotate[(x.shape[0],)](w, x, a, i, y, n, *_sizes(w, x, a), debug=True)
+            _rotate[(x.shape[0],)](w, x, a, i, y, n, *_sizes(w, x, a))
         return y
 
     @staticmethod

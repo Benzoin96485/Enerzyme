@@ -1,9 +1,30 @@
-"""An implicit zero has valid sizes and strides but no storage to read."""
+"""Protect the storage and indices consumed by raw CUDA kernels."""
 
 from types import SimpleNamespace
 
 import pytest
 import torch
+
+
+def test_indexed_kernel_entry_points_keep_device_assertions():
+    # Triton 3.1 takes debug from the entry point even when the launch
+    # specifies it. Check that binding without aborting a shared CUDA context.
+    pytest.importorskip("triton")
+    from enerzyme.models.layers import _zbl_cuda
+    from enerzyme.models.mp.equivariant import _analytic_cuda, _product_sum_cuda, _triton_polynomial
+    from enerzyme.models.mp.equivariant.so2 import _radial_cuda
+    from enerzyme.models.mp.message.filtered_sender import _sender_weight, _sender_weight_grad
+    from enerzyme.models.mp.ops import _attention_cuda, _gated_vector_cuda, _rotated_sum_cuda
+
+    entries = ((0, 1, 0, 1, 0, 1, 0, 1, 1., True),)
+    for kernel in (
+        _zbl_cuda._screened_pair, _radial_cuda._radial, _gated_vector_cuda._forward,
+        _rotated_sum_cuda._rotate, _rotated_sum_cuda._pullback,
+        _attention_cuda._weighted, _attention_cuda._dot, _sender_weight, _sender_weight_grad,
+        _product_sum_cuda._segment_sum, _product_sum_cuda._contract, _analytic_cuda._contract,
+        _triton_polynomial._kernel(entries, 4, 1, False),
+    ):
+        assert kernel.debug is True, kernel.__name__
 
 
 @pytest.mark.parametrize("order", [1, 2])

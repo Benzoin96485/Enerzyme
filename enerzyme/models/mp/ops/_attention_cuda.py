@@ -19,7 +19,7 @@ def _rows(index, edges, valid, count):
         return rows, valid & ok
 
 
-@triton.jit
+@triton.jit(debug=True)
 def _weighted(weights, values, receiver, sender, out, n_edges, n_sources, n_targets,
               weight_stride, value_stride, C: tl.constexpr, D: tl.constexpr, ROW: tl.constexpr,
               BLOCK_E: tl.constexpr, BLOCK_X: tl.constexpr):
@@ -38,7 +38,7 @@ def _weighted(weights, values, receiver, sender, out, n_edges, n_sources, n_targ
         tl.atomic_add(ptr, w * v, mask, sem="relaxed")
 
 
-@triton.jit
+@triton.jit(debug=True)
 def _dot(left, right, receiver, sender, out, n_edges, n_left, n_right,
          left_stride, right_stride, H: tl.constexpr, C: tl.constexpr,
          D: tl.constexpr, WIDTH: tl.constexpr, BLOCK_ROWS: tl.constexpr, BLOCK_X: tl.constexpr):
@@ -88,7 +88,7 @@ class _SparseContraction(torch.autograd.Function):
                 _dot[(triton.cdiv(edges * heads, rows),)](
                     first, second, receiver, sender, out, edges, first.shape[0], second.shape[0],
                     first.stride(0), second.stride(0), heads, channels, channels // heads,
-                    row // heads, rows, tile, enable_fp_fusion=False, debug=True,
+                    row // heads, rows, tile, enable_fp_fusion=False,
                 )
             else:
                 heads = first.shape[1]
@@ -99,7 +99,7 @@ class _SparseContraction(torch.autograd.Function):
                 _weighted[grid](
                     first, second, receiver, sender, out, edges, second.shape[0], size,
                     first.stride(0), second.stride(0), channels, channels // heads, row, 8, cols,
-                    enable_fp_fusion=False, debug=True,
+                    enable_fp_fusion=False,
                 )
         return out
 

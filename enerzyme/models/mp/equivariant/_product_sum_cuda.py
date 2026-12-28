@@ -14,7 +14,7 @@ from ..ops.triton_support import (
 
 # Runtime graph sizes only bound loops and endpoint checks. Keep one
 # specialization across receiver tiles and changes to the edge count.
-@triton.jit(do_not_specialize=["edges", "n", "nx"])
+@triton.jit(do_not_specialize=["edges", "n", "nx"], debug=True)
 def _segment_sum(X, H, W, Endpoint, Source, Paths, Out, edges, n, nx, sx, sh, sw, so,
                  C: tl.constexpr, K: tl.constexpr, D: tl.constexpr, ROWS: tl.constexpr):
     # Coalesce a run of equal destinations in registers. A run may
@@ -51,7 +51,7 @@ def _segment_sum(X, H, W, Endpoint, Source, Paths, Out, edges, n, nx, sx, sh, sw
             pending = tl.full((C, K), 0., X.dtype.element_ty)
 
 
-@triton.jit(do_not_specialize=["n", "nx"])
+@triton.jit(do_not_specialize=["n", "nx"], debug=True)
 def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
               n, nx, sx, sh, sw, so, sdx, sdw,
               U: tl.constexpr, C: tl.constexpr, K: tl.constexpr, LAST: tl.constexpr):
@@ -178,14 +178,14 @@ def _launch(x, h, w, i, source, layout, out, dx=None, dh=None, dw=None, *, probe
                 _segment_sum[(triton.cdiv(len(w), rows), end - start)](
                     x, h, w, i, source, layout.offsets[start:end], out, len(w), out.shape[0], x.shape[0],
                     x.stride(0), h.stride(0), w.stride(0), out.stride(0), c, k, columns, rows,
-                    num_warps=max(warps, c * k // 2048), debug=True,
+                    num_warps=max(warps, c * k // 2048),
                 )
                 continue
             _contract[(w.shape[0], end - start)](
                 x, h, w, i, source, layout.offsets[start:end], out, dx, dh, dw, *probes, out.shape[0], x.shape[0],
                 x.stride(0), h.stride(0), w.stride(0), out.stride(0), x.shape[1], w.shape[1],
                 layout.channels, c, k, columns if last else 0,
-                num_warps=warps if last else min(4, max(1, c * k // 128)), debug=True,
+                num_warps=warps if last else min(4, max(1, c * k // 128)),
             )
         if dx is None:
             return out.index_select(1, layout.z_inverse) if last else out
