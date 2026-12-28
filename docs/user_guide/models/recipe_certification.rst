@@ -226,8 +226,10 @@ gives no new confidence statement across frames.
 Each completed frame is flushed as a JSON record. ``--resume`` checks the
 request and completed prefix, then appends only missing rows. Checks
 include model tensors, numerical options, device settings, key library
-versions and input graphs. Keep the same code and dataset order. Use a new
-file if they change. A truncated last line is rejected. Keep a copy of
+versions and input graphs. Start a new file for ``roundoff`` or ``vjp``
+if an older run predates the stored-operand checks. The request now
+includes that rule. Keep the same code and dataset order within a
+file. A truncated last line is rejected. Keep a copy of
 the file and recover only complete records before resuming. A joint risk
 test loads the selected graphs together and produces a single record.
 

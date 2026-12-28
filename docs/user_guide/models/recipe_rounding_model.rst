@@ -547,6 +547,16 @@ binary32 value widens exactly. The final force includes both coordinate
 paths. The label ``output_dtypes`` records binary32 energy and binary64
 forces. The latter can still contain substantial binary32 error.
 
+The replay reads the type and shape of stored parameters and constants
+even if the FX trace left them out. An unsupported implicit narrowing
+prevents a conditional bound. For example, multiplying a binary32 vector
+of ones by a zero-dimensional binary64 tensor with value
+:math:`1+2^{-30}` can return binary32 ones. The exact product differs
+by :math:`2^{-30}` per entry. Treating the scalar as an ordinary
+binary32 operand would hide the conversion. A fixed table explicitly
+converted to the working precision before its only uses follows the
+separate stored-table rule.
+
 As a check, take two atoms on an axis, at :math:`x_0=0` and
 :math:`x_1=1+2^{-25}`, and an independent scalar input :math:`Q=x_1`.
 Use :math:`E=2((x_1-x_0)^2+3\cdot10^{-30})+Qx_1`. There is one

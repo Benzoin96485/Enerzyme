@@ -7,6 +7,32 @@ For a training discrepancy, :ref:`trace the batch <trace-failed-batch>`.
 Return to the :ref:`assessment verdict <assessment-verdict>` before
 comparing designs.
 
+When the same device changes an answer
+--------------------------------------
+
+If a large discrepancy follows one card, isolate the device before
+changing the model or the tolerance. Record its physical UUID and the
+software versions. The index ``cuda:0`` can refer to different devices
+across allocations.
+
+1. Keep the same inputs, layouts and allocation sizes. Copy a known
+   finite tensor between ordinary device buffers and compare each copy
+   with the original on the host. Retain the buffers until they have
+   all been checked. Repeat a simple elementwise calculation with
+   exactly representable results.
+2. Run the same program on another card. If a plain copy differs,
+   set aside **all** results collected on the affected allocation,
+   including apparent passes, and rerun them elsewhere. A discrepancy
+   in a copy cannot be explained by the order of a floating-point sum.
+3. If both controls pass, compare the model's repetitions, then change
+   one variable at a time. Start with edge ordering and arithmetic
+   precision before drawing conclusions about a fused operation.
+
+One V100 in our tests returned incorrect FP32 copies in two software
+environments. A smaller control passed on the same device. The larger
+control and the model checks were rerun on a different allocation.
+This diagnostic cannot identify the faulty component or certify a card.
+
 Compare training gradients across devices
 ------------------------------------------
 
