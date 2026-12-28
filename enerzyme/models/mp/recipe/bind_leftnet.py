@@ -98,7 +98,7 @@ def _temporal(core, spec, paths, seed, inputs):
 def bind(core, cutoff, name):
     embed = core.embed
     spec = _template(name)
-    spec.update(channels=embed.width, num_rbf=embed.num_rbf, cutoff=embed.cutoff)
+    spec.update(channels=embed.width, num_rbf=embed.num_rbf, cutoff=embed.cutoff, window_input="cutoff_values_sr")
     spec["local_frame"]["eps"] = embed.eps
     if embed.lse.projection_smoothing:
         pair = next(op for op in spec["blocks"]["environment"]["ops"] if op[1] == "frame_pair")

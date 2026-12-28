@@ -198,6 +198,8 @@ def _packed(name, columns):
 
 
 def _window(name, kind, radius, boundary, *, positive=False):
+    if kind == "ones":
+        return _Fact(0, "ungated_message", (name,))
     if kind == "raw_gaussian":
         # The centers depend on a length scale, but the basis has no compact support.
         return _Fact(0, "nonzero_radial", (name,))
@@ -485,11 +487,14 @@ def _layers(core):
                     else:
                         fields.append((layer.dim_embedding, "pair_basis", "polynomial_p", layer.cutoff_sr))
             windows[radial] = _Columns(tuple(fields))
-        elif isinstance(layer, DPA4RadialLayer):
-            windows[envelope] = windows[radial] = ("c3", layer.cutoff_sr)
-        elif isinstance(layer, DPA4CRadialLayer):
-            # This producer exports a separate envelope and *raw* amplitudes.
-            windows[envelope] = ("c3", layer.cutoff_sr)
+        elif type(layer) in (DPA4RadialLayer, DPA4CRadialLayer):
+            from .moment_symmetry import radial_contract
+
+            if radial_contract(layer):
+                windows[envelope] = ("c3", layer.cutoff_sr)
+                # DPA4C exports a separate envelope and *raw* amplitudes.
+                if type(layer) is DPA4RadialLayer:
+                    windows[radial] = windows[envelope]
         elif isinstance(layer, (PairChemicalRadialLayer, DPA4ProjectionLayer)) and radial in windows:
             # These two producers use a bias-free projection of the same
             # expansion. A user-supplied replacement still needs inspection.
@@ -520,6 +525,15 @@ def _layers(core):
                 "mace",
             }:
                 radius = layer.basis_cutoff if layer.flavor == "gemnet" else layer.cutoff_sr
+                if layer.flavor == "nequip":
+                    from ..basis.envelope import PolynomialEnvelope
+                    from ..nn.guards import can_inline
+
+                    taper = layer.envelope
+                    if type(taper) is not PolynomialEnvelope or not can_inline(taper):
+                        windows.pop(radial, None)
+                        continue
+                    radius = taper.cutoff
                 windows[radial] = ("polynomial_p", radius)
     # Resolve aliases at the consumer after all pre-Core writes.
     fields = windows.copy()
@@ -532,27 +546,40 @@ def _layers(core):
     return windows, radii, caps
 
 
-def _source(core, radii):
+def _source(core, radii, windows):
     if isinstance(core, dict):
         return core, None, "recipe"
     if getattr(core, "recipe_spec", None) is not None:
         return core.recipe_spec, None, "recipe"
+    from .bind import BINDINGS, bind_recipe_blocks
+    from .named_symmetry import _adapter_view, _inspection_copy
+
     binding = getattr(core, "block_recipe", None)
-    source = "bound_recipe"
-    if not binding:
+    source = "bound_recipe" if binding else "native_template"
+    if hasattr(core, "_preset_source"):
+        if not binding and core._preset_source[0] not in BINDINGS:
+            return None, None, "native"
+        try:
+            # Use the same live owners, specialization and schedule as
+            # symmetry checks. A template alone cannot establish gating.
+            projected, _, _, _ = _adapter_view(core)
+            binding = projected.block_recipe
+        except ValueError:
+            return None, None, "changed_named_source"
+    elif not binding:
         import torch
-        from ..calibration import _copy_model
-        from .bind import BINDINGS, bind_recipe_blocks
 
         if getattr(core, "architecture", None) not in BINDINGS:
             return None, None, "native"
-        # Some adapters initialize fresh modules. Keep the live model and RNG intact.
         with torch.random.fork_rng(devices=[]):
-            shadow = _copy_model(core)
+            shadow = _inspection_copy(core)
             bind_recipe_blocks(shadow, cutoff=min(radii, default=getattr(core, "cutoff_sr", None)))
             binding = shadow.block_recipe
-        source = "native_template"
     spec = binding.get("template")
+    if spec and binding.get("missing_window") == "ones":
+        field = spec.get("window_input")
+        if field in windows and windows[field] is None:
+            windows[field] = ("ones", None)
     repeats = None
     if spec and len(spec["schedule"]) == 1:
         repeats = sum(i in binding["bound_blocks"] for i in binding["schedule"])
@@ -1039,7 +1066,7 @@ def _live_mismatch(model, spec, programs):
 
 def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input=None, suggest=False):
     windows, radii, caps = _layers(model)
-    spec, repeats, source = _source(model, radii)
+    spec, repeats, source = _source(model, radii, windows)
     external = spec is not None and spec.get("edge_set") == "lr"
     readers = input_pair_consumers(model)
     if external_cutoff is not None:
@@ -1085,7 +1112,10 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
     views = None
     programs = {}
     if spec is None:
-        record("short", None, _Fact(None, "missing_recipe", ()))
+        if source == "changed_named_source":
+            record("short", min(radii, default=None), _Fact(None, "live_recipe_mismatch", ("named_source",)))
+        else:
+            record("short", None, _Fact(None, "missing_recipe", ()))
     else:
         state, programs = check_recipe(spec)
     if spec is not None and source == "recipe" and (mismatch := _live_mismatch(model, spec, programs)):

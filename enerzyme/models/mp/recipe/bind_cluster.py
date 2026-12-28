@@ -67,6 +67,9 @@ def bind(core, cutoff, name):
 
     cartesian = getattr(core, "tensor_basis", None) == "cartesian"
     bind_interactions(core, name, spec, ports, paths, seed=seed, prepare=prepare if cartesian else None)
+    # Both native and bound interactions use a unit factor without an
+    # upstream cutoff. The standalone recipe builds its own polynomial.
+    core.block_recipe["missing_window"] = "ones"
 
 
 def cartesian_step(block, state, ctx):

@@ -361,7 +361,10 @@ def _named_source(core):
                     # The closed precision wrapper casts the same feature-only
                     # projection to FP64 and back. Both ports are scalar.
                     and type(block.message.pre) in (nn.Linear, _WideProjection) and _scalar_maps(block.update.net)
-                    and type(core.embed.envelope) is Envelope, "Unverified scalar filter or aggregation.")
+                    and block.message.edge_envelope is True and block.message.envelope is None
+                    and type(core.embed.envelope) is Envelope and core.embed.envelope.kind == "cosine"
+                    and core.embed.envelope.cuton == 0 and core.embed.envelope.c3 is None,
+                    "Unverified scalar filter, window or aggregation.")
         spec = _scalar_source(core)
     else:
         raise _Unsupported("No source binding for this Core embedding.")
@@ -1054,8 +1057,6 @@ class _Pipeline:
             return keys, "angular", None
         if name == "window":
             external = self.spec.get("window_input")
-            if type(self.core.embed) is PaiNNEmbed:
-                external = "cutoff_values_sr"
             if external and self.core._name_mapping.get(external, external) in self.fields:
                 return [read(external)], "provider", None
             return [read("Dij_sr")], "radial", None
@@ -1516,6 +1517,10 @@ def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=Fa
             pipeline = _named_pipeline(core, stress=stress, bound_spherical_products=bound_spherical_products,
                                        spherical_radius=spherical_radius)
             report = pipeline.run(sites=sites)
+
+            from ...preset_source import matches_settings
+
+            _expect(matches_settings(core), "Named Core settings changed after construction.")
         else:
             report = _Pipeline(core, _core_source(core), stress=stress, spherical_radius=spherical_radius,
                                bound_spherical_products=bound_spherical_products).run(sites=sites)

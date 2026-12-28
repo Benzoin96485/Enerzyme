@@ -237,7 +237,8 @@ def _vector_source(core):
             ops[:] = [line for line in ops if line[0] not in ("inner", "product", "delta")]
             next(line for line in ops if line[0] == "x_out")[-1] = "shift"
 
-    return _step_source("painn", embed.width, embed.num_rbf, embed.cutoff, specialize)
+    return _step_source("painn", embed.width, embed.num_rbf, embed.cutoff, specialize,
+                        schema=2, window_input="cutoff_values_sr")
 
 
 def _vector(core):

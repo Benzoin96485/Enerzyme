@@ -1,9 +1,13 @@
 """A vanishing factor must protect the actual radius and the actual active rows."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
+import yaml
 
+from enerzyme.certification import load_model
 from enerzyme.diagnostics import assess
 from enerzyme.models.ff import build_model
 from enerzyme.models.mp.ops import segment_softmax
@@ -32,6 +36,86 @@ def _cross(model, radius, *, survivor=False, external=None):
                                   external_cutoff=external)
     assert report["calibration"]["isolated"] == 1
     return report["calibration"]["summary"]
+
+
+def _layers(name):
+    path = Path(__file__).resolve().parents[2] / "enerzyme" / "config" / f"{name}_layers_example.yaml"
+    raw = yaml.safe_load(path.read_text())
+    return raw, raw["Modelhub"]["internal_FFs"]["FF01"]
+
+
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_named_vector_gate_follows_the_range_layer(backend):
+    raw, ff = _layers("painn")
+    params = ff["build_params"]
+    radius = params["cutoff_sr"]
+    params.update(cuton=radius - .1, cutoff_fn="exponential")
+    model = load_model(raw, init_seed=112, dtype=torch.double, block_backend=backend)
+    report = explain_continuity(model)
+    assert report["status"] == "risk"
+    assert any(c["reason"] == "nonzero_window" for c in report["checks"])
+    assert "continuity" in assess(model)["review"]
+    assert _cross(model, radius)[-1]["max_dF"] > 1.e-4
+
+
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_absent_upstream_window_does_not_create_a_standalone_taper(backend):
+    raw, ff = _layers("tace")
+    ff["build_params"]["cutoff_fn"] = None
+    for layer in ff["layers"]:
+        if layer["name"] == "BesselRBF":
+            layer.setdefault("params", {})["apply_cutoff_fn"] = False
+        if layer["name"] == "Core":
+            layer.setdefault("params", {})["radial_bias"] = True
+    model = load_model(raw, init_seed=112, dtype=torch.double, block_backend=backend)
+    assert explain_continuity(model)["status"] == "risk"
+    assert "continuity" in assess(model)["review"]
+    assert _cross(model, ff["build_params"]["cutoff_sr"])[-1]["max_jump"] > 1.e-6
+
+
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_same_module_class_cannot_hide_a_changed_boundary(backend):
+    model = load_model("schnet", init_seed=112, dtype=torch.double, block_backend=backend)
+    assert explain_continuity(model)["status"] == "guarded"
+    radius = model.embed.envelope.cutoff
+    if backend == "native":
+        model.blocks[0].message.edge_envelope = False
+    else:
+        model.embed.envelope.cutoff *= 2
+    report = explain_continuity(model, suggest=True)
+    assert report["status"] == "unknown" and report["design"]["candidate"] is None
+    assert report["checks"][0]["reason"] == "live_recipe_mismatch"
+    assert report["checks"][0]["cutoff"] == radius
+    assert "continuity" in assess(model)["review"]
+    assert _cross(model, radius)[-1]["max_jump"] > 1.e-4
+
+
+@pytest.mark.parametrize("name", ["m3gnet_mp", "equflashv2", "dpa4c", "nequip"])
+def test_named_checks_read_live_projections_activations_and_inner_radii(name):
+    raw, ff = _layers(name)
+    model = load_model(raw, init_seed=112, dtype=torch.double)
+    assert explain_continuity(model)["status"] == "guarded"
+    if name == "m3gnet_mp":
+        layer = model.blocks[0].node_weight
+        assert layer.bias is None
+        layer.bias = torch.nn.Parameter(layer.weight.new_ones(layer.out_features))
+    elif name == "equflashv2":
+        model.blocks[0].interaction.conv.radial.net[0].act.f = torch.sigmoid
+    elif name == "dpa4c":
+        radial = next(m.radial_basis for m in model.pre_sequence if hasattr(m, "radial_basis"))
+        radial.envelope.rcut *= 2
+    else:
+        layer = next(m for m in model.pre_sequence if getattr(m, "flavor", None) == "nequip")
+        layer.envelope.cutoff *= 2
+    report = explain_continuity(model)
+    assert "continuity" in assess(model)["review"]
+    fine = _cross(model, ff["build_params"]["cutoff_sr"])[-1]
+    if name == "nequip":
+        assert any(c["reason"] == "window_too_wide" for c in report["checks"])
+        assert fine["max_dF"] > 1.e-4
+    else:
+        assert report["status"] == "unknown"
+        assert fine["max_jump"] > 1.e-5
 
 
 def test_trainable_even_scalar_offset_reopens_a_closed_gate():

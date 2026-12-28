@@ -42,8 +42,8 @@ def _inspection_copy(core):
     return result
 
 
-def _adapter_view(core):
-    preset, backend, cutoff = checked_source(core)
+def _adapter_view(core, *, check_settings=True):
+    preset, backend, cutoff = checked_source(core, check_settings=check_settings)
     if preset not in BINDINGS:
         raise ValueError(f"No native source contract for {preset}.")
     if backend == "native":
@@ -61,7 +61,9 @@ def _adapter_view(core):
 
 
 def specialize(core):
-    projected, preset, backend, cutoff = _adapter_view(core)
+    # analyze_model checks settings after the specific wiring rules, so
+    # it can name the changed physical operator or feature assignment.
+    projected, preset, backend, cutoff = _adapter_view(core, check_settings=False)
     binding = projected.block_recipe
     spec = binding["template"]
     if preset == "xpainn":
