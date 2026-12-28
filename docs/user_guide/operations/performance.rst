@@ -248,7 +248,7 @@ Here :math:`b` is the configured radial basis, including its own envelope
 when applicable. The optional second interval consumes the rounded
 fields and returns its state in model precision. This cannot restore
 digits lost in the input or recover a pair rejected at the cutoff.
-Use :doc:`../models/recipe_devices` to investigate a changed edge set.
+Use :ref:`the graph order check <runtime-edge-order>` to investigate a changed edge set.
 Receiver tiling and cross-layer projection sharing cannot cross these
 boundaries.
 

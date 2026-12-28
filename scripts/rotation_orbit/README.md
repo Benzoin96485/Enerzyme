@@ -41,7 +41,7 @@ python -m scripts.rotation_orbit.directions --directions 146 --residual 0.01
 
 ### Verify a measured rotation
 
-The [assessment example](../../docs/user_guide/models/recipe_devices.rst#verify-one-measured-rotation)
+The [assessment example](../../docs/user_guide/models/recipe_numerical_controls.rst#verify-one-measured-rotation)
 records the worst measured pair for each field and replays the corresponding
 graph. A verified difference above the limit disproves that budget on the
 graph. If the pair is inconclusive, omit `--witness-only` for a uniform

@@ -305,3 +305,27 @@ The automatic path chose the projection on 18 ET frames and all 18
 won the incremental comparison. Of nine ViSNet selections, five lost
 and four were inconclusive. Two candidates can both beat the fallback
 even if the more expensive edit adds nothing.
+
+### When assessment runs out of memory before training
+
+The combined backward can fit while the separate energy and force
+gradient checks exceed the device budget. The latter share a forward
+pass. Release saved tensors on the last outstanding derivative. Compare
+the [per-term check](../../../docs/user_guide/models/recipe_training_probe.rst)
+and the training step separately.
+
+Here are peak MiB allocated above entry on HcgC frame 3, after resetting
+the PyTorch memory counters for each call. The two stacks used a 32 GB
+V100, FP32, initialized recipe weights (seed 241) and zero labels. Ranges
+span PyTorch 2.5.1 and 2.13.0, each with both total and per-atom squared
+energy residuals added to mean squared force error. All four combinations
+finished the revised check twice.
+
+| Model | Combined backward | Keep graph after both terms | Release on last term |
+| --- | ---: | ---: | ---: |
+| ET | 4,124 | 5,525 | 4,232 |
+| ViSNet | 25,077–25,081 | OOM in 4/4 | 25,554–25,559 |
+
+These are diagnostic peaks. Releasing the graph leaves the measured
+training step unchanged. See the [ordering and objective controls](../../../docs/user_guide/models/recipe_devices.rst#does-exact-repetition-settle-an-order-discrepancy)
+before interpreting an otherwise successful run as a numerical pass.

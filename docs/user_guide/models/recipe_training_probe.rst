@@ -83,7 +83,9 @@ model units. Without ``--loss`` the probe uses the benchmark objective
 :math:`\operatorname{mean} E^2 + \operatorname{mean} F^2` and adds
 :math:`\sum_{ij}\sigma_{ij}^2` when checking stress. This extra check
 runs outside the timer and stops for each term at the first finite,
-nonzero gradient. For example, freezing all but the energy bias in
+nonzero gradient. It releases saved tensors on the last requested
+derivative. Its peak memory can still exceed that of a single
+backward on the combined loss. For example, freezing all but the energy bias in
 :ref:`the angular network <recipe-angle-example>` leaves nonzero forces
 but produces ``Fa_loss_signal`` in ``missing``. A perfect fit on the
 checked inputs can also give zeros. Training comparisons with
