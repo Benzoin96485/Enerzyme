@@ -178,8 +178,15 @@ def _periodic_recipe(name, device, dtype):
                     ], returns=dict(x="out", chi="chi"))), schedule=["exchange"])
         net = load_model(spec, init_seed=91, device=device, dtype=dtype)
     elif name == "mean_seed":
-        net = load_model("equiformer_v3", init_seed=31, block_backend="recipe", device=device, dtype=dtype)
-        net.embed.degree.aggregate.mode = "mean"
+        from functools import partial
+
+        from enerzyme.models.equiformer_v3 import input_block
+
+        # Bind the alternative reducer at construction. Changing the
+        # aggregation on a previously bound model must invalidate it.
+        with patch.object(input_block, "Aggregate", partial(input_block.Aggregate, mode="mean")):
+            net = load_model("equiformer_v3", init_seed=31, block_backend="recipe", device=device, dtype=dtype)
+        assert net.embed.degree.aggregate.mode == "mean"
     elif name.endswith(".yaml"):
         net = load_model(Path(__file__).resolve().parents[2] / "enerzyme/config" / name,
                          init_seed=31, device=device, dtype=dtype)
@@ -246,6 +253,10 @@ def test_bound_spherical_masks_reject_overridden_degree_reduction():
     net = _periodic_recipe("equiformer_v3", "cpu", torch.double)
     net.embed.degree.aggregate.reduce = lambda *args: None
     with pytest.raises(ValueError, match="spherical embedding"):
+        MaskedReceivers(net)
+    del net.embed.degree.aggregate.reduce
+    net.embed.degree.aggregate.mode = "mean"
+    with pytest.raises(ValueError, match="settings changed"):
         MaskedReceivers(net)
 
 

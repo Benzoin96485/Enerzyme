@@ -411,10 +411,15 @@ def _regions(model, *, masked=False):
     if getattr(model, "_precision_steps", None) is not None or getattr(model, "_precision_radial", False):
         raise ValueError("A receiver plan cannot cross a precision span.")
     binding = getattr(model, "block_recipe", None)
-    if binding:
-        adapter = interaction_adapter(binding["preset"]) if "interaction_ports" in binding else None
-        if masked and hasattr(adapter, "lower_receiver_block"):
+    adapter = interaction_adapter(binding["preset"]) if binding and "interaction_ports" in binding else None
+    if masked:
+        from .preservation import analyze_rewrites, require_rewrites
+
+        # Name a modified degree reducer before checking the full source.
+        if hasattr(adapter, "lower_receiver_block"):
             adapter.validate_masked_seed(model.embed)
+        require_rewrites(analyze_rewrites(model))
+    if binding:
         owners = [f"blocks.{k}" for k in range(len(model.blocks))]
         if "embedding_program" in binding:
             owners.append("embed")
@@ -508,7 +513,6 @@ class MaskedReceivers:
         from ...layers.reduce import EnergyReduceLayer
         from ..fusion import _plain
         from ...layers.rbf import BesselRBFLayer, ExpNormalSmearing, GaussianRBFLayer, SmoothBesselRBFLayer
-        from .preservation import analyze_rewrites, require_rewrites
 
         # The edge basis must be row-local. No pair term after the Core may
         # read even a single inactive edge. Atom-only pre-layers are unchanged.
@@ -529,7 +533,6 @@ class MaskedReceivers:
                     "atom_embedding", "Za", "N", "batch_seg", "edge_rot_mat", "edge_envelope_weight",
                 }):
             raise ValueError("Expected a standard field flow for masked receivers.")
-        require_rewrites(analyze_rewrites(model))
         self.regions = tuple(_regions(model, masked=True))
         if not self.regions:
             raise ValueError("Expected at least one receiver region.")
