@@ -15,6 +15,7 @@ from time import perf_counter
 import numpy as np
 import torch
 
+from enerzyme._execution import measurement_order
 from enerzyme.certification import load_model
 from enerzyme.certification.inputs import model_digest, tensor_digest
 from enerzyme.diagnostics.harness import force_step
@@ -23,6 +24,75 @@ from enerzyme.models.mp.precision_identity import numerical_target
 from enerzyme.models.mp.replay import RadiusGraphReplay
 from .bench_references import _models, _runner
 from .references import NAMES, graph, read_frames
+
+
+def _compare_outputs(out, key, control, worst, trial, k, tolerance):
+    for field, x, y in zip(("E", "Fa"), out[control], out[key], strict=True):
+        ref = x.double()
+        delta = (ref - y.double()).abs()
+        value = float(delta.max())
+        if not math.isfinite(value):
+            raise ValueError(f"Nonfinite {field} comparing {key} to {control} at pass {trial}, frame {k}.")
+        peak = worst.setdefault(field, {})
+        if value > peak.get("max_abs", -1):
+            peak.update(trial=trial, frame=k, max_abs=value)
+        scaled = float((delta / (1 + ref.abs())).max())
+        if scaled > peak.get("max_scaled", -1):
+            peak.update(scaled_trial=trial, scaled_frame=k, max_scaled=scaled)
+        if tolerance is not None and scaled > tolerance:
+            raise ValueError(f"{key} disagrees with {control} in {field} at pass {trial}, frame {k}.")
+
+
+def measure_passes(routes, frames, atoms, repeats, device, *, missed=None, tolerance=None):
+    """Time complete traversals. A miss predicate sees the preceding miss count."""
+    if min(frames, atoms, repeats) < 1 or len(routes) < 2 or "recipe" not in routes:
+        raise ValueError("Need a recipe control, a candidate, frames, atoms and at least one pass.")
+    if tolerance is not None and not 0 <= tolerance < math.inf:
+        raise ValueError("Need a finite nonnegative error limit.")
+    rows = {key: dict(samples_ms=[], pass_ms=[]) for key in routes}
+    for key in missed or ():
+        rows[key].update(misses=0, fallback_frames=[[] for _ in range(repeats)])
+    cuda = device.type == "cuda"
+    for trial in range(repeats):
+        for k in range(frames):
+            out = {}
+            for key in measurement_order(routes, trial + k):
+                row = rows[key]
+                if cuda:
+                    torch.cuda.synchronize(device)
+                    torch.cuda.reset_peak_memory_stats(device)
+                    before = torch.cuda.memory_allocated(device)
+                start = perf_counter()
+                e, f = routes[key](k)
+                if cuda:
+                    torch.cuda.synchronize(device)
+                row["samples_ms"].append(1000 * (perf_counter() - start))
+                if cuda:
+                    extra = (torch.cuda.max_memory_allocated(device) - before) / 2**20
+                    row["step_peak_mib"] = max(row.get("step_peak_mib", 0), extra)
+                if missed and key in missed and missed[key](row["misses"]):
+                    row["fallback_frames"][trial].append(k)
+                    row["misses"] += 1
+                if (e.numel() != 1 or f.shape != (atoms, 3)
+                        or not e.is_floating_point() or not f.is_floating_point()):
+                    raise ValueError(f"Incomplete energy or forces for {key} at pass {trial}, frame {k}.")
+                # A following route may reuse output storage. Copy outside the timer.
+                out[key] = e.detach().reshape(1).clone(), f.detach().clone()
+                del e, f
+            # Agreement with a third implementation is not transitive.
+            for control in ("recipe", "upstream"):
+                if control in out:
+                    for key in routes.keys() - {control}:
+                        worst = rows[key].setdefault("vs_" + control, {})
+                        _compare_outputs(out, key, control, worst, trial, k, tolerance)
+        for row in rows.values():
+            row["pass_ms"].append(sum(row["samples_ms"][-frames:]))
+    for row in rows.values():
+        ts = row["samples_ms"]
+        row.update(median_ms=median(ts), mean_ms=sum(ts) / len(ts))
+        if "misses" in row:
+            row["hits"] = len(ts) - row["misses"]
+    return rows
 
 
 def measure(name, args, data):
@@ -79,36 +149,12 @@ def measure(name, args, data):
                          retained_mib=(torch.cuda.memory_reserved()-reserved) / 2**20)
         plan.hits = plan.misses = 0
 
-    times = {k: [] for k in routes}
-    worst = {}
-    for trial in range(args.repeats):
-        for k in range(len(batches)):
-            order = list(routes)
-            if (trial + k) % 2:
-                order.reverse()
-            out = {}
-            for key in order:
-                torch.cuda.synchronize()
-                start = perf_counter()
-                out[key] = routes[key](k)
-                torch.cuda.synchronize()
-                times[key].append(1000 * (perf_counter() - start))
-            if trial == 0:
-                for key in routes.keys() - {"recipe"}:
-                    for field, x, y in zip(("E", "Fa"), out["recipe"], out[key], strict=True):
-                        delta = (x.reshape(-1).double() - y.reshape(-1).double()).abs()
-                        value = float(delta.max())
-                        if not math.isfinite(value):
-                            raise ValueError("Nonfinite replay difference.")
-                        if value >= worst.setdefault(key, {}).get(field, {}).get("max_abs", -1):
-                            worst[key][field] = dict(frame=k, max_abs=value)
-    for key, ts in times.items():
-        row = rows.setdefault(key, {})
-        row.update(median_ms=median(ts), mean_ms=sum(ts)/len(ts), samples_ms=ts)
-        if key in plans:
-            row.update(hits=plans[key].hits, misses=plans[key].misses)
-        if key != "recipe":
-            row["vs_recipe"] = worst[key]
+    measured = measure_passes(
+        routes, len(batches), len(numbers), args.repeats, batches[0]["Ra"].device,
+        missed={name: lambda count, plan=plan: plan.misses > count for name, plan in plans.items()},
+    )
+    for key, stats in measured.items():
+        rows.setdefault(key, {}).update(stats)
     return dict(model=name, dtype=args.dtype, recipe_readout="single", tensors_sha256=model_digest(model), inputs=digests.hexdigest(),
                 target=numerical_target(torch.device("cuda")), cutoff=cutoff, skin=args.skin, edges=counts,
                 capacity=capacity, frames=len(batches), repeats=args.repeats, build_ms=build_ms, routes=rows)

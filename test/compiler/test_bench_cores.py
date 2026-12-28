@@ -10,6 +10,76 @@ import pytest
 from scripts.benchmarks.compiler.bench_cores import _add_fixture_features, _build_fixture_model, _fixture_configuration, compare, run_all
 
 
+def test_replay_passes_check_late_force_errors_and_charge_misses():
+    import torch
+    from scripts.benchmarks.architectures.bench_replay import measure_passes
+
+    # Both routes reuse a buffer. The discrepancy appears only on the second pass.
+    shared = torch.zeros(2, 3)
+    calls = []
+    misses = 0
+
+    def run(k, candidate=False):
+        nonlocal misses
+        trial = len(calls) // 4
+        calls.append((candidate, k))
+        if candidate and trial and not k:
+            misses += 1
+            return torch.zeros(1), shared.fill_(0.5)
+        return torch.zeros(1), shared.zero_()
+
+    stats = measure_passes(
+        {"recipe": run, "fixed": lambda k: run(k, True)}, 2, 2, 2, torch.device("cpu"),
+        missed={"fixed": lambda previous: misses > previous},
+    )["fixed"]
+    assert [flag for flag, _ in calls] == [False, True, True, False, True, False, False, True]
+    assert stats["fallback_frames"] == [[], [0]] and stats["hits"] == 3 and stats["misses"] == 1
+    assert stats["pass_ms"] == [sum(stats["samples_ms"][i:i + 2]) for i in (0, 2)]
+    assert stats["vs_recipe"]["Fa"] == dict(trial=1, frame=0, max_abs=0.5,
+                                              scaled_trial=1, scaled_frame=0, max_scaled=0.5)
+
+
+def test_replay_checks_candidate_against_publisher_directly():
+    import torch
+    from scripts.benchmarks.architectures.bench_replay import measure_passes
+
+    # Both agree with the recipe separately. Their direct gap exceeds the limit.
+    routes = {name: lambda k, e=value: (torch.tensor(e), torch.zeros(1, 3))
+              for name, value in (("recipe", 0.), ("upstream", -9.e-5), ("replay", 9.e-5))}
+    with pytest.raises(ValueError, match="replay disagrees with upstream in E"):
+        measure_passes(routes, 1, 1, 1, torch.device("cpu"), tolerance=1.e-4)
+
+
+@pytest.mark.parametrize("bad", ["shape", "nan"])
+def test_replay_passes_reject_invalid_repeated_outputs(bad):
+    import torch
+    from scripts.benchmarks.architectures.bench_replay import measure_passes
+
+    good = torch.zeros(1), torch.ones(2, 3)
+    fail = torch.zeros(1), torch.ones(3, 2) if bad == "shape" else torch.full((2, 3), torch.nan)
+    results = iter([good, fail])
+    with pytest.raises(ValueError, match="pass 1, frame 0"):
+        measure_passes({"recipe": lambda k: good, "test": lambda k: next(results)},
+                       1, 2, 2, torch.device("cpu"))
+
+
+def test_molecular_trajectory_uses_selected_endpoint_and_rejects_cells(tmp_path):
+    import numpy as np
+    import torch
+    from scripts.benchmarks.architectures.bench_tucip import trajectory
+
+    path = tmp_path / "input.npz"
+    xyz = np.arange(18, dtype=float).reshape(3, 2, 3)
+    np.savez(path, z=[1, 8], r=xyz)
+    batch, x = trajectory(path, "cpu", True)
+    torch.testing.assert_close(x, torch.tensor(xyz).float().flip(0))
+    assert batch["Za"].tolist() == [1, 8] and batch["N"] == [2]
+    torch.testing.assert_close(batch["Ra"], x[0])
+    np.savez(path, z=[1, 8], R=xyz, cell=np.eye(3))
+    with pytest.raises(ValueError, match="nonperiodic"):
+        trajectory(path, "cpu", False)
+
+
 def _timings():
     return {"device": "cpu", "mol_batch": {"infer_ms": 10.0, "train_ms": 20.0}}
 
