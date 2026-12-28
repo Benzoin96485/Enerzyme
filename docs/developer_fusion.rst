@@ -510,6 +510,73 @@ confirmed endpoints are required for interpolation. Independent
 records for the two parts cannot establish the cost of their
 composition or replace a candidate in an older bounded search.
 
+.. _sparse-execution-decisions:
+
+Measure sparse kernels inside a force step
+------------------------------------------
+
+Two different mechanisms can save work on the same neighbor graph.
+The first changes how often the compiler runs. The second changes what
+a kernel reads or keeps live. Measure them separately, then time the
+whole step with the original model and graph.
+
+**Variable edge counts.** For FP32 gated vector transport with more
+than one edge, the forward, reverse and tangent kernels take the edge
+count as a runtime bound without specializing on its divisibility.
+The last tile still masks rows past the end and the forward checks
+both endpoints. Keep singleton and FP64 specialization. In one FP64
+tangent control, removing the count specialization also changed the
+width of generated loads. Changing node counts, strides, pointer
+alignment or feature shapes can still create new binaries. See
+:ref:`vector-recipe-calibration` for the whole-step comparison.
+
+**Multi-head attention.** Let :math:`p=eH+h` index an edge and head
+and let :math:`m` index components. A score and a weighted sum are
+
+.. math::
+
+   s_{eh} &= \sum_{m,d} Q_{i(e)mhd} K_{j(e)mhd},\\
+   Y_{imhd} &= \sum_{e:i(e)=i} w_{eh} V_{j(e)mhd}.
+
+For a tile of :math:`B` rows with :math:`H\mid B`, load and validate
+:math:`B/H` endpoint pairs. Broadcast the endpoints across the
+:math:`H` heads while preserving the reduction within each row. If a
+tile splits a head group, compute :math:`e=\lfloor p/H\rfloor` per row.
+Both paths check the padded final tile. The weight derivative is another
+score, so a backward may execute both kinds of kernel.
+
+**SO(2) transport.** For one endpoint write
+:math:`Z_{erc}=X_{i(e)rc} G_{e,\ell(r),c}`, where :math:`\ell(r)` maps
+each packed row to its degree. A rectangular rotation :math:`A_e` can
+keep fewer local rows than input rows. The output and its tangent are
+
+.. math::
+
+   Y_e &= A_e Z_e,\\
+   \dot Y_e &= \dot A_e Z_e + A_e \dot Z_e,\\
+   \dot Z_{erc} &=
+      \dot X_{i(e)rc}G_{e,\ell(r),c}+X_{i(e)rc}\dot G_{e,\ell(r),c}.
+
+In a first layer the input embedding may have no coordinate tangent.
+Its parameters can still receive gradients. The full mixed reverse
+pass can need both primal and tangent tiles. For 9 to 16 input rows
+and a multiple of 64 channels, inspect the compiled 64-column entry
+when the rotation and gate tangents and all four outputs are needed.
+On the tested CUDA toolchains, ``n_spills`` reports local storage in
+32-bit words per thread. For the single-warp entry, try 32 columns
+when :math:`32\,n_{\rm spills}\ge 2\cdot16\cdot64`. Missing metadata
+leaves 64 columns. This is an empirical rule. Local storage alone
+does not measure memory traffic. Keep just the most recent decision
+with and without a node tangent, including the device, dimensions
+and pointer alignment.
+
+On two V100 software stacks this rule chose 96 of 192 held-out operator
+cases. All 96 ran faster in paired CUDA graph replays. It missed 12
+other wins. In eight full force-training comparisons on MD22 geometries
+the differences stayed within repeated-control noise. Use these two
+measurements for different decisions. Only the whole-model comparison
+can justify a training-speed claim.
+
 When a derivative has no raw storage
 ------------------------------------
 

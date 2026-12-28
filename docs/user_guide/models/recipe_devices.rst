@@ -32,6 +32,17 @@ specifying ``--reference-device cpu`` only exercises the local
 copy. Two distinct cards of the same model can share a hardware
 description. Older reports may leave that distinction unknown.
 
+For a reproducibility check, enable ``--deterministic`` before
+evaluating the model. In Python, changing the policy between the
+forward and a pullback affects only subsequent operations. Indexed
+couplings, sparse attention and rotations recheck the policy before
+an atomic reduction. A frozen Cartesian message may have to recompute
+its tensor expression to honor the change, increasing temporary
+memory. Previously summed values retain their original rounding.
+Even exact repeats on one device do not imply agreement after
+permuting neighbors or changing device. See
+:ref:`sparse-execution-decisions` for the execution trade-offs.
+
 Use the tolerance appropriate for the objective and parameterization.
 By default each control gives a step with the original trainable parameters
 and no optimizer update. The two targets receive the same weights,

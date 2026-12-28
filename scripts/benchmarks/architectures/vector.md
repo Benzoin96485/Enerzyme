@@ -409,12 +409,46 @@ the warm winner helped 33 times, hurt once and was unresolved 14 times.
 The median paired ratio was 1.0066. ET on the nanotube needed an extra
 307 MiB for a ratio of 1.018. Check the memory cost before changing a plan.
 
-We also launched each graph alone in a fresh process. With an empty
+Before changing edge specialization and restoring endpoint checks,
+we also launched each graph alone in a fresh process. With an empty
 cache, the median absolute difference between first-call premiums was
 24 ms for 16 pairs with the same Triton binaries. In four ET catcher
 pairs where one plan compiled six binaries and the other compiled none,
 it reached 4.25 s. Include several graph sizes in a cold deployment test.
 A later step can trigger another compilation even after the first finishes.
+
+### Changing the graph after the first call
+
+To isolate recompilation, hold the selected graph and initialized weights
+(seed 241) fixed. Use one V100 process and a private empty kernel cache
+per arm, with endpoint assertions active. For each of four cyclic starts,
+run four cycles of the same four MD22 frames with positions, indices
+and species on device. Alternate the arm that runs first. Compare frozen
+FP32 energy and forces. Subtract the median of the three later calls on
+the second geometry from its first time. This isolates an **extra delay
+on call two**, not the cost of an ordinary step.
+
+| System and frames | Model and PyTorch | Previous second-call excess | Variable edge count | New binaries on call two |
+| --- | --- | ---: | ---: | ---: |
+| Catcher 7, 18, 27, 35 | ET 2.5.1 | 898.16 ms | 1.38 ms | 3 → 0 |
+| Same catcher | ViSNet 2.13.0 | 789.32 ms | 1.76 ms | 3 → 0 |
+| Tube 15, 21, 30, 37 | ET 2.13.0 | 1.63 ms | 1.93 ms | 0 → 0 |
+| Same tube | ViSNet 2.13.0 | 1.12 ms | 0.96 ms | 0 → 0 |
+| Same tube | ViSNet 2.5.1 | 1.30 ms | 3.54 ms | 0 → 0 |
+
+The catcher alternated between counts divisible by 16 and other counts
+(4,784, 4,792, 4,832 and 4,846 directed edges). No tube count was
+divisible by 16. All 40 deployments passed the scaled check at
+$10^{-4}$. None retried an allocation. This experiment held the profiles
+fixed for attribution. Recalibrate for a new deployment.
+
+The change applies to FP32 gated vector transport with more than one
+edge. Keep node counts, layouts, alignment and the singleton case
+specialized. Removing the same specialization for FP64 penalized three
+mixed-derivative controls. Of 440 warmed checks, 240 exercised the new
+dispatch. Six favored the new version, five favored the original and 229
+were unresolved. The evidence supports avoiding a cold compilation.
+It gives no general steady-state speedup.
 
 ### Does the projection transfer to CPU?
 
@@ -468,3 +502,44 @@ finished the revised check twice.
 These are diagnostic peaks. Releasing the graph leaves the measured
 training step unchanged. See the [ordering and objective controls](../../../docs/user_guide/models/recipe_devices.rst#does-exact-repetition-settle-an-order-discrepancy)
 before interpreting an otherwise successful run as a numerical pass.
+
+## When a faster kernel changes the step
+
+For the [sparse kernels](../../../docs/developer_fusion.rst#measure-sparse-kernels-inside-a-force-step),
+compare against the same code with device assertions. Use a repeated
+baseline, check the actual dispatch and compare energy, forces and all
+active parameter gradients before reporting time. These runs used V100,
+FP32 and PyTorch/Triton 2.5.1/3.1.0 and 2.13.0/3.7.1.
+
+**Attention.** Build the unmodified `sparse_attention` and
+`indexed_attention` recipes (seed 18831) on DHFR with 0, 1,536 and
+7,023 waters. Use the nonperiodic coordinates and directed 5 Å graphs.
+Time the ordinary frozen force step and the backward of the squared
+energy per atom and force loss against zero. For the frozen case also
+time `RadiusGraphReplay` on a fixed graph. Exclude capture, include
+the public update and replay call. Enumerate all orders of baseline,
+identical repeat and candidate, then reverse the sequence. A gain should
+exceed repeat noise with both clocks and in both halves.
+
+The two smaller indexed graphs stayed below the dispatch threshold.
+On the largest graph (23,558 atoms, 1,029,204 edges), all twelve
+model/stack/workload comparisons favored the shared endpoint lookup
+and combined checks. Baseline time divided by candidate time ranged
+from 1.0035 to 1.0099. Ordinary peak increments were unchanged.
+The two software environments produced the same edge sets in different
+orders, so comparisons are paired within each environment.
+
+**SO(2).** A single 16 × 64 tile of reported local storage per warp
+was too low a threshold for reducing the column count. For four and
+eight local rows out of 16, eight mixed-derivative comparisons at 64
+channels favored a narrower tile on Triton 3.1 and all eight favored
+a wider one on 3.7. The two-tile rule picked 96 of 192 independent
+cases. All 96 benefited in operator replays. It left 12 gains unused.
+
+Train against the same fixed synthetic force labels on frame zero of
+the MD22 catcher and nanotube with `so2_transport` and
+`equivariant_attention` at width 64. With 16 balanced sweeps at
+initialization, none of the eight full forward and backward comparisons
+cleared duplicate-run noise. Peak increments were unchanged.
+These are cost and derivative controls. They provide no estimate of
+accuracy on molecular data.
