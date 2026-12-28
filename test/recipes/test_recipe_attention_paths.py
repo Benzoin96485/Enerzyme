@@ -74,9 +74,11 @@ def test_shift_bound_uses_a_proved_mass_floor_and_shared_null():
         with pytest.raises(ValueError):
             softmax_shift_bound(.1, mass_lower=bad)
     node = dict(operation="softmax_receiver", rule="softmax", literal=dict(detach_max=True, clamp_min=.9))
+    assert _contract(node)[0] == "unreviewed"  # A spelling alone cannot select a proof rule.
+    node["family"] = "recipe"
     assert _contract(node) is None
     node["literal"]["clamp_min"] = 2.
-    assert _contract(node) and maximum_response(node)["shift_l1_bound"] == 1
+    assert _contract(node)[0] == "detached_max" and maximum_response(node)["shift_l1_bound"] == 1
     data = maximum_response(dict(literal=dict(normalization="softmax", null_mass=1., eps=.125)))
     assert data["shifted_null"] and data["mass_lower"] == 1
     x = torch.tensor([.6, .8], dtype=torch.double, requires_grad=True)

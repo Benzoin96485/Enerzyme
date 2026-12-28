@@ -4,6 +4,11 @@ from importlib import import_module
 
 
 _EXPORTS = {
+    "OperatorContract": "contracts",
+    "analyze_dependencies": "dependencies",
+    "contract_coverage": "contracts",
+    "operator_contract": "contracts",
+    "proof_obligations": "obligations",
     "analyze_rewrites": "preservation",
     "analyze_roundoff": "roundoff",
     "analyze_search_space": "search_preservation",

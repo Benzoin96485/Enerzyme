@@ -149,7 +149,8 @@ def _types(p):
 
 
 def operation_names():
-    return set(_types(CloudOptions())[2])
+    # Three polymorphic instructions are checked directly by _program.
+    return set(_types(CloudOptions())[2]) | {"add", "scale", "contract"}
 
 
 def _program(body, p, state, fixed, signatures):

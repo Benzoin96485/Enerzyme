@@ -23,7 +23,7 @@ from enerzyme.models.mp.block import FnBlock, InteractionBlock
 from enerzyme.models.mp.core import ComposableCore
 from enerzyme.models.mp.fusion import explain_layers
 from enerzyme.models.mp.recipe import (
-    build_recipe, check_recipe, explain_contractions, explain_rewrites, ir, load_recipe, rules, v2,
+    build_recipe, check_recipe, explain_contractions, explain_rewrites, load_recipe, rules,
 )
 from enerzyme.models.mp.recipe.optimize import greedy
 from enerzyme.models.presets import available_architectures, default_params, get_architecture
@@ -348,9 +348,9 @@ def audit_examples(forces=False):
         else:
             examples[path.stem] = row
 
-    from enerzyme.models.mp.recipe.clouds import operation_names
+    from enerzyme.models.mp.recipe.contracts import contract_coverage, grammar_operations
 
-    ops = set(ir._ARITY) | set(ir._WITH_LITERAL) | set(v2._PLAIN) | set(v2._LITERAL) | operation_names()
+    ops = set().union(*grammar_operations().values())
     rewrites = {rule.name for phase in (*rules.PHASES, rules.ALGEBRA) for rule in phase}
     rows = [*examples.values(), *modelhub.values()]
     return dict(
@@ -358,6 +358,7 @@ def audit_examples(forces=False):
         modelhub=modelhub,
         **named_examples(modelhub),
         grammar_ops=len(ops),
+        operator_contracts=contract_coverage(),
         missing_ops=sorted(ops.difference(*(item["ops"] for item in rows))),
         rewrite_rules=len(rewrites),
         unobserved_rules=sorted(rewrites.difference(*(item["explored"] for item in rows))),

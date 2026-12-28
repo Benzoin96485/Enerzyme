@@ -100,7 +100,7 @@ def _precision(bits):
 def _static(model, fields, group, *, assume_spherical_activation=False, permutation=False,
             gradient_consistency=False, verify_rewrites=False, bound_spherical_products=False,
             spherical_radius=None, frame_min_length=None):
-    from ..models.mp.recipe import (analyze_symmetry, require_gradient_consistency,
+    from ..models.mp.recipe import (analyze_symmetry, proof_obligations, require_gradient_consistency,
                                     require_rewrites, require_symmetry, symmetry_obligations)
     from ..models.mp.recipe.symmetry import GROUPS
 
@@ -138,6 +138,11 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
                     spherical_assumptions=report.get("spherical_activation_assumptions", {}))
     if "source_branch_risks" in report:
         evidence["source_branch_risks"] = report["source_branch_risks"]
+    if report["outputs"]:
+        evidence["obligations"] = [
+            item for item in proof_obligations(report, actions=actions)
+            if (gradient_consistency if item["property"] == "gradient_consistency" else item["output"] in fields)
+        ]
     if bound_spherical_products or spherical_radius is not None or frame_min_length is not None:
         evidence["local_bounds"] = dict(
             scope="Local maps with stored coefficients in real arithmetic. No whole-model error budget.",
@@ -173,7 +178,7 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
                 checks["rewrites"]["issues"] = sites
         else:
             checks["rewrites"] = dict(status="certified")
-            assumptions.extend(proof["assumptions"])
+            assumptions.extend(proof.get("assumptions", []))
             if proof.get("source_transfer"):
                 checks["rewrites"]["layer_transfers"] = sorted(proof["layer_transfers"])
     status = _overall(checks) if report["outputs"] else "unsupported"

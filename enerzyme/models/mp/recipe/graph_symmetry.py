@@ -17,19 +17,6 @@ RULES = {
     "angular_sum": "Weight scalar messages by angular functions, sum at the target and contract radial channels.",
 }
 
-OPERATIONS = {
-    "neighbor_harmonics": "harmonics", "degree_bilinear": "dot", "wigner_sum": "wigner_sum",
-    "gaussian_grid": "scalar", "distance_divide": "scalar", "exp_normal": "scalar",
-    "axial_product": "axial", "path_mix": "degree_mix",
-    **dict.fromkeys(("neighbor_sender", "neighbor_receiver", "neighbor_softmax", "mask_neighbors",
-                     "sum_neighbors", "neighbor_value_sum"), "neighbors"),
-    **dict.fromkeys(("fragment_mean", "fragment_sender", "fragment_receiver",
-                     "sum_fragment_edges", "fragment_residual"), "fragment"),
-    "row_gather": "rows", "row_sum": "rows", "node_sum": "rows", "row_residual": "edge_residual",
-    "edge_reverse": "reverse", "angular_bilinear": "angular_sum", "fourier_basis": "scalar",
-    "variance_scale": "scale", "basis_projection": "linear", "order_contract": "scalar",
-}
-
 _DOMAINS = {"bond", "bond_angle"}
 
 

@@ -8,6 +8,7 @@ import torch
 
 from enerzyme.models.mp.recipe import analyze_symmetry, build_recipe, load_recipe, require_symmetry
 from enerzyme.models.mp.recipe.ir import _instructions
+from enerzyme.models.mp.recipe.contracts import grammar_operations
 from enerzyme.models.mp.recipe.preservation import verify_rewrite
 from enerzyme.diagnostics.audit.contracts import CONFIG, audit, programs, vocabulary
 
@@ -16,6 +17,7 @@ def test_every_instruction_has_a_local_contract_record():
     paths = []
     summary, cases = audit(spherical_paths=paths)
     assert {r["operation"] for r in summary} == vocabulary()
+    assert set().union(*grammar_operations().values()) == vocabulary()
     assert all(r["inline_rows"] + r["standalone_rows"] and r["cases"] for r in summary)
     assert sum(r["cases"] for r in summary) == len(cases)
     assert all(r["ad_unknown"] == 0 and r["ad_reviewed"] + r["ad_conditional"] == r["cases"]
