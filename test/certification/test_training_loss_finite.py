@@ -62,6 +62,34 @@ def test_fusion_and_precision_calibration_refuse_overflowed_training_loss():
     assert precision["candidates"][0]["accuracy"]["errors"]["reason"] == "training loss is nonfinite"
 
 
+@pytest.mark.parametrize("already_active", [None, "E", "Fa"])
+def test_isolated_loss_terms_share_then_release_the_backward_graph(already_active):
+    from enerzyme.diagnostics.benchmark import _loss_signals
+
+    observed = []
+
+    class Shared(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.tensor(2.))
+
+        def forward(self, inputs):
+            y = self.scale.square()
+            observed.append((y, self.scale))
+            return dict(E=y.reshape(1), Fa=y.expand_as(inputs["Ra"]))
+
+    signals = {k: dict(active=k == already_active, frame=0) for k in ("E", "Fa")}
+    _loss_signals(Shared().eval(), fp32_graph(), None, signals, dict(frame=1))
+    assert set(signals) == {"E", "Fa"}
+    for key, signal in signals.items():
+        assert signal["active"] and signal["frame"] == int(key != already_active)
+        if key != already_active:
+            assert signal["peak"] == pytest.approx(32.)
+    ((value, weight),) = observed
+    with pytest.raises(RuntimeError, match="second time"):
+        torch.autograd.grad(value, weight)
+
+
 def test_coordinate_gradients_alone_cannot_verify_a_training_step():
     from enerzyme.diagnostics.calibration import _replay
     from enerzyme.models.mp.fusion_cost import FusionPolicy

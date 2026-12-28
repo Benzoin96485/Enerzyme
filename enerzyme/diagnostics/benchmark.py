@@ -231,12 +231,15 @@ def _loss_signals(model, graph, terms, signals, ids):
     with _fixed_execution(fmt, models=(net,)):
         out = _stress_output(net, fields) if stress else net(fields)
         parts = _loss_terms(out, stress, "mean", _targets(terms, *fmt, data))
-        for key, loss in parts.items():
-            if signals.get(key, {}).get("active"):
-                continue
+        pending = {k: loss for k, loss in parts.items() if not signals.get(k, {}).get("active")}
+        # The last VJP can release saved tensors as it traverses the graph.
+        # Retaining the whole force backward can exceed the actual training peak.
+        remaining = sum(loss.requires_grad for loss in pending.values())
+        for key, loss in pending.items():
             grads = ()
             if loss.requires_grad:
-                grads = torch.autograd.grad(loss, tuple(params.values()), retain_graph=True, allow_unused=True)
+                remaining -= 1
+                grads = torch.autograd.grad(loss, tuple(params.values()), retain_graph=remaining > 0, allow_unused=True)
             peaks = {k: g.detach().abs().amax() for k, g in zip(params, grads) if g is not None and g.numel()}
             row = signals[key] = dict(**ids, active=False)
             if not peaks:
