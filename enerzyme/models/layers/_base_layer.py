@@ -365,7 +365,7 @@ class BaseFFCore(BaseFFModule):
         """Place radius geometry, embeddings, and post-core heads around this Core.
 
         The Core inserts its own :class:`DistanceLayer` (``vij_lr``). A
-        ``DistanceLayer`` already listed in ``built_layers`` is skipped.
+        ``DistanceLayer`` before the Core supplies its reduction order.
         :class:`RangeSeparationLayer` index fields are renamed from the
         long-range names onto ``idx_i`` / ``idx_j``. Everything before the
         Core goes into ``pre_sequence``; everything after goes into
@@ -385,6 +385,7 @@ class BaseFFCore(BaseFFModule):
                 continue
             if pre_core:
                 if isinstance(layer, DistanceLayer):
+                    self.calculate_distance._set_reduction(layer.distance_reduction)
                     continue
                 if isinstance(layer, RangeSeparationLayer):
                     layer.reset_field_name(idx_i_lr="idx_i", idx_j_lr="idx_j")

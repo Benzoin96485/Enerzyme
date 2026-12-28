@@ -9,6 +9,30 @@ from ..compiler.test_recipe_algebra import batch
 from ..compiler.test_vector_contractions import emulate, model
 
 
+def test_fixed_graph_requires_agreement_at_the_cutoff(monkeypatch):
+    from enerzyme.models.layers import geometry
+
+    # At some FP32 targets two mathematically equivalent norms round to
+    # opposite sides of a strict inequality. Reproduce both orders everywhere.
+    data = dict(Ra=torch.tensor([[0., 0., 0.], [5., 0., 0.]]),
+                idx_i=torch.tensor([0, 1]), idx_j=torch.tensor([1, 0]))
+
+    def legacy(x, reduction="sum_squares"):
+        return x.new_full((len(x),), 4.99999952)
+
+    monkeypatch.setattr(geometry, "radial_distance", legacy)
+    with pytest.raises(ValueError, match="strictly"):
+        vector.fixed_graph("et", data)
+
+    def aligned(x, reduction="sum_squares"):
+        return legacy(x) if reduction == "sum_squares" else x.new_full((len(x),), 5.)
+
+    data["Ra"][1, 0] = 4.99999952
+    monkeypatch.setattr(geometry, "radial_distance", aligned)
+    with pytest.raises(ValueError, match="strictly"):
+        vector.fixed_graph("et", data)
+
+
 def test_vector_fixed_graph():
     i = torch.tensor([1, 0, 1, 0])
     data = dict(Ra=torch.tensor([[0., 0., 0.], [1., 0., 0.]]), idx_i=i, idx_j=1-i,
@@ -22,6 +46,8 @@ def test_vector_fixed_graph():
         vector.fixed_graph("et", dict(data, idx_j=i))
     with pytest.raises(ValueError, match="strictly"):
         vector.fixed_graph("et", dict(data, offsets=data["offsets"] * 1.5))
+    with pytest.raises(ValueError, match="strictly"):
+        vector.fixed_graph("et", dict(data, Ra=torch.zeros_like(data["Ra"])))
     with pytest.raises(ValueError, match="gradients"):
         vector.complete({"output": None})
 
@@ -107,8 +133,11 @@ def test_runner_uses_each_molecule_size():
 def test_release_has_an_ordinary_checked_energy_head(backend):
     from enerzyme.models.mp.recipe import analyze_symmetry, require_symmetry
     from enerzyme.models.layers import EnergyReduceLayer
+    from enerzyme.models.mp.basis.envelope import cosine_multiply_first
 
     net = vector.build("et", backend, release={"atomic_scale": 2.5, "molecular_shift": -1.}).float()
+    assert net.pre_sequence[0].distance_reduction == "vector_norm"
+    assert net.pre_sequence[1].cutoff_fn is cosine_multiply_first
     assert len(net.post_sequence) == 3 and type(net.post_sequence[1]) is EnergyReduceLayer
     assert net.post_sequence[1].atomic_scale.item() == 2.5
     assert net.post_sequence[1].molecular_shift.item() == -1.

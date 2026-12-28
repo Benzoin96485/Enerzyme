@@ -34,7 +34,7 @@ def build_layer(layer: Callable, layer_params: Dict[str, Any], build_params: Dic
 
 # Adding only execution settings to a preset must keep its physical defaults.
 _EXECUTION_SETTINGS = frozenset({
-    "block_backend", "fuse_layers", "e3nn_codegen", "cuda_force_inference", "precision_spans",
+    "block_backend", "fuse_layers", "e3nn_codegen", "cuda_force_inference", "precision_spans", "distance_reduction",
 })
 
 
@@ -60,12 +60,9 @@ def build_model(
     if layer_params is None:
         layer_params = default_layer_params
         if preset == "recipe" and isinstance(build_params.get("recipe"), dict):
-            from .presets.recipe import default_layers
+            from .presets.recipe import pipeline_layers
 
-            layer_params = default_layers({
-                "channels": build_params["dim_embedding"], "num_rbf": build_params["num_rbf"],
-                "cutoff": build_params["cutoff_sr"], **build_params["recipe"],
-            })
+            layer_params = pipeline_layers(build_params)
     codegen = build_params.get("e3nn_codegen", "default")
     if codegen not in ("default", "dual", "fx"):
         raise ValueError("e3nn_codegen must be 'default', 'dual' or 'fx'")
@@ -176,6 +173,15 @@ def _build_layers(Core, layer_params, build_params, verbose, preset=None):
 
     if hasattr(core, "build"):
         core.build(built_layers)
+        if "distance_reduction" in build_params:
+            # Some Cores insert their own radius prefix. Explicit layers
+            # received this setting through build_layer, with local precedence.
+            distances = [m for m in getattr(core, "pre_sequence", ()) if isinstance(m, Layers.DistanceLayer)]
+            if not distances:
+                raise ValueError("distance_reduction requires a Distance layer before the Core")
+            if not any(isinstance(m, Layers.DistanceLayer) for m in built_layers[:built_layers.index(core)]):
+                for layer in distances:
+                    layer._set_reduction(build_params["distance_reduction"])
         if precision_spans is not None:
             from .mp.precision_core import bind_precision_spans
             bind_precision_spans(core, precision_spans)

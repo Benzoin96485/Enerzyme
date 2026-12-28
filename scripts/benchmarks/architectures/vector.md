@@ -114,20 +114,41 @@ removes the same $m$ from the predictor and from the rounded label before
 the loss. This preserves the mathematical residual. In FP32 the spacing
 near $m$ is 0.03125 kcal/mol.
 
-We ran the same 14 batches (eight single frames, four batches of eight
-and two of 32) on PyTorch 2.5.1 and 2.13. Each FP64 cross-implementation
-test passed at $10^{-8}$ with either energy convention. In FP32 the two
-implementations agreed on energy and force at $10^{-4}$. The table counts
-batches exceeding $10^{-4}$ on a parameter gradient component, using
-$|g-g_{\rm ref}|/(1+|g_{\rm ref}|)$. Each cell covers 28 comparisons
-on the same device. The two stacks reuse the same data.
+### Keeping the geometry and label convention fixed
 
-| Device and energy | FP32 recipe vs publisher | Publisher vs own FP64 | Recipe vs own FP64 |
-| --- | ---: | ---: | ---: |
-| CPU absolute | 13 | 28 | 28 |
-| CPU centered | 12 | 16 | 18 |
-| V100 absolute | 0 | 28 | 28 |
-| V100 centered | 0 | 20 | 20 |
+For the released checkpoint, both the native and recipe adapters request
+`distance_reduction="vector_norm"` and `cutoff_fn="cosine_multiply_first"`.
+Other presets retain their defaults. The [two arithmetic orders](../../../docs/user_guide/models/math/layers.rst)
+evaluate the same smooth length $d=\sqrt{v^\mathsf Tv+3\epsilon^2}$
+and cosine window. For $u=\|v\|_2$ and $d\ge 10^{-6}$ evaluate
+$u+3\epsilon^2/(u+d)$ so the leading term uses a three-component norm.
+Near contact use a single regularized norm. The fixed-graph benchmark
+rejects coincident atoms and edges whose membership differs at 5 Å.
+
+Compare the same 14 deterministic batches (eight single frames, four
+batches of eight and two of 32) on PyTorch 2.5.1 and 2.13. Each FP64
+cross-implementation test passed at $10^{-8}$ with either energy
+convention. In FP32 both implementations agreed on energies and forces
+at $10^{-4}$. The table counts batches exceeding $10^{-4}$ on any
+parameter gradient component, using $|g-g_{\rm ref}|/(1+|g_{\rm ref}|)$.
+Each cell covers the same 14 batches on two software stacks. The first
+two columns compare with the FP32 publisher before and after changing
+arithmetic. The last two use each implementation's own FP64 result.
+
+| Device and energy | Original order | Aligned order | Publisher vs own FP64 | Aligned vs own FP64 |
+| --- | ---: | ---: | ---: | ---: |
+| CPU absolute | 13 | 0 | 28 | 28 |
+| CPU centered | 12 | 0 | 16 | 16 |
+| V100 absolute | 0 | 0 | 28 | 28 |
+| V100 centered | 0 | 0 | 20 | 20 |
+
+The largest aligned FP32 gradient errors against the publisher were
+$4.41\times10^{-5}$ or smaller on CPU and $6.44\times10^{-5}$ or
+smaller on V100. A first attempt took the norm of $(\epsilon,\epsilon,
+\epsilon,v_x,v_y,v_z)$. It passed both CPU stacks but failed 6/14 batches
+for **each** energy origin on V100 under 2.5.1. Padding can change the
+summation tree. Use these results only for the specified deterministic
+graph and precision. Recheck after changes to training or execution.
 
 This is one reason to check both implementations against a wider
 reference. On the V100, at the worst component of every absolute-energy
@@ -160,7 +181,7 @@ At the finest scale the MD17 force gaps were 0.0935 and 0.1020 kcal/(mol Å).
 The two selected NVE events reached $|J_E|=0.09421$ kcal/mol and a maximum
 force component gap of 0.16889 kcal/(mol Å), respectively. Across all 48
 positions the FP64 publisher and port agreed exactly on energy, and their
-largest force difference was below $3.72\times10^{-13}$ kcal/(mol Å).
+largest force difference was below $6.4\times10^{-14}$ kcal/(mol Å) on the two CPU stacks.
 Enabling the window on both sides reduced all four finest force gaps below
 $4.53\times10^{-7}$ kcal/(mol Å). That intervention changes the predictor.
 These four events do not estimate the jump frequency on a new trajectory.

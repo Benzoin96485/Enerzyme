@@ -253,7 +253,7 @@
     "window_exponent": {"$ref": "#/$defs/count"},
     "window_cutoff": {"$ref": "#/$defs/positive"},
     "window_input": {"enum": ["edge_envelope_weight", "cutoff_values_sr"]},
-    "window_kind": {"enum": ["cosine", "squared_cosine", "phys", "polynomial", "polynomial_p5", "bump", "smooth", "xplor", "exponential", "facto"]},
+    "window_kind": {"enum": ["cosine", "cosine_multiply_first", "squared_cosine", "phys", "polynomial", "polynomial_p5", "bump", "smooth", "xplor", "exponential", "facto"]},
     "sphc": {
       "type": "object", "additionalProperties": false, "required": ["degrees", "edge_sign", "init"],
       "properties": {

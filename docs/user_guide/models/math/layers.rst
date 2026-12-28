@@ -27,6 +27,33 @@ opposite sides of a strict cutoff. The blocked molecular Coulomb, D3 and
 D4 paths use the same length. Floating-point rounding near the cutoff
 can still change graph membership.
 
+By default ``distance_reduction`` is ``sum_squares``. To match the
+order of a three-component norm in a trained reference, set
+``distance_reduction: vector_norm`` in ``build_params`` or on a
+pre-Core ``Distance`` layer. A local setting takes precedence. Let
+:math:`u=\lVert v\rVert_2` and
+:math:`d=\lVert(v,\sqrt{3}\epsilon)\rVert_2`. The alternative computes
+
+.. math::
+
+   r=\begin{cases}
+     d & d<10^{-6},\\
+     u+3\epsilon^2/(d+u)& d\geq 10^{-6}.
+   \end{cases}
+
+Both branches equal :math:`d` because
+:math:`(d-u)(d+u)=3\epsilon^2`. Above the threshold the correction is
+smaller than one FP64 spacing. This keeps the order used by the
+three-component reduction. Below it, the implementation substitutes
+a safe nonzero vector **before** evaluating the unused :math:`u`.
+Differentiating a bare norm at zero would spoil higher derivatives.
+For example, with :math:`q=v/d` the gradient and Hessian of either
+branch are :math:`q` and :math:`(I-qq^\mathsf T)/d`.
+
+Changing reduction order requires fresh calibration. For a fixed-graph
+comparison check that all implementations keep the same edges. Neither
+arithmetic choice changes which paths are multiplied by a cutoff.
+
 ``RadiusGraphLayer`` constructs a list from the positions.
 ``RangeSeparationLayer`` selects the short-range rows and retains long-range
 information when requested. A radius filter cannot recover a missing
@@ -50,7 +77,17 @@ are one below onset and zero at and above cutoff. For :math:`0<t<1`,
    \end{aligned}
 
 ``xplor`` uses :math:`s=(r^2-a^2)/(c^2-a^2)` and :math:`(1-s)^2(1+2s)` in the
-switch interval. The ``exponential`` gate uses :math:`a>0` as a smoothing
+switch interval.
+
+The ``cosine_multiply_first`` option computes the interior angle as
+:math:`\pi(r-a)/(c-a)`, multiplying before division. The default
+``cosine`` divides first. Both return one at the onset and zero at
+the cutoff, with zero first derivative at both ends. Choose the order
+using the source model and validate the force loss in the target
+precision. It is available as a ``cutoff_fn``, an ``EdgeEnvelope``
+``kind`` or a recipe ``window_kind``.
+
+The ``exponential`` gate uses :math:`a>0` as a smoothing
 distance, evaluating :math:`\exp[-\exp(20(r-a)/a)]` below :math:`c` and zero beyond.
 
 For polynomial envelopes define

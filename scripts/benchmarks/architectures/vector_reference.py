@@ -48,7 +48,9 @@ def build(name, backend="recipe", *, release=None):
     if name == "visnet":
         params["max_Za"] = 99  # upstream max_z is a table length
     elif release is not None:
-        params["max_Za"] = 99
+        # The trained network is sensitive to very small changes in the
+        # distance and cosine arguments. Keep the regularized contact limit.
+        params.update(max_Za=99, distance_reduction="vector_norm", cutoff_fn="cosine_multiply_first")
         core, = (x for x in layers if x["name"] == "Core")
         core["params"].update(neighbor_embedding=False, vector_cutoff=False)
         reducer, = (x for x in layers if x["name"] == "EnergyReduce")
@@ -166,8 +168,14 @@ def fixed_graph(name, batch):
     delta = x[j] - x[i]
     if shifts is not None:
         delta = delta + shifts
-    distance = radial_distance(delta)
-    if not ((distance > 0) & (distance < 5.)).all():
+    # The upstream 3D norm is singular at a coincident pair. In addition,
+    # one last bit at the cutoff can change membership in the internal
+    # range filter even when both implementations receive the same rows.
+    raw = torch.linalg.vector_norm(delta, dim=-1)
+    inside = (raw > 0) & (raw < 5.) & (radial_distance(delta) < 5.)
+    if name == "et":
+        inside &= radial_distance(delta, "vector_norm") < 5.
+    if not inside.all():
         raise ValueError("Both models require nonsingular edges strictly inside 5 Å.")
     keys = (i, j) if shifts is None else (i, j, *shifts.T)
     order = np.lexsort(tuple(v.cpu().numpy() for v in reversed(keys)))

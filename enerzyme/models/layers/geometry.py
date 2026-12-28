@@ -12,13 +12,26 @@ from ..mp.basis.envelope import CUTOFF_KEY_TYPE, CUTOFF_REGISTER, Envelope
 _CAPTURE_ROWS = ContextVar("captured_short_range_rows", default=None)
 
 
-def radial_distance(displacement: Tensor) -> Tensor:
+def radial_distance(displacement: Tensor, reduction: str = "sum_squares") -> Tensor:
     """Smooth Cartesian length with the historical contact value sqrt(3) * 1e-15.
 
     A fixed offset on each coordinate selects a direction and can split
     opposite edges at a strict cutoff. Regularize the squared length instead.
     """
     work = displacement.float() if displacement.dtype in (torch.float16, torch.bfloat16) else displacement
+    if reduction == "vector_norm":
+        # A padded reduction can round differently from a length taken
+        # over three Cartesian lanes. Recover that order via
+        # d = r + 3e-30 / (d + r) for d² = r² + 3e-30. Both branches
+        # compute the same function. Near contact use a single lifted
+        # norm, masking *before* the singular unregularized operation.
+        lifted = torch.nn.functional.pad(work, (0, 1), value=math.sqrt(3e-30))
+        d = torch.linalg.vector_norm(lifted, dim=-1)
+        near = d < 1e-6  # Beyond this the correction is below one FP64 ulp.
+        r = torch.linalg.vector_norm(torch.where(near.unsqueeze(-1), 1., work), dim=-1)
+        return torch.where(near, d, r + 3e-30 / (d + r)).to(displacement.dtype)
+    if reduction != "sum_squares":
+        raise ValueError("Unknown distance reduction")
     return (work.square().sum(dim=-1) + 3e-30).sqrt().to(displacement.dtype)
 
 
@@ -38,9 +51,23 @@ class DistanceLayer(BaseFFLayer):
     '''
     Compute the distance between atoms
     '''
-    def __init__(self) -> None:
+    # The class default also covers previously serialized distance layers.
+    distance_reduction = "sum_squares"
+
+    def __init__(self, distance_reduction: Literal["sum_squares", "vector_norm"] = "sum_squares") -> None:
         super().__init__(input_fields={"Ra", "idx_i", "idx_j", "offsets"}, output_fields={"Dij", "vij"})
         self._with_vector = False
+        self._set_reduction(distance_reduction)
+
+    def _set_reduction(self, reduction: str) -> None:
+        """Construction only, before compilation or calibration."""
+        if reduction not in ("sum_squares", "vector_norm"):
+            raise ValueError("distance_reduction must be 'sum_squares' or 'vector_norm'")
+        if reduction == "sum_squares":
+            # Keep the option digest of existing default configurations.
+            vars(self).pop("distance_reduction", None)
+        else:
+            self.distance_reduction = reduction
 
     def with_vector_on(self, vij_name: str="vij") -> None:
         self._with_vector = True
@@ -83,9 +110,9 @@ class DistanceLayer(BaseFFLayer):
         # Promote both operands before a CUDA autocast subtraction.
         if vij.dtype in (torch.float16, torch.bfloat16) and vij.is_cuda and torch.is_autocast_enabled():
             work = Rj.float() - Ri.float()
-            distance = radial_distance(work if offsets is None else work + offsets.float())
+            distance = radial_distance(work if offsets is None else work + offsets.float(), self.distance_reduction)
         else:
-            distance = radial_distance(vij)
+            distance = radial_distance(vij, self.distance_reduction)
         return {"Dij": distance, "vij": vij} if self._with_vector else {"Dij": distance}
 
 

@@ -20,6 +20,7 @@ _POWERS = {
     "bessel_root": 1,
     "smooth_bessel": 3,
     "cosine": 2,
+    "cosine_multiply_first": 2,
     "xplor": 2,
     "squared_cosine": 4,
     "exponential": 0,

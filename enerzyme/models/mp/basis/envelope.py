@@ -154,6 +154,19 @@ def cosine_transition(x: Tensor, cutoff: float, cuton: float = 0) -> Tensor:
     return torch.where(t > 0, torch.where(t < 1, value, 0.), 1.)
 
 
+def cosine_multiply_first(x: Tensor, cutoff: float, cuton: float = 0) -> Tensor:
+    r"""Evaluate the same cosine with :math:`\pi(r-r_0)` formed before division.
+
+    Keep the endpoint branches of :func:`cosine_transition`. The order
+    matters for matching trained models at a fixed working precision.
+    """
+    delta = x - cuton
+    width = cutoff - cuton
+    inside = (delta > 0) & (delta < width)
+    angle = torch.where(inside, delta, 0.) * torch.pi / width
+    return torch.where(delta < width, 0.5 * (torch.cos(angle) + 1.0), 0.)
+
+
 def exponential_switch(
     distance: Tensor, cutoff: float, cuton: float = 0.0, decay: float = 20.0
 ) -> Tensor:
@@ -284,6 +297,7 @@ CUTOFF_REGISTER = {
     "bump": bump_transition,
     "smooth": smooth_transition,
     "cosine": cosine_transition,
+    "cosine_multiply_first": cosine_multiply_first,
     "squared_cosine": squared_cosine_window,
     "xplor": xplor_transition,
     "exponential": exponential_switch,
@@ -291,7 +305,7 @@ CUTOFF_REGISTER = {
 }
 CUTOFF_KEY_TYPE = Literal[
     "polynomial", "phys", "bump", "smooth", "cosine", "xplor", "exponential",
-    "nequip", "facto", "polynomial_p5", "squared_cosine",
+    "nequip", "facto", "polynomial_p5", "squared_cosine", "cosine_multiply_first",
 ]
 
 

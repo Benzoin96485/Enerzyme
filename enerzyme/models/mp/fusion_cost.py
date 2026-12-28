@@ -232,6 +232,20 @@ def program_signature(model):
         schedule=getattr(model, "schedule", ()),
         recipe=getattr(model, "recipe_plan", None),
     )
+    # A different arithmetic schedule can change force targets even when
+    # the mathematical function and the checkpoint are the same.
+    from ..layers.geometry import DistanceLayer
+    from .basis.envelope import Envelope, cosine_multiply_first
+
+    geometry = []
+    for path, m in model.named_modules():
+        if isinstance(m, DistanceLayer) and m.distance_reduction != "sum_squares":
+            geometry.append((path, m.distance_reduction, "rational"))
+        if (getattr(m, "cutoff_fn", None) is cosine_multiply_first
+                or isinstance(m, Envelope) and m.kind == "cosine_multiply_first"):
+            geometry.append((path, "cosine_multiply_first"))
+    if geometry:
+        signature["geometry"] = geometry
     partitions = [name for name, m in model.named_modules() if getattr(m, "_partitioned_linear", False)]
     if partitions:
         signature["linear_partitions"] = partitions

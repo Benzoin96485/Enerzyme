@@ -58,6 +58,14 @@ def _standalone_params(spec, **options):
                 cutoff_sr=spec["cutoff"], **options, recipe=spec)
 
 
+def pipeline_layers(params):
+    """Expand a potentially dimensionless inline recipe as the model builder does."""
+    return default_layers({
+        "channels": params["dim_embedding"], "num_rbf": params["num_rbf"],
+        "cutoff": params["cutoff_sr"], **params["recipe"],
+    })
+
+
 def default_layers(spec):
     """Adapt the default energy pipeline to an inline or standalone recipe."""
     from ..mp.recipe import check_recipe
