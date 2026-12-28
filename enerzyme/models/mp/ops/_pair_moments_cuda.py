@@ -11,6 +11,7 @@ from torch.autograd.function import once_differentiable
 import triton
 import triton.language as tl
 
+from .cartesian_messages import _frozen_vjp, projected_moments
 from .triton_support import resolve_neg
 
 
@@ -291,6 +292,13 @@ class PairMoments(torch.autograd.Function):
     @once_differentiable
     def backward(ctx, *grads):
         g = ctx.graph
+        if torch.are_deterministic_algorithms_enabled():
+            torsion, shells, _, _, _, triple, _ = ctx.opts
+
+            def moments(*fields):
+                return projected_moments(g, *fields, torsion, shells, triple)
+
+            return *_frozen_vjp(ctx, moments, grads), None, None, None, None
         v, q, bn, b, u = resolve_neg(*ctx.saved_tensors, contiguous=True)
         result = (
             torch.zeros_like(v),

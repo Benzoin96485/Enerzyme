@@ -10,6 +10,18 @@ def cat(fields):
     return torch.cat(fields, dim=-1)
 
 
+def _frozen_vjp(ctx, fn, grads, *, skip=0):
+    """Reconstruct a first derivative if determinism changed after the frozen forward."""
+    from ..nn.guards import recompute_vjp
+
+    # Layout copies inside Function.forward can lose requires_grad. Restore
+    # the original participation of each slot, even for aliased arguments.
+    inputs = tuple(x.detach().requires_grad_(ctx.needs_input_grad[i])
+                   for i, x in enumerate(ctx.saved_tensors, start=skip))
+    with torch.autocast(inputs[0].device.type, enabled=False):
+        return recompute_vjp(fn, inputs, grads)
+
+
 def pair_moments(graph, vectors, quadrupoles, u, t2, b, bn, torsion, shells, triple):
     """Project Cartesian fields on directed pairs.
 
@@ -82,17 +94,21 @@ def cartesian_sum(graph, vector, quad, u, precision, vn, qj_u, b, t2, qj):
             )
         ]
     )
+    return dv, _quadrupole_sum(graph, quad, unit, vn, b, t2, qj)
+
+
+def _quadrupole_sum(graph, quad, unit, vn, b, t2, qj):
+    eq, db = qj.size(-1), b.size(-1)
     gh, gn, gv, gb = quad.split((eq, eq, eq, db), -1)
     vu = graph.sum(vn[:, :, :eq].unsqueeze(2) * (unit * gv[:, None]).unsqueeze(1))
     bu = graph.sum(b.unsqueeze(2) * (unit * gb[:, None]).unsqueeze(1))
-    dq = cat(
+    return cat(
         [
             graph.sum(t2 * gh[:, None, None]),
             graph.sum(qj * gn[:, None, None]),
             sym_traceless(cat([vu, bu])),
         ]
     )
-    return dv, dq
 
 
 def _harmonic(u):

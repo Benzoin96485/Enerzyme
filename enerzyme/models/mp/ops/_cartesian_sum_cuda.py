@@ -9,7 +9,9 @@ from torch.autograd.function import once_differentiable
 import triton
 import triton.language as tl
 
+from .cartesian_messages import _frozen_vjp, _harmonic, _quadrupole_sum
 from .csr import FrozenCSR
+from .sites import SitePairs
 from .triton_support import resolve_neg
 
 
@@ -451,8 +453,16 @@ class QuadrupoleSum(torch.autograd.Function):
     @staticmethod
     @once_differentiable
     def backward(ctx, dy):
-        u, q, v, b, gates = resolve_neg(*ctx.saved_tensors, contiguous=True)
         g = ctx.graph
+        if torch.are_deterministic_algorithms_enabled():
+            pairs = SitePairs(g.i, g.j, g.size)
+
+            def quadrupoles(u, q, v, b, gates):
+                return (_quadrupole_sum(pairs, gates, u.unsqueeze(-1), pairs.right(v), b,
+                                        _harmonic(u), pairs.right(q)),)
+
+            return *_frozen_vjp(ctx, quadrupoles, (dy,)), None
+        u, q, v, b, gates = resolve_neg(*ctx.saved_tensors, contiguous=True)
         gradients = (
             torch.empty_like(u),
             torch.zeros_like(q),

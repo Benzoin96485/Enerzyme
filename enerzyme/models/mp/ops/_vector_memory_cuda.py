@@ -10,6 +10,7 @@ from torch.autograd.function import once_differentiable
 import triton
 import triton.language as tl
 
+from .cartesian_messages import _frozen_vjp, polar_update
 from .triton_support import resolve_neg, row_input
 
 
@@ -143,10 +144,17 @@ class VectorMemory(torch.autograd.Function):
     @staticmethod
     @once_differentiable
     def backward(ctx, dy):
+        graph = ctx.graph
+        if torch.are_deterministic_algorithms_enabled():
+            # The residual b has the identity pullback. No need to save it.
+            def update(gates, env, u, left, right, qi, qj, weight):
+                return (polar_update(dy.new_zeros(()).expand_as(dy), gates, env, u, graph.left(left),
+                                     graph.right(right), qi, qj, lambda v: torch.nn.functional.linear(v, weight)),)
+
+            return dy, *_frozen_vjp(ctx, update, (dy,), skip=1), None
         gates, *fields = ctx.saved_tensors
         gates = row_input(gates)
         env, u, left, right, qi, qj, weight = resolve_neg(*fields, contiguous=True)
-        graph = ctx.graph
         n = len(graph.i)
         dg, de, du = gates.new_empty(gates.shape), torch.empty_like(env), torch.empty_like(u)
         dl, dr, dq = torch.zeros_like(left), torch.zeros_like(right), torch.zeros_like(qi)
