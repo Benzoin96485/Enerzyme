@@ -852,6 +852,17 @@ def test_calibration_payback_uses_matched_step_means_and_fallbacks():
     assert mix["selected_saving_ms"] == 15. and mix["fallback_saving_ms"] == -1. / 3
     assert mix["setup_ms_per_call"] == 2.5
     assert mix["equal_cost_fraction"] == pytest.approx((2.5 + 1. / 3) / (15. + 1. / 3))
+    # A YAML file can already install the profile supplied again to assess.
+    deployed = dict(weights, dispatch_sha256="active")
+    before = dict(report, model=deployed)
+    policy = dict(candidate["fusion_policy"], before_install=dict(options_sha256="source", dispatch_sha256="active"))
+    after = dict(candidate, model=deployed, fusion_policy=policy)
+    repeated = _paired_cost(before, after)
+    assert repeated["selected_warmups"] == 1 and repeated["candidate_mean_ms"] == 9.
+    assert "already" in repeated["calibration_payback"]["reason"] and "selection_mix" not in repeated
+    after["model"] = dict(weights, dispatch_sha256="new")
+    assert _paired_cost(before, after) == cost
+
     # A missing observation cannot be counted as an unselected call.
     probe = rows[-1].pop("fusion_warmup")
     gap = _paired_cost(report, candidate)

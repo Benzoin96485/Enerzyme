@@ -1638,6 +1638,8 @@ def _paired_cost(baseline, candidate):
                                                 for k in ("program_sha256", "tensors_sha256"))
             or policy["before_install"] != {k: a.get(k) for k in ("options_sha256", "dispatch_sha256")}):
         payback = dict(reason="need the same model before installing this profile")
+    elif a.get("dispatch_sha256") and a["dispatch_sha256"] == b.get("dispatch_sha256"):
+        payback = dict(reason="the baseline already uses this policy")
     elif policy.get("same_source") is not True:
         payback = dict(reason="missing or different calibration model options")
     elif policy.get("request_changes") != []:

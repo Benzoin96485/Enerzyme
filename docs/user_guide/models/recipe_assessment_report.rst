@@ -278,6 +278,9 @@ covering 5 of the 12 frames, the two estimates of :math:`S_N` were
 
 The report gives a reason when it cannot estimate payback, including
 a changed model, missing setup time, no selection or no mean saving.
+If the baseline already installs the same policy, the comparison still
+shows measured times and selection counts. Use this pair to gauge noise.
+It cannot tell you how long installation takes to pay for itself.
 A profile can match the model and the ordered inputs but cover a
 different backward pass. For instance, a loss on energy alone tests
 :math:`\partial E/\partial\theta`. A force loss also needs
