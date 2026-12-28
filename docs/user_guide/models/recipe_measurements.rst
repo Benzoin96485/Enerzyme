@@ -111,9 +111,12 @@ Input fields and metric definitions
   test. The check expects each directed pair strictly inside the first
   cutoff once. It counts interior neighbors before rebuilding a sparse
   reference list. Missing or repeated rows leave ``input_pair_coverage``
-  open. If you intentionally supplied a restricted graph, the measured
-  errors still describe that graph. External neighbor caps and directed
-  edge readouts have separate contracts. To check the full neighborhood,
+  open. A sparse input also needs a known range. For example, two
+  range selection layers can prevent the checker from identifying a
+  single relevant cutoff. Supply all directed pairs to remove this
+  ambiguity. The measured errors still describe the graph you supplied.
+  External neighbor caps and directed edge readouts have separate
+  contracts. To check the full neighborhood,
   omit ``idx_i``, ``idx_j`` and ``offsets`` and use ``--graph-radius``.
 
   A periodic NPZ uses a fixed ``cell[3,3]`` or one lattice per frame

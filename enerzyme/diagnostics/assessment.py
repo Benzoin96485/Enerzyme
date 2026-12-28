@@ -360,21 +360,21 @@ def _pair_issue(graph, prefix, *, external, radius, unknown, atomic, symmetric, 
         return dict(cutoff=None, reason="unknown periodic pair support or direction")
     if external is not None:
         return
-    if not (symmetric or periodic or radius):
-        if not (atomic and prefix) or _complete_pairs(graph):
-            return
+    molecular = not (symmetric or periodic or radius)
+    if molecular and (not atomic or _complete_pairs(graph)):
+        return
+    if not prefix:
+        return dict(cutoff=None, reason="unknown short-range graph")
+    cutoff = radius if field_only else max(radius, float(prefix[1].cutoff_sr))
+    if molecular:
         # Count strictly interior neighbors before materializing a possibly
         # dense list. Leave cutoff ties and the actual verdict to active().
         from scipy.spatial import cKDTree
 
         tree = cKDTree(graph["Ra"].numpy())
-        cutoff = float(prefix[1].cutoff_sr)
         interior = cutoff * (1 - 8 * np.finfo(float).eps)
         if tree.count_neighbors(tree, interior) - tree.n > len(graph["idx_i"]):
             return dict(cutoff=cutoff, reason="too few directed neighbors inside the short-range cutoff")
-    if not prefix:
-        return dict(cutoff=None, reason="unknown short-range graph")
-    cutoff = radius if field_only else max(radius, float(prefix[1].cutoff_sr))
     x, i, j, offsets = (graph[k].numpy() for k in ("Ra", "idx_i", "idx_j", "offsets"))
 
     def active(i, j, shifts):

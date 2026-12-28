@@ -67,6 +67,29 @@ def test_atomic_readout_on_a_fixed_molecular_graph(monkeypatch):
     assert "input_pair_coverage" in assess(recipe, dataset=omitted, **opts)["missing"]
 
 
+def test_sparse_atomic_input_needs_a_known_range_even_when_translation_passes():
+    import yaml
+    from enerzyme.models.presets.recipe import pipeline_layers
+
+    # A second distance selection leaves these outputs unchanged. It
+    # prevents identifying one cutoff for checking the supplied list.
+    recipe = Path(__file__).resolve().parents[2] / "example/compiler/first_network.yaml"
+    params = dict(dim_embedding=8, num_rbf=4, max_Za=94, cutoff_sr=5., recipe=yaml.safe_load(recipe.read_text()))
+    layers = pipeline_layers(params)
+    layers.insert(0, {"name": "RangeSeparation", "params": {"cutoff_sr": 6.}})
+    field = dict(architecture="recipe", layers=layers, build_params=params)
+    config = {"Modelhub": {"internal_FFs": {"FF01": field}}}
+    graph = dict(Za=[8, 1, 1], Ra=[[0., 0., 0.], [.7, .6, 0.], [-.8, .3, .1]])
+    full = dict(graph, idx_i=[0, 1, 0, 2, 1, 2], idx_j=[1, 0, 2, 0, 2, 1])
+    sparse = dict(graph, idx_i=[0, 1, 0, 2], idx_j=[1, 0, 2, 0])
+    opts = dict(init_seed=11, dtype=torch.float64, limits={"translation_Fa": 1.e-8})
+    assert assess(config, dataset=full, **opts)["status"] == "pass"
+    report = assess(config, dataset=[full, sparse], all_frames=True, **opts)
+    assert report["metrics"]["translation_Fa"] < 1.e-8
+    assert report["status"] == "review" and "input_pair_coverage" in report["missing"]
+    assert report["sample"]["short_pair_issue"] == dict(frame=1, cutoff=None, reason="unknown short-range graph")
+
+
 def test_periodic_self_images_need_opposite_shifts_and_cell_evidence():
     net = _model()
     x = np.array([[0., 0., 0.], [1.2, .5, .1]])
