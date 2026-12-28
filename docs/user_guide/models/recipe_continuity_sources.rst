@@ -56,6 +56,47 @@ mechanism, without establishing a jump for any particular trained model.
 For a numerical probe near a strict cutoff, also check whether the
 :ref:`input format preserves both sides <contact-input-resolution>`.
 
+Trace the actual radial input
+-----------------------------
+
+For a new design, start at the operation that removes a row. Find the
+last gate on **each** path from that row into a surviving feature. The
+gate has to close at the radius of that row set. For instance, if
+:math:`w_R(r)\sim c(R-r)^3` at :math:`R`, a smooth bounded factor
+times :math:`w_R` vanishes with its first two derivatives there. Cutting
+the list at :math:`R'<R` can leave a finite contribution
+:math:`w_R(R')m(R')`. A later bias or normalization can change this
+conclusion. Check where the gate occurs in the actual computation.
+
+* CHGNet uses a separate provider for both legs of its 3 Å angle list.
+  Using the 5 Å pair features to infer the angle window gives the wrong
+  answer. In GemNet-Q the central edge has its own bridge list. An
+  already filtered radial array also needs the correct row ordering.
+  Missing provenance or different filtering keeps the check open.
+* A dropout probability of zero is harmless. With positive probability,
+  evaluation can discharge the dropout check when the entire model
+  is in evaluation mode without hooks. During training, even deleting
+  a zero row can change the masks of surviving rows at a fixed seed.
+  GeoDiT-E illustrates this distinction.
+
+As a control, move O in a C–O–H–H example through one list boundary and
+measure the :doc:`work residual <recipe_inspection>`. With seeds 921, 105
+and 204, both backends and two CPU software stacks, the 36 FP64 tests
+of CHGNet, GemNet-Q and GeoDiT-E at 3, 10 and 6 Å respectively gave at
+most :math:`4.21\times10^{-15}` in model units. Widening **only** the
+CHGNet angle envelope to 4 Å gave :math:`4.74\times10^{-6}` to
+:math:`8.66\times10^{-5}`. All 12 changed controls failed a
+:math:`10^{-8}` limit. These numbers concern one isolated crossing per
+test, with displacements of :math:`8\times10^{-8}` Å on each side.
+They say nothing about collinear torsions or changes to a neighbor cap.
+
+The 64 named defaults are a separate population from the 111 YAML
+files. For each of the native and recipe backends on PyTorch 2.5.1 and
+2.13, 42 met the first-order conditions and 22 had a risk in evaluation
+mode. Of the latter, ten passed the source checks for E(3), permutation
+and force consistency, including rewrite checks where applicable.
+Use both results when deciding what to test next.
+
 Three comparisons where the distinction matters
 ------------------------------------------------
 

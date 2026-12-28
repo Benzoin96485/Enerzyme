@@ -64,6 +64,20 @@ def test_quaternion_frame_recognizes_only_exact_and_widened_canonical_couplings(
     assert "_quadrupole_cg" in str(analyze_symmetry(kept)["unsupported"])
 
 
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_refinement_checks_old_settings_and_rebinds_only_the_checked_grid(backend):
+    from enerzyme.models.preset_source import checked_source
+
+    model = _model("equiformer_v2", backend)
+    owner = model.blocks[0].module.ffn.SO3_grid[2][2]
+    owner.lat_resolution += 1
+    with pytest.raises(ValueError, match="changed after construction"):
+        rebuild_precision_tables(model, quadrature_order=17)
+    owner.lat_resolution -= 1
+    tuned, _ = rebuild_precision_tables(model, quadrature_order=17, preserve_fp64=True)
+    assert checked_source(tuned) == checked_source(model)
+
+
 def test_grid_refinement_never_legitimizes_stale_metadata_or_custom_tables():
     shell = _model("equiformer_v2", "recipe")
     with torch.no_grad():

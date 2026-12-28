@@ -8,7 +8,7 @@ factored out of each edge value. Never specialize to current parameter values.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 
 from .contractions import _PRODUCTS
@@ -546,6 +546,41 @@ def _layers(core):
     return windows, radii, caps
 
 
+def _bound_radials(core, binding, windows):
+    """Use the adapter's actual providers before checking individual leg radii."""
+    from ...layers.rbf import SubgraphRadialLayer
+    from ..basis.fourier_bessel import SphericalBesselRadial
+    from ..fusion import _active, _plain
+    from ..radial_stack import producer
+
+    views = binding["template"].get("edge_views", {})
+    subgraphs = binding.get("subgraph_radials", {})
+    aliases = binding.get("radial_sources") or {}
+    names = getattr(core, "_name_mapping", {})
+    for entry in binding["template"].get("radial_inputs", ()):
+        name = entry["name"]
+        key = "recipe_" + name
+        subgraph = subgraphs.get(name)
+        field = subgraph[0] if subgraph else aliases.get(key)
+        if field is None:
+            continue
+        source = windows.get(field)
+        windows.pop(key, None)
+        layer = producer(getattr(core, "pre_sequence", ()), names.get(field, field))
+        if (layer is None or not _active(core, layer) or not _plain(layer, "get_rbf", "_get_rbf")
+                or layer._name_mapping.get("Dij_sr") != names.get("Dij_sr", "Dij_sr")):
+            continue
+        if subgraph:
+            _, view, repeat_m = subgraph
+            if (type(layer) is SubgraphRadialLayer and type(layer.basis) is SphericalBesselRadial
+                    and _plain(layer.basis) and layer.basis.cutoff == views[view]["cutoff"]
+                    and layer.basis.repeat_m == repeat_m
+                    and layer.basis.angular_dim * layer.basis.num_radial == entry["width"]):
+                windows[key] = ("polynomial_p", layer.basis.cutoff)
+        elif isinstance(source, tuple) and getattr(layer, "num_rbf", None) == entry["width"]:
+            windows[key] = source
+
+
 def _source(core, radii, windows):
     if isinstance(core, dict):
         return core, None, "recipe"
@@ -576,6 +611,8 @@ def _source(core, radii, windows):
             bind_recipe_blocks(shadow, cutoff=min(radii, default=getattr(core, "cutoff_sr", None)))
             binding = shadow.block_recipe
     spec = binding.get("template")
+    if spec:
+        _bound_radials(core, binding, windows)
     if spec and binding.get("missing_window") == "ones":
         field = spec.get("window_input")
         if field in windows and windows[field] is None:
@@ -854,11 +891,15 @@ def _propagate_update(op, updates):
             updates[op.name] = _Fact(0, "affine_bias", (op.name,))
 
 
-def _block(program, carry, inputs, radii, record, region, spec, views):
+def _block(program, carry, inputs, radii, record, region, spec, views, evaluation=False):
     updates = {}
     bounds = dict(spec.get("site_bounds", {}))
     values = {**carry, **inputs}
     for op in program.ops:
+        if op.kind == "dropout" and (evaluation or op.literal["p"] == 0):
+            # Evaluation is the identity. In training a changed row count may
+            # instead resample masks on surviving rows.
+            op = replace(op, kind="scale", literal=1.0)
         _propagate_update(op, updates)
         domains = [program.ports[k].domain for k in op.inputs]
         if (
@@ -1180,6 +1221,11 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
         triplet_cutoff = spec.get("triplets", {}).get("cutoff", cutoff)
         if "multipoles" in spec:
             field_radius, field = _field_boundary(model, spec["multipoles"], external_cutoff)
+        evaluation = False
+        if hasattr(model, "modules") and any(op.kind == "dropout" for p in programs.values() for op in p.ops):
+            from ..nn.guards import has_hooks
+
+            evaluation = not any(m.training or has_hooks(m) for m in model.modules())
         for step, block in enumerate(spec["schedule"] * (repeats or 1)):
             program = programs[block]
             boundary = min(cutoff, program.cutoff or cutoff)
@@ -1214,6 +1260,7 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
                     region,
                     spec,
                     views,
+                    evaluation,
                 )
 
             for region, radius in regions:

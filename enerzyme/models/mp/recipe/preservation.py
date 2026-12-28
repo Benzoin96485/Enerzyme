@@ -808,13 +808,18 @@ def _bound_paths(source, target, paths, actual):
 
 
 def _bound_blocks(core):
-    from ...preset_source import checked_source
+    from ...preset_source import checked_source, matches_settings
 
-    preset, backend, _ = checked_source(core)
+    preset, backend, _ = checked_source(core, check_settings=False)
     binding = core.block_recipe
     _require(backend == "recipe" and binding["preset"] == preset and _same(core.schedule, binding["schedule"]),
              "Preset, backend or schedule differs from the binding.")
-    return _check_regions(core)
+    # Preserve the local failure site when the checked region can
+    # identify a changed provider or activation more precisely.
+    result = _check_regions(core)
+    if result["status"] == "certified":
+        _require(matches_settings(core), "Named Core settings changed after construction.")
+    return result
 
 
 def _check_regions(core):

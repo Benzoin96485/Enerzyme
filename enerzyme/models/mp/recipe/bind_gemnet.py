@@ -308,7 +308,14 @@ def bind(core, cutoff, name):
         blocks[key] = dict(ops=ops, returns=features)
     spec.update(blocks=blocks, schedule=list(blocks))
     bind_interactions(core, name, spec, ports, bindings, seed=seed, head=head)
-    if oc:
+    if not oc:
+        # Native strict subgraphs supply the same rows as the named views.
+        providers = {"circular_radial": ("triplet_rbf", "main", False)}
+        if "bridge" in spec["edge_views"]:
+            providers.update(central_radial=("central_rbf", "bridge", False),
+                             spherical_radial=("spherical_rbf", "main", True))
+        core.block_recipe["subgraph_radials"] = providers
+    else:
         # The MD guard checks the module tree, including the stateless FX graphs.
         core.embed._md_module_types = tuple(type(m) for m in core.embed._tile_modules(core.blocks))
     core._joint_cpu_force_inference = True

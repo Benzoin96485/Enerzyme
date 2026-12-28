@@ -36,19 +36,28 @@ def _model(name="painn", backend="inline", **options):
     return build_model(preset, layers, params, verbose=0).double()
 
 
-def test_local_precision_preserves_scalar_projection_contract():
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_local_precision_preserves_scalar_projection_contract(backend):
+    from enerzyme.models.mp.fusion import compile_layers
     from enerzyme.models.mp.precision_core import _WideProjection, core_regions
+    from enerzyme.models.mp.recipe import analyze_rewrites, explain_continuity
 
-    net = _model("schnet", "native").float().eval()
+    net = _model("schnet", backend).float().eval()
     span = next(r for r in core_regions(net) if r.projection and r.projection.endswith("message.pre"))
     span.install(net)
     require_symmetry(analyze_symmetry(net), "E(3)", "permutation")
+
+    assert explain_continuity(net)["status"] == "guarded"
+    compile_layers(net)
+    assert analyze_rewrites(net, layers=net.layer_plan)["status"] == "certified"
+    compile_layers(net, enabled=False)
 
     class OtherProjection(_WideProjection):
         def forward(self, x):
             return super().forward(x).roll(1, 0)
 
     net.set_submodule(span.projection, OtherProjection(net.get_submodule(span.projection)))
+    assert explain_continuity(net)["status"] == "unknown"
     with pytest.raises(ValueError, match="Unverified scalar filter"):
         require_symmetry(analyze_symmetry(net), "permutation")
 

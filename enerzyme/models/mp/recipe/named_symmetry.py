@@ -60,10 +60,8 @@ def _adapter_view(core, *, check_settings=True):
     return projected, preset, backend, cutoff
 
 
-def specialize(core):
-    # analyze_model checks settings after the specific wiring rules, so
-    # it can name the changed physical operator or feature assignment.
-    projected, preset, backend, cutoff = _adapter_view(core, check_settings=False)
+def specialize(core, *, check_settings=True):
+    projected, preset, backend, cutoff = _adapter_view(core, check_settings=check_settings)
     binding = projected.block_recipe
     spec = binding["template"]
     if preset == "xpainn":

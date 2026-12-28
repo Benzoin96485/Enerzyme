@@ -12,7 +12,9 @@ def _settings(module):
     # Keep public configuration, including function-valued activations.
     # Do not run arbitrary callables, access properties or copy parameters.
     for key, value in vars(module).items():
-        if key.startswith("_") or key == "training":
+        # The execution policy can independently widen floating-point
+        # reductions without changing the real-arithmetic source.
+        if key.startswith("_") or key in ("training", "preserve_fp64"):
             continue
         if type(value) in (str, bool, float, int):
             yield key, value
@@ -37,13 +39,23 @@ def _modules(core):
 def _signature(core):
     # A bias added to an otherwise identical map can reopen a closed gate.
     # Check presence, not trainability, device or weight values.
-    modules = tuple(
-        (prefix, name, type(m).__module__, type(m).__qualname__,
-         tuple(k for k, p in m._parameters.items() if p is not None))
-        for prefix, name, m in _modules(core)
-    )
+    aliases = {}
+    if getattr(core, "precision_spans", ()):
+        from torch.nn import Linear
+
+        from .mp.precision_core import _WideProjection
+
+        # Local widening preserves the affine map. program_signature
+        # still identifies its particular arithmetic for calibration.
+        aliases[_WideProjection] = Linear
+
+    modules = []
+    for prefix, name, m in _modules(core):
+        cls = aliases.get(type(m), type(m))
+        parameters = tuple(k for k, p in m._parameters.items() if p is not None)
+        modules.append((prefix, name, cls.__module__, cls.__qualname__, parameters))
     key = (type(core).__qualname__, getattr(core, "architecture", None), tuple(core.schedule),
-           getattr(core, "requires", None), modules, getattr(core, "block_recipe", None))
+           getattr(core, "requires", None), tuple(modules), getattr(core, "block_recipe", None))
     return sha256(repr(key).encode()).digest()
 
 

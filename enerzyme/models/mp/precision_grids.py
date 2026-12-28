@@ -142,18 +142,20 @@ def _apply(model, order):
             layer.grid_resolution_list = list(resized[layer.so3_grid])
     if not binding:
         model.recipe_spec = updated
-    elif hasattr(model, "block_recipe"):
-        # Rebind only after validating both the original and the refined
-        # live tables. An unrelated edit to the source must still fail.
+    else:
+        # specialize() checked the original settings before any table
+        # changed. Validate the structure again and record the new grid
+        # settings only after the typed interfaces agree.
         from ..preset_source import checked_source, record_source
 
-        preset, _, cutoff = checked_source(model)
-        model.block_recipe["template"] = updated
+        preset, backend, cutoff = checked_source(model, check_settings=False)
+        if backend == "recipe":
+            model.block_recipe["template"] = updated
+        else:
+            _, actual, _ = specialize(model, check_settings=False)
+            if check_recipe(actual)[1] != new:
+                raise ValueError("Refined native tables do not match the new recipe.")
         record_source(model, preset, cutoff)
-    else:
-        _, actual, _ = specialize(model)
-        if check_recipe(actual)[1] != new:
-            raise ValueError("Refined native tables do not match the new recipe.")
     return changes
 
 

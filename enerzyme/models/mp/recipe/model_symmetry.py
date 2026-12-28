@@ -941,18 +941,15 @@ class _Pipeline:
         def radial(basis):
             field = "recipe_" + basis
             if self.binding is not None:
-                if self.named["preset"] in ("gemnet", "gemnet-q"):
-                    # These providers have distinct native output roles.
-                    subgraph = {"circular_radial": "triplet_rbf", "central_radial": "central_rbf",
-                                "spherical_radial": "spherical_rbf"}
-                    if basis in subgraph:
-                        key = read(subgraph[basis])
-                        view = "bridge" if basis == "central_radial" else "main"
-                        options = self.values[key].get("literal", {})
-                        _expect(options.get("cutoff") == self.spec["edge_views"][view]["cutoff"]
-                                and options.get("repeat_m") == (basis == "spherical_radial"),
-                                f"{basis} must follow the strict {view} cutoff and magnetic layout.")
-                        return key
+                subgraph = self.binding.get("subgraph_radials", {}).get(basis)
+                if subgraph:
+                    source, view, repeat_m = subgraph
+                    key = read(source)
+                    options = self.values[key].get("literal", {})
+                    _expect(options.get("cutoff") == self.spec["edge_views"][view]["cutoff"]
+                            and options.get("repeat_m") == repeat_m,
+                            f"{basis} must follow the strict {view} cutoff and magnetic layout.")
+                    return key
                 field = self.binding.get("radial_sources", {}).get(field, field)
             return self.read(self.core, field, "Core", expected="rbf")
 
@@ -1482,7 +1479,9 @@ def _named_pipeline(core, **options):
     _expect(len({core._name_mapping[k] for k in core._output_fields}) == len(core._output_fields),
             "Multiple Core outputs write the same field.")
     try:
-        binding, spec, info = specialize(core)
+        # Check settings after the wiring rules, which can usually name
+        # a stale physical operator or feature assignment.
+        binding, spec, info = specialize(core, check_settings=False)
         if "spin_grid" in spec:
             from .spin import request
 
@@ -1520,7 +1519,12 @@ def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=Fa
 
             from ...preset_source import matches_settings
 
-            _expect(matches_settings(core), "Named Core settings changed after construction.")
+            if not matches_settings(core):
+                # Native adapters can specialize a freshly changed option
+                # (e.g. stochastic clusters) into a conditional source.
+                diagnostic = next((d for v in report["outputs"].values() for d in v.get("diagnostics", ())), None)
+                detail = f" Live source at {diagnostic['location']}: {diagnostic['reason']}" if diagnostic else ""
+                raise _Unsupported(f"Named Core settings changed after construction.{detail}")
         else:
             report = _Pipeline(core, _core_source(core), stress=stress, spherical_radius=spherical_radius,
                                bound_spherical_products=bound_spherical_products).run(sites=sites)

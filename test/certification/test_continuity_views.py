@@ -238,3 +238,48 @@ def test_empty_role_branch_checks_the_last_map(name):
         assert result["calibration"]["summary"][-1]["max_jump"] < 1e-10
         with pytest.raises(ValueError, match="oxygen"):
             calibrate_continuity(model, moves(5.0), atomic_numbers=[6, 8, 1, 1], hoh_o_mask=[1, 0, 0, 0])
+
+
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+@pytest.mark.parametrize("name", ["chgnet", "gemnet-q", "geodite"])
+def test_live_view_providers_and_inactive_dropout(name, backend):
+    from enerzyme.certification.inputs import load_model
+
+    model = load_model(name, init_seed=921, block_backend=backend)
+    report = explain_continuity(model, order=2)
+    assert report["status"] == "guarded"
+    assert min(c["power"] for c in report["checks"]) == 3
+    if name == "chgnet":
+        provider = next(m for m in model.pre_sequence if m._name_mapping.get("rbf") == "rbf_bg")
+        with provider.register_forward_hook(lambda *_: None):
+            assert explain_continuity(model)["status"] == "unknown"
+        provider.basis_cutoff = 4.0  # The angle list still ends at 3 Å.
+        risks = [c for c in explain_continuity(model)["checks"] if c["status"] == "risk"]
+        assert {c["leg"] for c in risks} == {"left", "right"}
+        assert all(c["reason"] == "window_too_wide" for c in risks)
+    elif name == "gemnet-q":
+        provider = next(m for m in model.pre_sequence if getattr(m, "field", None) == "central_rbf")
+        with provider.basis.register_forward_hook(lambda *_: None):
+            assert explain_continuity(model)["status"] == "unknown"
+        provider.basis.cutoff = 8.0  # A different strict subgraph is not a narrower full-row gate.
+        assert explain_continuity(model)["status"] == "unknown"
+    else:
+        model.blocks[0].message.train()
+        assert explain_continuity(model)["status"] == "unknown"
+        assert explain_continuity(model.train())["status"] == "unknown"
+
+
+def test_recipe_dropout_needs_an_inactive_mask():
+    from enerzyme.models.mp.recipe import build_recipe
+
+    op = ["d", "dropout", "m", 0.2]
+    ops = [["m", "mul", "window", "rbf"], op, ["h", "linear_no_bias", "d", "C"],
+           ["y", "sum_receiver", "h"], ["out", "add", "x", "y"]]
+    spec = dict(schema=2, channels=8, num_rbf=4, cutoff=5., edge_convention="receiver_i", vectors=False,
+                blocks={"message": dict(ops=ops, returns=["out"])}, schedule=["message"])
+    model = build_recipe(spec)
+    assert explain_continuity(spec)["status"] == "unknown"
+    assert explain_continuity(model.train())["status"] == "unknown"
+    assert explain_continuity(model.eval())["checks"][0]["power"] == 2
+    op[-1] = 0.
+    assert explain_continuity(spec)["status"] == "guarded"
