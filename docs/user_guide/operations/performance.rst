@@ -1289,6 +1289,41 @@ with a checkpoint and the real loss before deciding which plan to use.
 Use :ref:`assess-calibrated-recipe` to replay ``basis.json`` on fresh
 inputs and recompute the break-even point with fallbacks included.
 
+**Check how well the calibration covers later inputs.** For example,
+two scans of ten MD17 aspirin frames gave different outcomes on
+initialized SchNet and TorchMD-ET. We differentiated the same FP32
+energy-per-atom and force loss against zero targets. The table covers
+12 later frames at indices 1000 through 12000 with stride 1000. The
+last column divides configured time by replay time over 3000 calls,
+including setup in the replay cost.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Scan
+     - Directed edges before self loops
+     - Selections
+     - Estimated break-even calls
+     - Ratio at 3000 calls
+   * - 0 to 9
+     - 306–308
+     - 3/12
+     - 3003–5114
+     - 0.958–1.000
+   * - 0 to 36, stride 4
+     - 304–310
+     - 5/12
+     - 1712–2268
+     - 1.034–1.087
+
+These ranges span one-thread Xeon Gold 6248 and Platinum 8260 with
+PyTorch 2.5.1 and 2.13. The estimates assume the later mix repeats.
+Calibration width and frame choice changed together. In a separate
+replay, ruling out impossible row counts before scanning modules cut
+mean selection time on 128 misses from 1066 to 47 microseconds.
+Across the 192 hit and miss observations the total step speedup was
+only 1.0043×. Use the full step to decide whether a policy is useful.
+
 Keep thread settings and denormal handling fixed. These trials leave
 the floating-point environment untouched. See :ref:`basis-recipe-plans`
 for the equations and workspace estimates.

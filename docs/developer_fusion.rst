@@ -363,6 +363,14 @@ Both candidates keep the stored weights and bias. The checks in
 boundaries, mixed derivatives, repeated weights and the workspace limit.
 The packed layout checks the original weight version when computing
 input gradients. Run a fresh forward after each optimizer step.
+
+A declined projection can restart a complete step. Restoring the RNG
+cannot undo a second update to running statistics or to spectral
+normalization vectors. A replayable plan therefore excludes active
+running statistics (including e3nn normalization), parametrizations
+and unverified hooks. This matters even when the current energy is
+unchanged. The next evaluation can read different buffers.
+
 The scaling guard covers operand range. At extreme cancellation,
 different reduction orders can still overflow even when the ordinary
 path stays finite. Compare the full step with an ordinary repeat and a
