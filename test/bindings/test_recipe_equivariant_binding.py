@@ -10,6 +10,7 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
 from enerzyme.models.presets import default_params
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_line import CONFIG, binding_pair, evaluate, images, schema
 from enerzyme.diagnostics.harness import build, recipe_pipeline
 from ..recipe_models.test_recipe_equflashv2 import _batch
@@ -220,7 +221,8 @@ def test_equivariant_replay_and_hooks(name):
         assert grouped["operations"] == ["grouped_channel_products"]
         assert any(".channel_product" in site for site in grouped["sites"])
         assert any(".product_sum" in site for site in grouped["sites"])
-    assert lowered == explain_rewrites(bound, **search)
+    assert_basis_search(lowered, explain_rewrites(bound, **search), range(3) if name == "equiformer" else (),
+                        limit=search["max_variants"])
     with trace_fusions() as events:
         evaluate(bound, batch)
     operation = "irreps_weighted_sum" if name == "equiformer" else "scalar_tp_sum"

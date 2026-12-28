@@ -9,6 +9,7 @@ import torch
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import build_recipe, check_recipe, explain_rewrites
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_line import CONFIG, binding_pair, images, schema
 from enerzyme.diagnostics.audit.forces import step
 from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, recipe_pipeline
@@ -124,7 +125,7 @@ def test_replay_and_fullgraph():
     native, bound = _pair()
     data = images()
     compile_layers(bound, policy=FusionPolicy(algebra=True))
-    assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, algebra=True)
+    assert_basis_search(bound.layer_plan.recipe_search.describe(), explain_rewrites(bound, algebra=True), range(2))
     with trace_fusions() as events:
         _evaluate(bound, data)
     row = next(r for r in events if r["workload"].get("operations") == ["radial_projection"])

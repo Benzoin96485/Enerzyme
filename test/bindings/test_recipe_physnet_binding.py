@@ -14,6 +14,7 @@ from enerzyme.models.mp.recipe import build_recipe, explain_rewrites
 from enerzyme.models.mp.recipe.bind import bind_recipe_blocks
 from enerzyme.models.presets.scalar import physnet
 from enerzyme.utils.config_handler import YamlHandler
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_line import _match, binding_pair, check_values, schema
 from enerzyme.diagnostics.harness import build
 from ..recipe_models.test_recipe_physnet import CONFIG, _activate_branches, _batch, _evaluate
@@ -135,7 +136,7 @@ def test_physnet_replay_grouped_dense_projections():
     batch = _batch("cpu", False)
     expected = _run(native, batch)
     compile_layers(bound, policy=FusionPolicy(algebra=True))
-    assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, algebra=True)
+    assert_basis_search(bound.layer_plan.recipe_search.describe(), explain_rewrites(bound, algebra=True), range(2))
     with trace_fusions() as events:
         _run(bound, batch)
     row = next(r for r in events if "gather_weighted_sum" in r["workload"].get("operations", ()))

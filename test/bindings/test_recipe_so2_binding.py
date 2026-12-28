@@ -9,6 +9,7 @@ import torch
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_line import CONFIG, binding_pair, check_values, evaluate, images, schema
 from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, recipe_pipeline
 
@@ -163,7 +164,7 @@ def test_replay(name, site, strategy):
     expected = evaluate(native, batch)
     report = explain_rewrites(model, algebra=True, search_strategy=strategy)
     compile_layers(model, policy=FusionPolicy(algebra=True, search_strategy=strategy))
-    assert model.layer_plan.recipe_search.describe() == report
+    assert_basis_search(model.layer_plan.recipe_search.describe(), report, range(2) if name == "escn" else ())
     with trace_fusions() as events:
         evaluate(model, batch)
     if strategy == "breadth_first":

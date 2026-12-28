@@ -9,6 +9,7 @@ import torch
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_line import CONFIG, binding_pair, check_values, evaluate, images, schema
 from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 
@@ -51,11 +52,11 @@ def test_native_layout_and_replay(name):
     batch = _batch()
     expected = evaluate(native, batch)
     report = explain_rewrites(model, algebra=True)
-    # One lowering-specific CPU schedule plus the default source alternatives.
+    # Keep one extra slot for the channel schedule before the ordinary CPU basis and source choices.
     compile_layers(model, policy=FusionPolicy(algebra=True, max_variants=17))
     lowered = model.layer_plan.recipe_search.describe()
     assert lowered["candidates"].pop(0)["operations"] == ["bmm_channel_products"]
-    assert lowered == report
+    assert_basis_search(lowered, report, range(4) if name == "nequip" else ())
     with trace_fusions() as events:
         evaluate(model, batch)
     # Select the fused alternative without relying on timing noise in CI.

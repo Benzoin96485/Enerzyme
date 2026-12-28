@@ -68,6 +68,8 @@ def test_periodic_moment_rewrites(name, count, device):
     }
     schedule = schedules[device].get(name)
     count += int(schedule is not None)
+    basis = ("cpu_basis_linear", "cpu_basis_layout") if name == "spinconv" and device == "cpu" else ()
+    count += len(basis)
     report = calibrate_layers(model, fields, repeats=3, stress=True, algebra=True,
                               max_variants=max(16, count), workspace_bytes=budget << 20)
     assert report["reference_repeat_verified"] and not report["skipped"]
@@ -87,7 +89,7 @@ def test_periodic_moment_rewrites(name, count, device):
         pair = ({"gather_concat_projection", "packed_moment_sum"} if name == "dpa4c"
                 else {"factor_species_gates", "spin_fft"})
         assert {frozenset(r["workload"]["operations"]) for r in report["records"]} == {
-            frozenset(pair), *(frozenset([op]) for op in pair)
+            frozenset(pair), *(frozenset([op]) for op in (*pair, *basis))
         }
     for row in report["records"]:
         assert row["verified"], row["errors"]

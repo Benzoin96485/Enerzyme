@@ -13,6 +13,7 @@ import yaml
 
 from enerzyme.models.mp.fusion import compile_layers, explain_layers
 from enerzyme.models.presets import default_params
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_forces import fullgraph_forces
 from enerzyme.diagnostics.audit.migration import audit, summarize
 from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, role_probe_inputs, with_core_params
@@ -121,7 +122,8 @@ def test_replay_respects_tied_weights_and_native_schedule(name, options, rule):
     data = make_batch(random_molecules(27, [4, 3, 1]))
     expected = _train(native, data)
     compile_layers(bound, policy=FusionPolicy(algebra=True))
-    assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, algebra=True)
+    blocks = () if name == "painn" else range(1 if options.get("shared_interactions") else 3)
+    assert_basis_search(bound.layer_plan.recipe_search.describe(), explain_rewrites(bound, algebra=True), blocks)
     with trace_fusions() as rows:
         torch.testing.assert_close(_train(bound, data), expected, atol=1e-9, rtol=1e-9)
     event = next(r for r in rows if rule in r["workload"].get("operations", ()))

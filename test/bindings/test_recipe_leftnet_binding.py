@@ -10,6 +10,7 @@ import torch
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import explain_rewrites
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_frames import copy_frame_layers
 from ..helpers.recipe_line import binding_pair, check_values, schema
 from enerzyme.diagnostics.harness import build, recipe_pipeline
@@ -101,7 +102,7 @@ def test_scaled_transport_replay_and_fullgraph(mode, smoothing):
     native, bound = _pair(mode, smoothing)
     batch = _batch("batch", "cpu")
     compile_layers(bound, policy=FusionPolicy(algebra=True))
-    assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, algebra=True)
+    assert_basis_search(bound.layer_plan.recipe_search.describe(), explain_rewrites(bound, algebra=True), range(2))
     with trace_fusions() as rows:
         _compare(native, bound, batch)
     selected = next(r for r in rows if r["workload"].get("operations", []).count("scaled_transport_sum") == 2)
