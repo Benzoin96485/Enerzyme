@@ -80,6 +80,73 @@ def test_molecular_trajectory_uses_selected_endpoint_and_rejects_cells(tmp_path)
         trajectory(path, "cpu", False)
 
 
+def test_radius_replay_checks_named_backend_and_distance_prefix():
+    from types import SimpleNamespace
+    from enerzyme.certification import load_model
+    from enerzyme.models.mp.recipe.receivers import MaskedReceivers
+    from scripts.benchmarks.architectures.bench_replay import _replay_cutoff
+
+    with pytest.raises(ValueError, match="Distance and RangeSeparation"):
+        _replay_cutoff(SimpleNamespace(pre_sequence=[]))
+    with pytest.raises(ValueError, match="--block-backend recipe"):
+        _replay_cutoff(load_model("painn", init_seed=43))
+    model = load_model("painn", init_seed=43, block_backend="recipe")
+    assert _replay_cutoff(model) == 5.0
+    assert MaskedReceivers(model).regions
+
+
+@pytest.mark.parametrize("script,options,message", [
+    ("bench_replay", ["input.npz", "--models", "painn", "--block-backend", "recipe"], "--source"),
+    ("bench_replay", ["input.npz", "--tolerance", "nan"], "--tolerance"),
+    ("bench_tucip", ["--k", "0", "--live", "compact"], "--live full"),
+    ("bench_tucip", ["--replay"], "--device cuda"),
+])
+def test_replay_cli_rejects_incompatible_options(script, options, message, monkeypatch, capsys):
+    from importlib import import_module
+
+    monkeypatch.setattr(sys, "argv", [script, *options])
+    with pytest.raises(SystemExit) as exc:
+        import_module("scripts.benchmarks.architectures." + script).main()
+    assert exc.value.code == 2 and message in capsys.readouterr().err
+
+
+def test_tucip_compares_separate_replay_layouts_and_fallbacks(monkeypatch):
+    from types import SimpleNamespace
+    import torch
+    from enerzyme.models.mp import fusion
+    from enerzyme.models.tucip import inference
+    from scripts.benchmarks.architectures.bench_tucip import compare_inference
+
+    class Model(torch.nn.Module):
+        blocks = range(2)
+
+        def forward(self, inputs):
+            return dict(E=inputs["Ra"].sum(), Fa=-torch.ones_like(inputs["Ra"]))
+
+    class Replay:
+        def __init__(self, model, data, *, kernels, **kwargs):
+            self.topology = None, SimpleNamespace(i=range(5 if kernels else 6))
+            self.plans = [SimpleNamespace(graph=SimpleNamespace(i=range(n))) for n in (4, 3)] if kernels else []
+
+        def __call__(self, x):
+            self.expired = bool(self.plans) and bool(x[0, 0])
+            return x.sum(), -torch.ones_like(x)
+
+    monkeypatch.setattr(fusion, "compile_layers", lambda model: model)
+    monkeypatch.setattr(inference, "MolecularReplay", Replay)
+    args = SimpleNamespace(upstream=False, live=None, replay=True, kernels=True, compare_portable=True,
+                           pair_skin=None, skin=0.4, k=1, repeats=2, reverse=False)
+    frames = torch.stack([torch.zeros(3, 3), torch.ones(3, 3)])
+    data = dict(Ra=frames[0], Za=torch.ones(3, dtype=torch.long))
+    result = compare_inference(Model(), data, args, frames)
+    setup = result["setup"]
+    assert (setup["replay_candidates"], setup["replay_edges"]) == (5, [4, 3])
+    assert (setup["portable_candidates"], setup["portable_edges"]) == (6, [6, 6])
+    assert setup["replay_kernels_requested"] and not setup["portable_kernels_requested"]
+    assert result["routes"]["replay"]["fallback_frames"] == [[1], [1]]
+    assert result["routes"]["portable"]["hits"] == 4
+
+
 def _timings():
     return {"device": "cpu", "mol_batch": {"infer_ms": 10.0, "train_ms": 20.0}}
 

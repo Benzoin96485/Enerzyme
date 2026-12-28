@@ -82,6 +82,7 @@ def compare_inference(model, data, args, frames=None):
         variants = {"replay": args.kernels}
         if args.compare_portable:
             variants["portable"] = False
+        layouts = {}
         for label, kernels in variants.items():
             sync()
             start = perf_counter()
@@ -91,13 +92,18 @@ def compare_inference(model, data, args, frames=None):
             sync()
             runs[label] = replay
             setup[label + "_capture_ms"] = (perf_counter() - start) * 1e3
+            # Without a per-block plan each block uses the whole candidate graph.
+            # These are prepared row counts, independent of later hits or fallbacks.
+            candidates = len(replay.topology[1].i)
+            layouts[label + "_candidates"] = candidates
+            rows = [len(plan.graph.i) for plan in replay.plans]
+            layouts[label + "_edges"] = rows or [candidates] * len(model.blocks)
+            layouts[label + "_kernels_requested"] = kernels
             if frames is None:
                 print({label + "_capture_ms": round(setup[label + "_capture_ms"], 2)})
-        setup.update(replay_candidates=len(replay.topology[1].i),
-                     replay_edges=[len(plan.graph.i) for plan in replay.plans])
+        setup.update(layouts)
         if frames is None:
-            print(dict(replay_candidates=setup["replay_candidates"], replay_edges=setup["replay_edges"],
-                       kernels=args.kernels, pair_skin=args.pair_skin))
+            print(dict(**layouts, kernels=args.kernels, pair_skin=args.pair_skin))
 
     if frames is not None:
         from enerzyme.certification.inputs import model_digest, tensor_digest
@@ -110,15 +116,16 @@ def compare_inference(model, data, args, frames=None):
         missed = {key: lambda _, plan=plan: bool(plan.expired)
                   for key, plan in runs.items() if key in ("replay", "portable")}
         weights = model_digest(model)
+        tolerance = 1e-4
         results = measure_passes(routes, len(frames), len(pos), args.repeats, pos.device,
-                                 missed=missed, tolerance=1e-4)
+                                 missed=missed, tolerance=tolerance)
         if model_digest(model) != weights:
             raise ValueError("Model weights changed during the trajectory comparison.")
         return dict(model="tucip", atoms=len(pos), frames=len(frames), reverse=args.reverse,
                     repeats=args.repeats, k=args.k, tensors_sha256=weights, target=numerical_target(pos.device),
                     inputs=tensor_digest([("Za", data["Za"]), ("Ra", frames)]), kernels=args.kernels,
                     skin=args.skin if args.replay else None, pair_skin=args.pair_skin,
-                    setup=setup, routes=results, checked_outputs=["E", "Fa"])
+                    setup=setup, routes=results, checked_outputs=["E", "Fa"], pointwise_tolerance=tolerance)
 
     # Test changed coordinates and a deliberate skin miss before measuring.
     delta = torch.zeros_like(pos)
@@ -268,6 +275,10 @@ def main():
         parser.error("--pair-skin requires --replay")
     if args.kernels and not (args.live or args.replay):
         parser.error("--kernels requires --live or --replay")
+    if args.live == "compact" and args.k == 0:
+        parser.error("Static clouds with --k 0 require --live full for a live comparison")
+    if (args.kernels or args.replay) and torch.device(args.device).type != "cuda":
+        parser.error("--kernels and --replay require --device cuda")
     if comparison and (args.training or args.profile):
         parser.error("--live, --replay and --upstream are inference comparisons only")
     if args.atoms < 1 or args.repeats < 3:

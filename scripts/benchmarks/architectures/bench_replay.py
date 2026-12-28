@@ -19,7 +19,7 @@ from enerzyme._execution import measurement_order
 from enerzyme.certification import load_model
 from enerzyme.certification.inputs import model_digest, tensor_digest
 from enerzyme.diagnostics.harness import force_step
-from enerzyme.models.mp.fusion import compile_layers
+from enerzyme.models.mp.fusion import compile_layers, direct_range
 from enerzyme.models.mp.precision_identity import numerical_target
 from enerzyme.models.mp.replay import RadiusGraphReplay
 from .bench_references import _models, _runner
@@ -95,17 +95,28 @@ def measure_passes(routes, frames, atoms, repeats, device, *, missed=None, toler
     return rows
 
 
+def _replay_cutoff(model):
+    layers = direct_range(model)
+    if layers is None:
+        raise ValueError("Radius replay requires input Distance and RangeSeparation layers with a strict cutoff.")
+    if getattr(model, "_certification_source", {}).get("block_backend") == "native":
+        raise ValueError("Masked replay requires a bound recipe. For a named --source use --block-backend recipe "
+                         "with compatible weights, or use --models for a matched reference comparison.")
+    return float(layers[1].cutoff_sr)
+
+
 def measure(name, args, data):
     dtype = getattr(torch, args.dtype)
     if args.source:
         ref = None
         model = load_model(args.source, checkpoint=args.checkpoint, init_seed=None if args.checkpoint else 43,
-                           device="cuda", dtype=dtype)
+                           device="cuda", dtype=dtype, block_backend=args.block_backend)
         compile_layers(model.requires_grad_(False))
     else:
         ref, models = _models(name, ["upstream", "recipe"], "cuda", dtype, False)
         model = models["recipe"][0]
-    cutoff = float(model.pre_sequence[1].cutoff_sr)
+    cutoff = _replay_cutoff(model)
+    weights = model_digest(model)
     numbers, xyz, cell = read_frames(data)
     torch.cuda.synchronize()
     started = perf_counter()
@@ -140,7 +151,13 @@ def measure(name, args, data):
         before = torch.cuda.memory_allocated()
         reserved = torch.cuda.memory_reserved()
         start = perf_counter()
-        plans[key] = plan = RadiusGraphReplay(model, batches[0], edge_capacity=size)
+        try:
+            plans[key] = plan = RadiusGraphReplay(model, batches[0], edge_capacity=size)
+        except ValueError as exc:
+            if size is None:
+                raise
+            raise ValueError(f"Masked replay unavailable. {exc} Use a supported receiver recipe with an "
+                             "atom-only readout or --models for a matched reference comparison.") from exc
         routes[key] = lambda k, plan=plan: run(plan, k)
         run(plan, 0)
         torch.cuda.synchronize()
@@ -150,12 +167,16 @@ def measure(name, args, data):
         plan.hits = plan.misses = 0
 
     measured = measure_passes(
-        routes, len(batches), len(numbers), args.repeats, batches[0]["Ra"].device,
+        routes, len(batches), len(numbers), args.repeats, batches[0]["Ra"].device, tolerance=args.tolerance,
         missed={name: lambda count, plan=plan: plan.misses > count for name, plan in plans.items()},
     )
     for key, stats in measured.items():
         rows.setdefault(key, {}).update(stats)
-    return dict(model=name, dtype=args.dtype, recipe_readout="single", tensors_sha256=model_digest(model), inputs=digests.hexdigest(),
+    if model_digest(model) != weights:
+        raise ValueError("Model weights changed during the trajectory comparison.")
+    return dict(model=name, dtype=args.dtype, recipe_readout="single", tensors_sha256=weights,
+                inputs=digests.hexdigest(), atoms=len(numbers), checked_outputs=["E", "Fa"],
+                pointwise_tolerance=args.tolerance, block_backend="recipe",
                 target=numerical_target(torch.device("cuda")), cutoff=cutoff, skin=args.skin, edges=counts,
                 capacity=capacity, frames=len(batches), repeats=args.repeats, build_ms=build_ms, routes=rows)
 
@@ -167,12 +188,20 @@ def main():
     mode.add_argument("--source", help="model definition instead of a matched upstream pair")
     mode.add_argument("--models", nargs="+", choices=NAMES, default=NAMES)
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--block-backend", choices=("recipe",),
+                        help="bind a named --source for masked replay (default keeps the source setting)")
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
     parser.add_argument("--frames", type=int)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--capacity", type=int)
     parser.add_argument("--skin", type=float, default=0.)
+    parser.add_argument("--tolerance", type=float,
+                        help="reject a component error above this multiple of 1 + abs(control)")
     args = parser.parse_args()
+    if args.tolerance is not None and not 0 <= args.tolerance < math.inf:
+        parser.error("--tolerance must be finite and nonnegative")
+    if args.block_backend and not args.source:
+        parser.error("--block-backend requires a named --source")
     if (args.repeats < 1 or args.checkpoint and not args.source or args.frames is not None and args.frames < 1
             or args.capacity is not None and args.capacity < 1 or not 0 <= args.skin < math.inf
             or args.skin and not args.source):
