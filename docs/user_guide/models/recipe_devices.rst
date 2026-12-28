@@ -243,8 +243,8 @@ The terms can cancel. Their sum in absolute value is the measured error.
 A replay requires identical gradient repeats and identical supervised
 predictions within each precision. If the replay fails the report keeps
 the measurement and records ``split_unavailable``. The decomposition
-cannot change a verdict. A loss against zero has no label conversion
-and does not request this diagnostic.
+cannot change a verdict. The default unlabelled loss skips this
+diagnostic. Explicit zero labels with ``--loss`` count as supervision.
 
 In one check of the two trained aspirin recipes, we took frames
 0, 32, …, 224, **one molecule per step**. On a V100 at a limit of
@@ -299,9 +299,9 @@ For a single graph the loss is
    L = E^2 + \frac{1}{3N}\sum_{i,k} F_{ik}^2.
 
 We measured three frames of the 545-atom HcgC trajectory on a V100
-with PyTorch 2.5.1 and 2.13.0. Each of the six cases compares the
-first gradient to five repeats and six reversed steps. A case exceeds
-the limit when any component has :math:`d>10^{-4}`.
+with PyTorch 2.5.1 and 2.13.0. Each row covers six cases. Each case
+compares the first gradient to five repeats and six reversed steps.
+A case exceeds the limit when any component has :math:`d>10^{-4}`.
 
 .. list-table::
    :header-rows: 1
@@ -323,15 +323,32 @@ the limit when any component has :math:`d>10^{-4}`.
      - 0/6
      - 5/6
 
-With deterministic algorithms enabled, repeats agreed exactly in
-this example. Both libraries found the same directed edges and
-different orders. Sorting fixed the starting order across stacks,
-but reversal still tests a different sum. See
+Both libraries found the same directed edges in different orders.
+Sorting fixed the starting order across stacks, but reversal still
+changes the order of summation. See
 :ref:`how to compare ordered inputs <runtime-edge-order>`.
 
-The same test with :math:`N^2(E/N)^2` in place of :math:`E^2`
-still failed the reversal limit in all six ordinary library-order
-cases. Replacing it with :math:`(E/N)^2` cleared both limits but
+We reran these 18 ET cases with an FP64 control for each edge order.
+With deterministic algorithms enabled, FP32 repeats agreed exactly
+within each order. Reversal exceeded the limit in 9 of 12
+cases, up from 7 in the table. **All 18 cases** exceeded the limit
+against FP64 in both orders. In FP64 the largest gradient discrepancy
+under reversal was below :math:`8\times10^{-13}`.
+
+At the worst original-order component in each of the 12 repeatable
+cases, the absolute ``loss_signal`` was below :math:`1.3\times10^{-7}`.
+The absolute ``model_response`` exceeded :math:`5.7\times10^{-4}`.
+Investigate how the model propagates the same incoming derivatives.
+This split alone cannot identify a faulty kernel.
+
+Check more than the first two steps. In a separate deterministic
+ViSNet check on one frame, gradients on sorted edges first changed
+at step six on PyTorch 2.5.1 and step five on 2.13.0. Both changes
+were below the repeat limit. This check had no FP64 comparison.
+
+For ET, replacing :math:`E^2` with :math:`N^2(E/N)^2` still failed
+the reversal limit in all six ordinary library-order cases.
+Replacing it with :math:`(E/N)^2` cleared both FP32 limits but
 changed the relative weight of the force term. Keep the failure
 on the requested loss. Compare against FP64 on the **same** graph
 and loss before blaming a specific optimization. These zero-label
