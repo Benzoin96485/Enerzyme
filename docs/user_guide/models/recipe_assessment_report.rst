@@ -245,6 +245,37 @@ example, if six out of eight graphs fall outside the measured range,
 a large speedup on two selected graphs can still take many calls to
 repay. Repeat in reverse order to gauge timing noise.
 
+**How often must the policy select an alternative?** With complete
+warmup records and both kinds of call, ``comparison.timing.selection_mix``
+groups the paired differences :math:`B_i-A_i` by the final warmup
+choice. Let :math:`h` and :math:`m` be the mean savings in milliseconds
+on selected and fallback calls respectively. A fallback can still
+execute installed blocks. Its cost need not match the baseline.
+
+If only the fraction :math:`p` of selected calls changes, the profile
+saves time when
+
+.. math::
+
+   p h + (1-p)m > 1000 C/N.
+
+The report includes ``equal_cost_fraction`` when
+:math:`p_*=(1000 C/N-m)/(h-m)` is unique and in :math:`[0,1]`.
+For :math:`h>m`, selection must be more frequent than :math:`p_*`.
+For :math:`h<m`, the inequality reverses. With no crossing, compare
+both means to ``setup_ms_per_call``. Remeasure if the shapes or
+relative frequencies **within** a group change.
+
+In a one-thread SchNet training probe on MD17 aspirin (Xeon Platinum
+8260, PyTorch 2.5.1, FP32, 3,000 calls), the policy selected on 3 of
+12 fresh frames. The selected and fallback groups saved 32.66 and
+0.70 ms per call, against 7.51 ms of setup. That gives a crossing
+near 21.3%. Timing the same frames with the policy first moved the
+crossing to 26.3%. The observed 25% lies between those estimates.
+Count the result as unresolved. With a separately calibrated range
+covering 5 of the 12 frames, the two estimates of :math:`S_N` were
+1.102 and 1.107. Neither pair predicts the performance of a new device.
+
 The report gives a reason when it cannot estimate payback, including
 a changed model, missing setup time, no selection or no mean saving.
 A profile can match the model and the ordered inputs but cover a

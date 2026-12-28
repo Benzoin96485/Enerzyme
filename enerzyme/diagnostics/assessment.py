@@ -1586,6 +1586,35 @@ def _comparison_failure(report):
         return "Incomplete gradient coverage. Inspect sample.training_gradients.failure."
 
 
+def _warmup_choices(rows):
+    """Return one list per step. An empty list means a recorded fallback."""
+    choices = []
+    for row in rows:
+        probe = row.get("fusion_warmup")
+        selected = probe.get("selected") if isinstance(probe, dict) else None
+        if not isinstance(selected, list) or any(
+            not isinstance(s, dict) or not isinstance(s.get("rule"), str) or not s["rule"] for s in selected
+        ):
+            return None
+        choices.append(selected)
+    return choices
+
+
+def _selection_mix(left, right, setup):
+    """Vary the share of selected calls, keeping each group's observed mix."""
+    from statistics import mean
+
+    chosen, fallback = [], []
+    for a, b in zip(left, right, strict=True):
+        group = chosen if b["fusion_warmup"]["selected"] else fallback
+        group.append(a["median_ms"] - b["median_ms"])
+    hit, miss = mean(chosen), mean(fallback)
+    mix = dict(selected_saving_ms=hit, fallback_saving_ms=miss, setup_ms_per_call=setup)
+    if min(hit, miss) <= setup <= max(hit, miss) and hit != miss and math.isfinite(hit - miss):
+        mix["equal_cost_fraction"] = (setup - miss) / (hit - miss)
+    return mix
+
+
 def _paired_cost(baseline, candidate):
     """Charge one warm call per matched batch, including fallbacks."""
     from statistics import mean
@@ -1601,9 +1630,10 @@ def _paired_cost(baseline, candidate):
         return cost
     a, b = baseline["model"], candidate["model"]
     seconds = policy.get("calibration_seconds")
-    calls = policy["expected_calls"]
-    hits = sum(bool(row.get("fusion_warmup", {}).get("selected")) for row in right)
-    cost["selected_warmups"] = hits
+    calls = policy.get("expected_calls")
+    choices = _warmup_choices(right)
+    if choices is not None:
+        cost["selected_warmups"] = hits = sum(map(bool, choices))
     if (not policy.get("same_tensors") or not all(a.get(k) and a[k] == b.get(k)
                                                 for k in ("program_sha256", "tensors_sha256"))
             or policy["before_install"] != {k: a.get(k) for k in ("options_sha256", "dispatch_sha256")}):
@@ -1617,10 +1647,15 @@ def _paired_cost(baseline, candidate):
         payback = dict(reason="use fresh frames with recorded calibration inputs")
     elif not _finite_number(seconds) or seconds <= 0 or type(calls) is not int or not 0 < calls <= float_info.max:
         payback = dict(reason="missing calibration cost or deployment horizon")
+    elif choices is None:
+        payback = dict(reason="missing policy choices on the final warmups")
     elif not hits:
         payback = dict(reason="no selection on the final warmups")
     else:
         payback = _payback(ref, new, seconds, calls)
+        charge = 1000. * seconds / calls
+        if hits < len(right) and math.isfinite(charge):
+            cost["selection_mix"] = _selection_mix(left, right, charge)
     cost["calibration_payback"] = payback
     return cost
 
@@ -2073,11 +2108,10 @@ def _summary(report):
             lines.append(f"  Lattice shift of one atom on {data['reimage_frames']}/{data['checked_frames']} controls")
         for action, count in data.get("skipped_permutations", {}).items():
             lines.append(f"  {action} skipped on {count}/{data['checked_frames']} controls without a distinct order")
-        probes = [r["fusion_warmup"] for r in data.get("timing", {}).get("graphs", ()) if "fusion_warmup" in r]
-        if probes:
-            hits = sum(bool(p["selected"]) for p in probes)
-            rules = sorted({op for p in probes for s in p["selected"] for op in (s.get("operations") or [s["rule"]])})
-            lines.append(f"  Policy selected on {hits}/{len(probes)} final warmups" + ("  " + ", ".join(rules) if rules else ""))
+        if choices := _warmup_choices(data.get("timing", {}).get("graphs", ())):
+            hits = sum(map(bool, choices))
+            rules = sorted({op for group in choices for s in group for op in (s.get("operations") or [s["rule"]])})
+            lines.append(f"  Policy selected on {hits}/{len(choices)} final warmups" + ("  " + ", ".join(rules) if rules else ""))
         if data.get("mode") == "md":
             lines.append("  MD setting  enabled vs disabled. Kernel dispatch was not traced.")
             if "median_speedup" in data.get("timing", {}):
@@ -2203,6 +2237,13 @@ def _summary(report):
                 else:
                     lines.append(f"  Estimated calibration payback on this mix  {payback['break_even_calls']} calls  "
                                  f"{payback['speedup_at_expected_calls']:.4g}x at the requested horizon")
+            if mix := timing.get("selection_mix"):
+                lines.append(f"  Mean savings  selected {mix['selected_saving_ms']:+.5g} ms  "
+                             f"fallback {mix['fallback_saving_ms']:+.5g} ms  "
+                             f"setup {mix['setup_ms_per_call']:.5g} ms/call")
+                if "equal_cost_fraction" in mix:
+                    lines.append(f"  Equal cost near {mix['equal_cost_fraction']:.3%} selected calls "
+                                 "if each group's mean saving holds")
         if diff["candidate_minus_baseline"]:
             lines.append("Change  " + "  ".join(f"{k}={v:+.5g}" for k, v in diff["candidate_minus_baseline"].items()))
     sample = report.get("sample", {})

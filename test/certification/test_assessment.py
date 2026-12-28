@@ -843,14 +843,30 @@ def test_calibration_payback_uses_matched_step_means_and_fallbacks():
         return _paired_cost(report, candidate)["calibration_payback"]
 
     assert "no selection" in payback()["reason"]
+    assert "selection_mix" not in _paired_cost(report, candidate)
     rows[0]["fusion_warmup"]["selected"] = [{"rule": "recipe_contractions"}]
     cost = _paired_cost(report, candidate)
     assert cost["steps"] == 4 and cost["faster_steps"] == cost["selected_warmups"] == 1
     assert cost["baseline_mean_ms"] == 12.5 and cost["candidate_mean_ms"] == 9.
+    mix = cost["selection_mix"]
+    assert mix["selected_saving_ms"] == 15. and mix["fallback_saving_ms"] == -1. / 3
+    assert mix["setup_ms_per_call"] == 2.5
+    assert mix["equal_cost_fraction"] == pytest.approx((2.5 + 1. / 3) / (15. + 1. / 3))
+    # A missing observation cannot be counted as an unselected call.
+    probe = rows[-1].pop("fusion_warmup")
+    gap = _paired_cost(report, candidate)
+    assert "missing policy choices" in gap["calibration_payback"]["reason"]
+    assert "selection_mix" not in gap and "selected_warmups" not in gap
+    for bad in (None, {"selected": "x"}, {"selected": [{"rule": 1}]}):
+        rows[-1]["fusion_warmup"] = bad
+        assert "missing policy choices" in payback()["reason"]
+    rows[-1]["fusion_warmup"] = probe
     assert payback() == dict(mean_saving_ms=3.5, break_even_calls=286, speedup_at_expected_calls=12.5 / 11.5)
     rows[-1]["median_ms"] = 40.
     assert payback()["reason"] == "no mean saving"
+    assert _paired_cost(report, candidate)["selection_mix"]["equal_cost_fraction"] > .25
     candidate["review"].append("fusion_policy_overlap")
+    assert "selection_mix" not in _paired_cost(report, candidate)
     assert "fresh frames" in payback()["reason"]
     candidate["review"].clear()
     policy = candidate["fusion_policy"]
@@ -864,6 +880,19 @@ def test_calibration_payback_uses_matched_step_means_and_fallbacks():
     policy["request_changes"] = []
     report["model"] = dict(weights, options_sha256="other")
     assert "same model" in payback()["reason"]
+
+
+@pytest.mark.parametrize("chosen, missed, boundary", [
+    (4., 8., .25), (8., 4., .75), (4., 4., None), (7., 7., None), (8., 9., None), (7., 4., 1.), (8., 7., 0.),
+])
+def test_selection_fraction_can_help_or_hurt(chosen, missed, boundary):
+    from enerzyme.diagnostics.assessment import _selection_mix
+
+    a = [dict(median_ms=t) for t in (14., 12.)]
+    b = [dict(median_ms=t - d, fusion_warmup=dict(selected=hit))
+         for t, d, hit in ((14., chosen, ["x"]), (12., missed, []))]
+    mix = _selection_mix(a, b, setup=7.)
+    assert mix.get("equal_cost_fraction") == boundary
 
 
 def test_timing_medians_cover_each_requested_batch_once():
@@ -1647,6 +1676,8 @@ def test_timed_assessment_records_the_deployed_graph_only_on_a_warmup(monkeypatc
                           graph_id=trial["workload"]["graph_id"])
     assert not miss["fusion_warmup"]["selected"]
     assert "Policy selected on 1/2 final warmups  indexed_cg" in assessment._summary(report)
+    del miss["fusion_warmup"]
+    assert "Policy selected" not in assessment._summary(report)
 
 
 def test_timed_stream_uses_the_observed_dispatch_on_one_private_model(monkeypatch):
