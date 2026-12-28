@@ -285,7 +285,7 @@ The corresponding times were 1.71 and 1.70 seconds per energy, force and
 backward step. These exclude neighbor construction and the optimizer.
 On 13,241 atoms the full path fit and was faster. Choose tiles for
 memory pressure and measure the new operating point. See the
-`official controls and the FP64 check <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/benchmarks/architectures/allegro.md>`_
+:download:`official controls and the FP64 check <../../../scripts/benchmarks/architectures/allegro.md>`
 for the gradient that disagreed in the full FP32 publisher run.
 
 Replay current neighbors
@@ -776,7 +776,7 @@ peak allocation increased from 194 to 211 MiB. The corresponding times
 for the two custom exchange recipes were 15.75 to 6.78 s and 18.26 to
 7.15 s. For a separate trained checkpoint, independent 200 fs NVE
 runs gave 21.88 and 3.54 ms per FP32 force evaluation including the
-integrator. See the `training and MD controls <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/uno_real_contacts.md>`_
+integrator. See the :download:`training and MD controls <../../../scripts/uno_real_contacts.md>`
 for the repeats, held-out errors and trajectory comparisons.
 
 :ref:`Compare paired training runs <assessment-training-repeats>` on the
@@ -1160,8 +1160,8 @@ FP32 no schedule qualified (80.50 and 80.95 ms). All 384 batch
 comparisons passed the chosen controls. The FP32 run checked against
 ordinary FP32. The two higher precision runs also used a full FP64
 reference. See the
-`matched comparisons <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/benchmarks/architectures/README.md#cpu-receiver-contractions>`_
-for larger systems.
+:download:`benchmark protocol <../../../scripts/benchmarks/architectures/README.md>`
+under **CPU receiver contractions** for matched comparisons on larger systems.
 
 Group dynamic channel products with a common right input
 ---------------------------------------------------------
@@ -1276,7 +1276,7 @@ used energy and forces, then the same step with a force-loss backward.
 The largest observed estimate was 38.8 MiB per site, above the
 default 32 MiB. Workspace estimates and process peaks measure
 different quantities. See the
-`Allegro release comparison <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/benchmarks/architectures/allegro.md>`_
+:download:`Allegro release comparison <../../../scripts/benchmarks/architectures/allegro.md>`
 for timings against the independent implementation.
 
 For a standalone GRACE program, the following runs calibration and
@@ -1543,5 +1543,5 @@ On a 32 GiB V100, PaiNN averaged 9.20 ms without replay and 10.47 ms with
 22,272 slots. A second run used 19,968 slots and took 8.60 ms with replay
 versus 9.23 ms without. Both recordings hit every time. A hit count cannot
 replace timing. These are measurements on one GPU family. See the
-`benchmark protocol <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/benchmarks/architectures/README.md>`_
+:download:`benchmark protocol <../../../scripts/benchmarks/architectures/README.md>`
 for the matched upstream controls and the scope of each result.

@@ -103,9 +103,13 @@ identifiers and report individual differences before summarizing them.
 Compare several training seeds
 ------------------------------
 
-From the repository root, use the full JSON reports written by
-``enerzyme assess --output``. For example, if ``A`` contains one
-report per design and seed, compare the attention runs with
+Use the full JSON reports written by ``enerzyme assess --output``.
+Run the command below from the repository root. With an installed
+copy of Enerzyme you can also download
+:download:`paired.py <../../../example/compiler/paired.py>` and replace
+``python -m example.compiler.paired`` with ``python paired.py``.
+Here ``A`` is the directory containing the attention reports, one per
+design and seed.
 
 .. code-block:: bash
 

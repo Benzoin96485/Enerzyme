@@ -185,13 +185,22 @@ assumptions see :doc:`recipe_continuity_sources`.
 What happened after training
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The source checkout includes two fixed versions of that block in
-:file:`example/compiler/exchange_unwindowed.yaml` and
-:file:`example/compiler/exchange_windowed.yaml`. Both use 32 channels,
-24 radial features, the same block twice and 4,929 trainable parameters.
-With separate initializations the window and the weights could both
-change. For this comparison each pair started with identical parameter
-tensors and used the same minibatches.
+Download the two fixed versions of the block,
+:download:`exchange_unwindowed.yaml <../../../example/compiler/exchange_unwindowed.yaml>`
+and :download:`exchange_windowed.yaml <../../../example/compiler/exchange_windowed.yaml>`.
+Both use 32 channels, 24 radial features, the same block twice and
+4,929 trainable parameters. Run these commands in the download directory
+to compare their source checks at the same initialization.
+
+.. code-block:: bash
+
+   enerzyme assess exchange_unwindowed.yaml --init-seed 2026 --output before.json
+   enerzyme assess exchange_windowed.yaml --init-seed 2026 --baseline before.json --output after.json
+
+The first design needs review because of the bias. The second passes
+the source checks. Neither report measures accuracy. For the training
+experiment each pair started with identical parameter tensors and used
+the same minibatches.
 
 Both designs passed the E(3), permutation and force wiring checks. On
 MD17 aspirin the unwindowed model exceeded a preselected
@@ -235,7 +244,7 @@ used 50 others and selected checkpoints by force MAE. The first 256
 frames were reserved for label errors and contacts. The timing used
 20 repetitions on each of frames 0, 64, 128 and 192 on a V100 in FP32,
 before the cutoff kernel changes, with no CUDA Graph replay. See the
-`experiment and commands <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/uno_real_contacts.md>`_
+:download:`experiment and commands <../../../scripts/uno_real_contacts.md>`
 for the exact split, units and reproduction steps.
 
 Can the fitted model see the same two sides in FP32?
