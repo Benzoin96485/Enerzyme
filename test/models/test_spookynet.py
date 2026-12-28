@@ -1,4 +1,5 @@
 import logging
+import math
 from enerzyme.models.layers import atom_embedding
 logging.getLogger('tensorflow').disabled = True
 import os
@@ -82,14 +83,17 @@ def assert_tensor_allclose(t1, t2, **kwargs):
 
 
 def initialize():
-    from ..fixtures.spookynet.modules.d4_dispersion_energy import D4DispersionEnergy
-    d4 = D4DispersionEnergy()
-    # Keep unit conversions local. Other tests build the default Hartree preset.
-    params = dict(DEFAULT_BUILD_PARAMS, Bohr_in_R=1 / d4.convert2Bohr, Hartree_in_E=d4.convert2eV * 2)
     from enerzyme.models.ff import build_model
     from ..fixtures.spookynet.spookynet import SpookyNet as F2
-    f1: ComposableCore = build_model("SpookyNet", DEFAULT_LAYER_PARAMS, params).type(dtype)
-    f2 = F2(use_zbl_repulsion=True, use_electrostatics=True, use_d4_dispersion=True).type(dtype)
+
+    f2 = F2(use_zbl_repulsion=True, use_electrostatics=True, use_d4_dispersion=True).to(dtype=dtype)
+    # The fixture caches C6 at construction. Recompute it with the promoted
+    # charge scale, preserving the integral reference-system indices.
+    d4 = f2.d4_dispersion_energy
+    d4._compute_refc6()
+    # Keep unit conversions local. Other tests build the default Hartree preset.
+    params = dict(DEFAULT_BUILD_PARAMS, Bohr_in_R=1 / d4.convert2Bohr, Hartree_in_E=d4.convert2eV * 2)
+    f1: ComposableCore = build_model("SpookyNet", DEFAULT_LAYER_PARAMS, params).to(dtype=dtype)
     return f1, f2
 
 
@@ -442,10 +446,20 @@ def test_atomic_properties():
 
 
 def test_forward():
-    with torch.autograd.set_detect_anomaly(True):
+    from enerzyme.certification.inputs import _construction
+
+    # The official attention initializer also draws from NumPy.
+    with _construction(0), torch.autograd.set_detect_anomaly(True):
+        positions = (torch.rand(N, 3, dtype=torch.float32) * 20).to(dtype)
+        numbers = torch.randint(1, max_Za, (N,))
+        # This rigid rotation makes ZBL and dispersion nearly cancel in
+        # Fa[98, 0], exposing a stale C6 table at the original tolerance.
+        c, s = math.cos(0.012), math.sin(0.012)
+        positions = positions @ positions.new_tensor([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+        positions.requires_grad_()
         f1, f2 = initialize()
-        E2, Fa2, M22, _, ea, qa, ea_rep, ea_ele, ea_vdw, *_ = f2.forward(Za, Q, S, R.requires_grad_(), idx_i, idx_j)
-        net_input = {"Ra": R.requires_grad_(), "idx_i": idx_i, "idx_j": idx_j, "Za": Za, "Q": Q, "S": S}
+        E2, Fa2, M22, *_ = f2(numbers, Q, S, positions, idx_i, idx_j)
+        net_input = {"Ra": positions, "idx_i": idx_i, "idx_j": idx_j, "Za": numbers, "Q": Q, "S": S}
         output = f1(net_input)
         E1 = output["E"]
         Fa1 = output["Fa"]
