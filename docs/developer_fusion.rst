@@ -563,19 +563,38 @@ pass can need both primal and tangent tiles. For 9 to 16 input rows
 and a multiple of 64 channels, inspect the compiled 64-column entry
 when the rotation and gate tangents and all four outputs are needed.
 On the tested CUDA toolchains, ``n_spills`` reports local storage in
-32-bit words per thread. For the single-warp entry, try 32 columns
-when :math:`32\,n_{\rm spills}\ge 2\cdot16\cdot64`. Missing metadata
-leaves 64 columns. This is an empirical rule. Local storage alone
-does not measure memory traffic. Keep just the most recent decision
-with and without a node tangent, including the device, dimensions
-and pointer alignment.
+32-bit words per thread. For the single-warp entry, use two consecutive
+32-column products when :math:`32\,n_{\rm spills}\ge 2\cdot16\cdot64`.
+Missing metadata leaves 64 columns. This is an empirical rule. Local
+storage alone does not measure memory traffic. Keep just the most
+recent decision with and without a node tangent, including the device,
+dimensions and pointer alignment.
 
-On two V100 software stacks this rule chose 96 of 192 held-out operator
-cases. All 96 ran faster in paired CUDA graph replays. It missed 12
-other wins. In eight full force-training comparisons on MD22 geometries
-the differences stayed within repeated-control noise. Use these two
-measurements for different decisions. Only the whole-model comparison
-can justify a training-speed claim.
+**Keep the channel reduction together.** For an incoming gradient
+:math:`U_e`, hold the tangents fixed. The rotation contribution is
+
+.. math::
+
+   \frac{\partial \langle U_e,\dot Y_e\rangle}{\partial A_{e,kr}}
+   = \sum_c U_{e,kc}\dot Z_{e,rc}.
+
+Independent programs for the two halves can lose a residual even
+when both products use FP32. In a 64-channel example, let one row
+of :math:`\dot Z` be 8 and divide a row of :math:`U` into four
+16-channel groups with values :math:`2,0,-2,2^{-20}`. The large terms
+cancel. The remainder is :math:`16\cdot8\cdot2^{-20}=2^{-13}`.
+The independent 32-column products returned zero on both V100
+software stacks. One program now passes the running accumulator to
+the second product and issues one atomic update per original
+64-channel tile. This recovered the residual in all 16 controls,
+including cases without a node tangent. Other sums, including
+reductions across tiles, can still change with execution order.
+
+The revised rule selected 94 of 192 fresh operator comparisons.
+All 94 ran faster in paired CUDA graph replays. On two V100s, none
+of eight full force-training configurations cleared the repeated-run
+noise threshold across all four comparisons per configuration. Measure
+a complete training step before attributing a speedup to this choice.
 
 When a derivative has no raw storage
 ------------------------------------

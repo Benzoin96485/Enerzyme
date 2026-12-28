@@ -529,17 +529,43 @@ from 1.0035 to 1.0099. Ordinary peak increments were unchanged.
 The two software environments produced the same edge sets in different
 orders, so comparisons are paired within each environment.
 
-**SO(2).** A single 16 × 64 tile of reported local storage per warp
-was too low a threshold for reducing the column count. For four and
-eight local rows out of 16, eight mixed-derivative comparisons at 64
-channels favored a narrower tile on Triton 3.1 and all eight favored
-a wider one on 3.7. The two-tile rule picked 96 of 192 independent
-cases. All 96 benefited in operator replays. It left 12 gains unused.
+**SO(2).** A mixed derivative reduces over channels. An earlier
+implementation selected two independent 32-column products in 96 of
+192 timings. We withdrew that result after a cancellation test.
+In 16 constructed cases the separate products lost the entire
+$2^{-13}$ residual in a rotation gradient. The automatic path took
+that branch in nine of the cases. The revised kernel passes the
+accumulator from the first half to the second before the atomic add.
+The forced narrow, forced wide and automatic paths all recovered the
+residual. See the [derivation](../../../docs/developer_fusion.rst#measure-sparse-kernels-inside-a-force-step)
+and the [launch and gradient test](../../../test/compiler/test_radial_rotation.py).
 
-Train against the same fixed synthetic force labels on frame zero of
-the MD22 catcher and nanotube with `so2_transport` and
-`equivariant_attention` at width 64. With 16 balanced sweeps at
-initialization, none of the eight full forward and backward comparisons
-cleared duplicate-run noise. Peak increments were unchanged.
-These are cost and derivative controls. They provide no estimate of
-accuracy on molecular data.
+Use the compiled 64-column entry's local storage to decide when to
+split it. We checked 12 fresh layouts, two graph sizes, one or two
+endpoints and first or later layers per stack. Of 96 V100 operator
+comparisons on each stack, the rule selected six on Triton 3.7.1
+and 88 on 3.1.0. The median paired wall-time ratios among these
+selections were 1.096× and 1.297×. Every selection cleared the
+repeated-control threshold on both CUDA events and synchronized
+wall time. Among the other 98, eight favored the control by less
+than 1% in paired wall time and 90 were unresolved.
+
+We also built the kernels offline for SM70, SM80 and SM90a. Across
+864 comparisons of unsplit entries, register use, stack, static and
+dynamic shared memory, local allocation and instruction counts agreed
+with the original wide control. Some instruction bytes differed.
+For the paired path, 180 of 336 wide builds had a stack frame of at
+least 256 bytes per thread. All 180 used less stack in the paired build.
+Compiler stack reports and runtime local allocations are different
+observations. These builds give no timing evidence on other devices.
+
+Run `so2_transport` and `equivariant_attention` at width 64 with
+fixed synthetic force labels on the MD22 catcher and nanotube.
+Compare a full forward and backward at initialization over 16
+balanced timing rounds. We repeated frame 0 on a second V100 with
+the model, system and software order reversed and added frames 1 and
+6. In the two nanotube cases on PyTorch 2.5.1, wall ratios ranged
+from 1.0037× to 1.0087×. Each beat duplicate-run noise in three of
+four comparisons. None of the eight configurations met the requirement
+of four consistent wins or losses. Peak increments were unchanged.
+These runs do not measure prediction accuracy.
