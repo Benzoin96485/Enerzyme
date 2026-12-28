@@ -166,6 +166,14 @@ def options_digest(model):
     return sha256(_dump(options).encode()).hexdigest()
 
 
+def source_options(layer):
+    """Non-tensor settings that define a module before policy installation."""
+    values = _module_options(layer)
+    values.pop("training", None)
+    values.pop("layer_plan", None)
+    return values
+
+
 def calibration_source_digest(model):
     """Bind calibration evidence to the program and its non-tensor options."""
     from .fusion_cost import program_signature
@@ -173,10 +181,7 @@ def calibration_source_digest(model):
     # Source checks run in eval even when the calibrated loss uses training.
     # Workload keys already check the live mode and parameter gradients.
     # Installing the measured LayerPlan must not change the source identity.
-    options = {key: _module_options(layer) for key, layer in model.named_modules()}
-    for values in options.values():
-        values.pop("training", None)
-        values.pop("layer_plan", None)
+    options = {key: source_options(layer) for key, layer in model.named_modules()}
     return sha256(_dump([program_signature(model), options]).encode()).hexdigest()
 
 

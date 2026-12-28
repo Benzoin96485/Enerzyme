@@ -256,9 +256,15 @@ def program_signature(model):
     # the mathematical function and the checkpoint are the same.
     from ..layers.geometry import DistanceLayer
     from .basis.envelope import Envelope, cosine_multiply_first
+    from .basis.radial import DistanceBasis
+    from .precision_identity import source_options
 
     geometry = []
     for path, m in model.named_modules():
+        if isinstance(m, DistanceBasis):
+            # One module type can implement several radial formulas with
+            # identical widths and parameter shapes but different tails.
+            geometry.append((path, "distance_basis", source_options(m)))
         if isinstance(m, DistanceLayer) and m.distance_reduction != "sum_squares":
             geometry.append((path, m.distance_reduction, "rational"))
         if (getattr(m, "cutoff_fn", None) is cosine_multiply_first

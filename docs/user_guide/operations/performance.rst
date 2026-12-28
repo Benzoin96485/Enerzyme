@@ -1328,6 +1328,39 @@ Keep thread settings and denormal handling fixed. These trials leave
 the floating-point environment untouched. See :ref:`basis-recipe-plans`
 for the equations and workspace estimates.
 
+When the edge count stays the same
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A measured projection can lose its advantage as a cell contracts.
+Consider a Gaussian basis with 15 centers from 0 to 5 Å at intervals
+:math:`\Delta=5/14`. For an edge of length :math:`r` the first entry is
+:math:`\exp[-r^2/(2\Delta^2)]`. Near 5 Å this is small enough to enter
+the FP32 subnormal range. The number of rows tells us nothing about
+the values in those rows.
+
+In a CPU training check on a distorted eight-atom LiF cell we kept the
+640 directed pairs, their order and the weights fixed. Changing the cell
+side from 3.96 to 3.60 Å changed the count of subnormal entries from 192
+to zero. With shape alone, the 3.96 Å calibration selected the radial
+projection on 14 of 16 transfers to 3.60 and 3.80 Å. Every one of those
+14 selections was slower than its control. The check covered native
+and recipe SchNet, two Xeon models and two PyTorch versions.
+
+Both paths now check ``basis_subnormal`` before borrowing a CPU
+projection measurement. A range change led to zero selections of that
+projection on the same 16 transfers. At 3.94 Å the range stayed the
+same. Seven of eight transfers selected the projection, with a median
+speed ratio of 1.084 on the seven. Neither range guarantees a speedup.
+Fit each on its own inputs and include fallback costs. The scan shares
+the workspace limit and runs outside the contraction. It leaves the
+basis values and the floating-point environment unchanged.
+
+Refit profiles made before this check. A missing range observation
+cannot stand in for a measured absence of subnormals. The program
+identity also includes non-tensor distance basis settings so that
+changing the radial formula can invalidate a profile even if the
+parameter shapes stay fixed.
+
 .. _vector-recipe-calibration:
 
 Measure vector messages on your graph

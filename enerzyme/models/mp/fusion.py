@@ -614,6 +614,16 @@ class LayerPlan:
                 # Pair construction and validation belong to the measured path.
                 size = reciprocal_projection_bytes(x, sum(widths), bias=biases is not None)
                 variants.append(("reciprocal", {"reciprocal": True}, size))
+            features = {"basis": source} if source != "rbf" else {}
+            if x.device.type == "cpu":
+                from .recipe.basis_linear import basis_probe
+
+                probe = basis_probe(x, policy.workspace_bytes)
+                if probe is None:
+                    return None
+                subnormal, scratch = probe
+                features["basis_subnormal"] = subnormal
+                variants = [(name, fields, max(size, scratch)) for name, fields, size in variants]
             choice = policy.select(
                 model,
                 "radial_projection",
@@ -625,7 +635,7 @@ class LayerPlan:
                 trainable=[w.requires_grad for w in (*weights, *(biases or ()))],
                 traffic=(x.numel() * (len(weights) - 1)) * x.element_size(),
                 flops=2 * x.numel() * sum(widths),
-                **({"basis": source} if source != "rbf" else {}),
+                **features,
             )
             if choice is None:
                 return None

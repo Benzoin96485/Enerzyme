@@ -46,6 +46,22 @@ def _scale_range(t, *, down):
     return not small if down else small
 
 
+def basis_probe(x, budget) -> tuple[bool | None, int] | None:
+    """Classify CPU basis values for cost matching without keeping the scratch.
+
+    Return an unknown class when only a workspace rejection can be reported.
+    This observation never changes the values used in the contraction.
+    """
+    if (x.device.type != "cpu" or x.dtype not in (torch.float32, torch.float64)
+            or x.layout != torch.strided or x.is_nested or not x.numel()
+            or torch._is_zerotensor(x) or torch._C._functorch.is_legacy_batchedtensor(x)
+            or torch.compiler.is_compiling() or torch.jit.is_tracing()
+            or torch._C._are_functorch_transforms_active() or getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0):
+        return None
+    size = (x.numel() + 2) * x.element_size()
+    return (_scale_range(x.detach(), down=False) if size <= budget else None), size
+
+
 def _balanced(x, other):
     # Scale only inside an unrecorded matrix product. Rescaling through
     # autograd can overflow a weight gradient even when it is representable.

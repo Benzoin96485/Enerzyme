@@ -598,25 +598,28 @@ class RecipeSearch:
             and all(s["layout"] is None for s in binding["stages"].values())
         )
         wide_steps = getattr(model, "_precision_steps", None)
-        subnormal = None
+        probe = None
         for c in candidates:
             key = c.key
             # Canonicalize dormant stages first. An unmeasured equivalent
             # may be the canonical live graph and must not be displaced.
             if eligible is not None and key["graph_id"] not in eligible:
                 continue
-            if "cpu_basis_linear" in key["operations"] or "cpu_basis_layout" in key["operations"]:
-                from .basis_linear import _scale_range
+            scratch = 0
+            ops = key["operations"]
+            if ("cpu_basis_linear" in ops or "cpu_basis_layout" in ops
+                    or x.device.type == "cpu" and "radial_projection" in ops):
+                from .basis_linear import basis_probe
 
-                # Equal shapes alone do not distinguish a slow subnormal
-                # radial tail from an ordinary basis. Keep both trials
-                # eligible since weight pullbacks can win independently.
-                if (x.device.type != "cpu" or x.layout != torch.strided or x.is_nested
-                        or torch._is_zerotensor(x) or torch._C._functorch.is_legacy_batchedtensor(x)
-                        or not x.numel() or (x.numel() + 2) * x.element_size() > policy.workspace_bytes):
+                # All projections read the same rows. The presence of tiny
+                # tails is part of the cost key, never a reason to force a win.
+                if probe is None:
+                    probe = basis_probe(x, policy.workspace_bytes)
+                if probe is None:
                     continue
-                if subnormal is None:
-                    subnormal = _scale_range(x.detach(), down=False)
+                # Keep a budget rejection visible even when the scan itself
+                # cannot fit. The workspace check precedes any lookup.
+                subnormal, scratch = probe
                 key = dict(key, basis_subnormal=subnormal)
             if not ctx.num_edges and ("receiver_moments_bmm" in key["operations"] or "weighted_lift" in key["operations"]):
                 continue
@@ -689,11 +692,7 @@ class RecipeSearch:
                     retry_safe = _can_retry(model)
                 if not retry_safe:
                     continue
-            workspace = c.workspace(ctx, layout, nodes=nodes)
-            if "basis_subnormal" in key:
-                # Both CPU projections run this probe. Its storage is
-                # released before transposes or dynamic product scratch.
-                workspace = max(workspace, (x.numel() + 2) * x.element_size())
+            workspace = max(c.workspace(ctx, layout, nodes=nodes), scratch)
             if wide_steps is not None:
                 # A mixed block schedule can use eight bytes per element
                 # even with FP32 inputs. Never reuse a pre-span timing.

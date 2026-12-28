@@ -619,6 +619,61 @@ def test_nested_pyg_workload_restores_the_parent_even_on_error():
     assert _MODEL_INPUTS.get() is previous
 
 
+def test_program_distinguishes_distance_formulas_with_equal_parameter_shapes():
+    from enerzyme.models.mp.basis.radial import GaussianBasis
+    from enerzyme.models.mp.fusion_cost import program_signature
+
+    def net(flavor):
+        return GaussianBasis(32, 5., flavor=flavor, apply_cutoff_fn=False)
+
+    base, other = net("SchNet"), net("spinconv")
+    assert list(base.parameters()) == list(other.parameters()) == []
+    assert program_signature(base) != program_signature(other)
+    assert program_signature(base) != program_signature(GaussianBasis(32, 4., flavor="SchNet", apply_cutoff_fn=False))
+    assert program_signature(base.train()) == program_signature(net("SchNet").eval())
+
+
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_cpu_projection_profiles_separate_radial_tails_without_changing_the_graph(monkeypatch, backend):
+    from enerzyme.models.mp.recipe import basis_linear
+    from enerzyme.models.schnet import DEFAULT_BUILD_PARAMS as params, DEFAULT_LAYER_PARAMS as layers
+
+    # With 15 centers over [0, 5] only the first distance produces
+    # a subnormal tail. The two directed edges and all tensor shapes agree.
+    model = build("schnet", layers[:4] + layers[-2:], dict(params, num_rbf=15, block_backend=backend)).float().eval()
+    data = batch(2)
+    frames = [dict(data, Ra=torch.tensor([[0., 0., 0.], [d, 0., 0.]], dtype=torch.float32)) for d in (4.8, 4.)]
+    compile_layers(model, policy=FusionPolicy())
+
+    def observe(frame):
+        result, calls = step(model, frame)
+        radial = [e for e in calls if e["workload"]["rule"] == "radial_projection"
+                  or "radial_projection" in e["workload"].get("operations", ())]
+        return result, radial[0]
+
+    baselines, rows = zip(*(observe(frame) for frame in frames))
+    a, b = rows
+    assert a["workload"]["basis_subnormal"] is True
+    assert b["workload"]["basis_subnormal"] is False
+    assert a["workload"] == dict(b["workload"], basis_subnormal=True)
+
+    for fit in (a, b):
+        compile_layers(model, policy=FusionPolicy(profile(record(fit)), expected_calls=100))
+        for frame, baseline, row in zip(frames, baselines, rows, strict=True):
+            actual, trial = observe(frame)
+            assert trial["selected"] == (row is fit)
+            torch.testing.assert_close(actual, baseline)
+
+    # Old profiles lacking this observation cannot establish a match.
+    legacy = deepcopy(record(a))
+    del legacy["workload"]["basis_subnormal"]
+    compile_layers(model, policy=FusionPolicy(profile(legacy), expected_calls=100))
+    assert not observe(frames[0])[1]["selected"]
+    compile_layers(model, policy=FusionPolicy(profile(record(a)), expected_calls=100, workspace_bytes=1))
+    monkeypatch.setattr(basis_linear, "_scale_range", lambda *a, **k: pytest.fail("over-budget range scan"))
+    assert observe(frames[0])[1]["reason"] == "workspace budget"
+
+
 def test_projection_profile_roundtrip_and_runtime_rejections(tmp_path, monkeypatch):
     model = build("schnet").eval()
     compile_layers(model, policy=FusionPolicy())
