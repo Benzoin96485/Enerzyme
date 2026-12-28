@@ -40,6 +40,7 @@ from .core import (RecipeBlock, _EdgeOutput, _ElementEmbed, _FeatureOutputs, _Fr
                    _NeighborhoodEmbed, _RecipeEmbed, _ReferenceHead, _SpinBlock, _SpinEmbed,
                    _RoutedBlock, _BiKNNEmbed)
 from .geometry import Geometry, _radial_width
+from .contracts import LAYERS
 from .ir import Port
 from .irreps import _FlatLayout, _packed
 from .optimize import plan
@@ -107,41 +108,11 @@ _PERIODIC = {"cell": Port("graph", "lattice", 1, 9), "pbc": Port("graph", "mask"
 _SCALAR_MODULES = (nn.Sequential, nn.ModuleList, nn.Linear, DenseLayer, Swish, ShiftedSoftplus, nn.SiLU,
                    ReluLike, TanhLike, nn.Sigmoid, GatedMLP, VariancePreservingMLP,
                    ResidualLayer, ResidualMLP, ResidualStack, nn.Dropout, _IdentityResidual)
-_LAYER_RULE = {
-    L.XPaiNNEmbeddingLayer: "packed_embedding",
-    L.SphereSampleReadout: "sphere", L.EquiformerV2FeedForwardReadout: "sphere",
-    **physical_symmetry.LAYERS, L.PENNeRadialLayer: "radial",
-    L.PairGaussianRBFLayer: "pair_radial", L.RoleReadout: "role_readout", BiKNNGeometryLayer: "biknn",
-    L.DistanceLayer: "distance", L.RangeSeparationLayer: "range",
-    L.GaussianRBFLayer: "radial", L.BesselRBFLayer: "radial", PathRadialLayer: "radial",
-    SubgraphRadialLayer: "radial",
-    L.ExpNormalSmearing: "radial", L.CAMPRadialLayer: "pair_radial",
-    L.BernsteinRBFLayer: "radial", L.SphericalBesselRBFLayer: "radial", L.SphericalBesselRadialLayer: "radial",
-    L.ExponentialGaussianRBFLayer: "radial", L.ExponentialBernsteinRBFLayer: "radial",
-    L.EdgeEnvelopeLayer: "radial", L.GRACERadialLayer: "radial", L.DPA3RadialLayer: "radial",
-    L.FACTORadialLayer: "radial", L.HyFFRadialLayer: "radial",
-    L.RadialWindowLayer: "pair_radial", L.SpeciesGaussianRBFLayer: "pair_radial",
-    L.PairChemicalRadialLayer: "pair_radial", L.EdgeReadout: "edge_readout", L.EdgeEnergyReduceLayer: "edge_energy",
-    L.EquivariantScalarLayer: "vector_readout", L.DPA4RadialLayer: "smooth_radial",
-    L.DPA4CRadialLayer: "smooth_radial", L.DPA4ProjectionLayer: "radial",
-    L.ChargeSpinEmbeddingLayer: "electronic", L.ElectronicEmbedding: "electronic",
-    L.AtomicStateEmbeddingLayer: "electronic", L.GatherAtomEmbedding: "embedding_sum",
-    L.HirshfeldReadout: "hirshfeld", L.TSQDODispersionEnergyLayer: "dispersion",
-    L.GrimmeD4EnergyLayer: "dispersion", L.CACEEnergyReadout: "readout",
-    L.NuclearEmbedding: "species_embedding", L.FACTOAtomEmbedding: "species_embedding",
-    L.IsolatedAtomResidualLayer: "reference", L.FACTOEnergyReadout: "readout",
-    L.GRACEEnergyReadout: "readout", L.NormalizedEnergyReadout: "readout",
-    L.ZBLRepulsionEnergyLayer: "repulsion", L.ScreenedZBLRepulsionEnergyLayer: "repulsion",
-    L.StandardZBLRepulsionEnergyLayer: "repulsion",
-    L.RandomAtomEmbedding: "species_embedding", L.OneHotAtomEmbedding: "species_embedding",
-    L.EquiformerNodeEmbedding: "irrep_embedding",
-    L.SimpleReadout: "readout", L.HierachicalReadout: "readout",
-    L.CAMPEnergyReadout: "readout", L.MACEEnergyReadout: "irrep_readout", L.BOTNetEnergyReadout: "irrep_readout",
-    L.WeightedCoulombEnergyLayer: "weighted_coulomb",
-    L.EwaldElectrostaticEnergyLayer: "ewald",
-    L.AtomicAffineLayer: "affine", L.ChargeConservationLayer: "charge",
-    L.AtomicCharge2DipoleLayer: "dipole", L.ElectrostaticEnergyLayer: "coulomb",
-    L.GrimmeD3EnergyLayer: "dispersion", L.EnergyReduceLayer: "energy", L.ForceLayer: "force",
+# Class identity is a separate premise from the algebra of an operator.
+_PRIVATE_LAYERS = {cls.__name__: cls for cls in (BiKNNGeometryLayer, PathRadialLayer, SubgraphRadialLayer)}
+_LAYER_CONTRACTS = {
+    _PRIVATE_LAYERS[name] if name in _PRIVATE_LAYERS else getattr(L, name): contract
+    for name, contract in LAYERS.items()
 }
 
 
@@ -476,7 +447,10 @@ def _scalar_projection(head, layer):
 
 
 def _layer_rule(layer):
-    rule = _LAYER_RULE.get(type(layer))
+    contract = _LAYER_CONTRACTS.get(type(layer))
+    if contract is None:
+        return None
+    rule = contract.symmetry
     if not physical_symmetry.verified(layer, rule):
         return None
     if not all(_standard(m) for m in layer.modules()):
@@ -788,6 +762,8 @@ class _Pipeline:
                 literal = dict(pairs=layer.pairs, cutoff=layer.cutoff, damping_cutoff=layer.damping_cutoff,
                                reaction_field=layer.reaction_field, epsilon_solvent=layer.epsilon_solvent,
                                layer_weights=layer.layer_weights)
+            if rule and type(layer) is L.SphericalBesselRBFLayer:
+                literal = dict(cutoff=layer.cutoff_sr)
             if rule and type(layer) is L.CAMPRadialLayer:
                 literal = dict(cutoff=layer.cutoff_sr, path_counts=layer.path_counts, window_before_projection=True,
                                switch_width=layer.switch_width)
@@ -825,7 +801,7 @@ class _Pipeline:
                 else:
                     literal = dict(window="covalent", exponent=layer.envelope_p)
             key = _record(self.values, f"{location}.{field}", port, dependencies, location,
-                          info["operation"], rule, issue, literal)
+                          info["operation"], rule, issue, literal, family="layer")
             if rule and type(layer) in (L.DPA3RadialLayer, L.DPA4RadialLayer, L.DPA4CRadialLayer):
                 self.values[key]["layout_inputs"] = [inputs["atom_embedding"]]
             if rule and type(layer) is L.GrimmeD4EnergyLayer:
@@ -1009,30 +985,25 @@ class _Pipeline:
         block = self.core.blocks[self.core.schedule[step]]
         return any(module.training for module in block.modules())
 
-    def implicit_inputs(self, op, rule):
-        if op.kind in ("species_gates", "pair_radial_mlp", "normalize_receiver"):
-            return self.topology
-        if op.kind in ("species_linear", "species_mlp"):
-            return [self.read(self.core, "Za", "Core")]
-        if op.kind == "edge_reverse":
-            return [*self.topology, self.read(self.core, "vij_sr", "Core")]
-        if op.kind in ("performer", "graph_softmax", "graph_drop_path"):
-            return [self.read(self.core, "batch_seg", "Core")]
-        if op.kind == "euclidean_attention":
-            return [self.read(self.core, k, "Core") for k in ("Ra", "batch_seg")]
-        if rule == "species":
-            rows = [] if op.literal["endpoint"] == "node" else self.topology
-            return [self.read(self.core, "Za", "Core"), *rows]
-        if rule == "balance":
-            return [self.read(self.core, "batch_seg", "Core")]
-        if rule in ("rotate", "lift", "axial_linear"):
-            _expect(self.core._name_mapping.get("edge_rot_mat", "edge_rot_mat") not in self.fields,
-                    "An external edge frame needs an alignment and coordinate derivative contract.")
-            if self.spec.get("sphere_backend") == "quaternion" and "edge_frame_vector" in self.fields:
-                return [self.read(self.core, k, "Core") for k in ("edge_frame_vector", "smooth_edge_length")]
-        if rule in ("gather", "reduce", "other", "edge_residual", "frame_pair", "softmax", "transport", "attention", "site_pairs"):
-            return self.topology
-        return []
+    def implicit_inputs(self, op, implicit):
+        # The contract determines which provider fields to read. The pipeline
+        # resolves live names and checks the constraints of each provider.
+        for field in implicit:
+            if field in ("direction", "triplets", "fragments"):
+                continue  # Already bound by the source trace.
+            if field == "frame":
+                _expect(self.core._name_mapping.get("edge_rot_mat", "edge_rot_mat") not in self.fields,
+                        "An external edge frame needs an alignment and coordinate derivative contract.")
+                if self.spec.get("sphere_backend") == "quaternion" and "edge_frame_vector" in self.fields:
+                    for key in ("edge_frame_vector", "smooth_edge_length"):
+                        yield self.read(self.core, key, "Core")
+            elif field == "endpoint":
+                if op.literal["endpoint"] != "node":
+                    yield from self.topology
+            elif field == "topology":
+                yield from self.topology
+            else:
+                yield self.read(self.core, field, "Core")
 
     def check_axial_tables(self, name, program):
         """The linear extension through zero requires the actual degree-one coupling."""

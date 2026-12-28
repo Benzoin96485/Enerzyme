@@ -8,90 +8,9 @@ grid nodes. A derivative audit must visit the actual operands of those nodes.
 from fractions import Fraction
 from math import inf, nextafter
 
-from .spherical_symmetry import GRID_MAPS, GRIDS
+from .contracts import grid_operand, node_contract
+from .dependencies import dependencies, paths, trace
 from .symmetry import ACTIONS
-
-
-# A symmetry rule alone says nothing about the VJP. Admit reviewed operations
-# by name, including the standard layer implementations checked by _Pipeline.
-# The calculus is local to a smooth branch (fixed indices, masks and charts).
-_CHAIN = frozenset("""
-    PairChemicalRadialLayer EdgeReadout EdgeEnergyReduceLayer GRACERadialLayer GRACEEnergyReadout
-    weighted_channels channel_product degree_mix degree_modulate degree_scalars species_linear sparse_cg
-    group_sparse_cg roll_channels
-    model_input initial input feature ReadoutHead RandomAtomEmbedding OneHotAtomEmbedding
-    XPaiNNEmbeddingLayer XPaiNNHead
-    NuclearEmbedding ElectronicEmbedding AtomicStateEmbeddingLayer ChargeSpinEmbeddingLayer GatherAtomEmbedding
-    ZBLRepulsionEnergyLayer ScreenedZBLRepulsionEnergyLayer StandardZBLRepulsionEnergyLayer
-    HirshfeldReadout TSQDODispersionEnergyLayer FACTORadialLayer FACTOEnergyReadout FACTOAtomEmbedding
-    IsolatedAtomResidualLayer RadialWindowLayer RoleReadout
-    DistanceLayer RangeSeparationLayer GaussianRBFLayer BesselRBFLayer EdgeEnvelopeLayer ExpNormalSmearing
-    BernsteinRBFLayer SphericalBesselRBFLayer ExponentialGaussianRBFLayer ExponentialBernsteinRBFLayer
-    SphericalBesselRadialLayer final SphereSampleReadout EquiformerV2FeedForwardReadout
-    residual_stack residual_mlp per_block sum_taps learned_sum vector_rejection performer GrimmeD4EnergyLayer
-    BiKNNGeometryLayer slot_gather slot_split slot_join slot_mean slot_reverse slot_invariants
-    slot_attention sinc_attention learned_scale mps_phase complex_contract rotary
-    AtomicAffineLayer ChargeConservationLayer ElectrostaticEnergyLayer GrimmeD3EnergyLayer
-    EwaldElectrostaticEnergyLayer
-    SimpleReadout EnergyReduceLayer PENNeRadialLayer VirtualSiteEmbeddingLayer
-    VirtualSiteReadoutLayer SoftenedDispersionEnergyLayer
-    PathRadialLayer SubgraphRadialLayer HierachicalReadout BOTNetEnergyReadout MACEEnergyReadout
-    variance_scale basis_projection angular_bilinear channel_outer irreps_symmetric
-    SpeciesGaussianRBFLayer PairGaussianRBFLayer cartesian_powers power_filter power_mix power_norm tempered
-    CACEEnergyReadout cartesian_basis density_product density_invariants density_normalize
-    shell_filter shell_mix shell_gate shell_scale shell_decay
-    CAMPRadialLayer CAMPEnergyReadout cartesian_contract cartesian_path_mix
-    WeightedCoulombEnergyLayer equilibrate_charge EquivariantScalarLayer multipole_kernel multipole_field
-    DPA3RadialLayer DPA4RadialLayer DPA4CRadialLayer DPA4ProjectionLayer HyFFRadialLayer
-    NormalizedEnergyReadout channel_scale clamp cross_gram scalar_vector_gram
-    sqrt_offset rsqrt_offset cartesian_harmonics channel_gram descriptor_calibration
-    gaunt_bispectrum orthonormal_probe vector_tensor_invariants
-    degree_rms dynamic_degree_mix focus_gate focus_so2_linear focus_so3_linear quaternion_frame
-    stf_apply stf_outer stf_trace_cube switch_window tanh_channel_scale
-    PolarFieldLayer polar_balance polar_project polar_update
-    incoming outgoing sum_triplets bilinear row_gather row_sum sum_other_receiver edge_residual
-    fourier_basis node_sum order_contract edge_reverse
-    head_dot head_linear head_split degree_bilinear rejection_inner
-    feature_norm layer_norm normalize_moment divide_offset ones_like zero_linear zero_linear_no_bias
-    EquiformerNodeEmbedding irreps_linear_rs irreps_depthwise irreps_depthwise_shared irreps_fc_rs
-    irreps_layer_norm irreps_head_mul irreps_so3_harmonics normalized_smooth_leaky_relu
-    bounded_scale scaled_activation so2_gate so2_product so2_uv rotary_dot
-    cartesian_conditioned cartesian_couple cartesian_linear cartesian_project cartesian_zeros
-    contract couple site_neighbors site_step ones sqrt
-    leaky_relu relu softplus row_residual gated_mlp
-    abs asinh channel_bias channel_max coordination coordination_scale mish mix_modes silut where_lt
-    graph_drop_path graph_softmax axial_linear frame_reduce degree_projection lebedev_product
-    frame_pair polynomial_harmonics vector_norm sphc_invariants sphc_gate
-    matrix_pack matrix_split stf_matrix matrix_product matrix_square anticommutator cartesian_dyad
-    irreps_harmonics irreps_linear irreps_tp irreps_fc irreps_gate irreps_rms_norm
-    irreps_norm irreps_shifted_layer_norm irreps_dot irreps_scale irreps_batch_norm
-    irreps_pack irreps_unpack irreps_embed irreps_bilinear_split irreps_channelwise
-    irreps_to_sphere sphere_to_irreps irreps_affine irreps_conditioned irreps_sigmoid_gate
-    irreps_square irreps_uuu normalized_silu euclidean_attention quadrature
-    harmonics unit_harmonics coupled_rms tensor_rms split_degrees isolated_copy dropout
-    neighbor_sender neighbor_receiver neighbor_harmonics neighbor_softmax mask_neighbors sum_neighbors
-    distance_divide gaussian_grid wigner_sum neighbor_value_sum axial_product path_mix
-    membership fragment_mean fragment_receiver fragment_sender sum_fragment_edges fragment_residual exp_normal
-    partition A2H A2L H2A bank_join write_bank restore degree_zero degree_dot normalize_receiver pair_radial_mlp
-    add sub mul divide scale split split_widths concat norm dot linear linear_no_bias
-    silu tanh gelu sigmoid shifted_softplus smooth_leaky_relu power_window windowed_sine
-    sender receiver sum_receiver sum_sender mean_receiver transport_sum repeat_channels
-    pair_distance site_vectors species_select species radial_mlp species_gates expert_sum
-    degree degree_gate rotate rotate_inv head_mul head_norm head_score sphere_norm
-    sphere_seed so2_linear so3_linear s2_grid s2_project s2_swiglu zonal_seed
-    selection index_add_receiver replace_scalar so2_modulate
-    rotate_transpose so2_complex so2_merge so2_split sphere_gate
-    CloudReadout anchor_attention attention_projection bond_projection cloud_features
-    cloud_filters cloud_moments cloud_norm cloud_pairs cloud_radial cloud_shape cloud_sum
-    gaussian_overlap gaussian_shells intra_cloud message_projection move_cloud restore_edges
-    scalar_memory vector_memory
-""".split())
-_SWITCHES = {
-    "range", "spin_cap", "spin_frame", "biknn", "fragment", "cloud_pairs",
-    "polar_balance", "polar_project",
-    "weighted_coulomb", "density", "vector_readout",
-    "rotate", "lift", "edge_frame", "ewald", "drude", "neighborhood", "axial", "repulsion",
-}
 
 
 def softmax_shift_bound(epsilon, *, mass_lower):
@@ -137,24 +56,26 @@ def maximum_response(node):
 def _contract(node, *, live_spin=False):
     op, rule = node["operation"], node["rule"]
     options = node.get("literal") or {}
-    if op == "DrudeEnergyLayer" and rule == "drude":
+    contract = node_contract(node)
+    method = contract.derivative if contract else "unreviewed"
+    if method == "drude" and rule == "drude":
         if not options["polarization"]:
             return
         return "fixed_state", (
             "The relaxed sites are solved outside AD. Prove stationarity for the differentiated energy "
             "or account for the full response of the finite iteration and any adjoint correction."
         )
-    if op == "spin_convolution":
+    if method == "spin" and rule == "spin":
         if live_spin:
             return
         return "detached_interpolation", (
             "The bilinear interpolation weights are detached. Prove their omitted coordinate response vanishes."
         )
-    if op == "species_mlp" and rule == "scalar" and "ops" not in options:
+    if method == "species" and rule == "scalar" and "ops" not in options:
         # Element selection is an integer permutation, not a function of
         # coordinates. A conditioned bank also differentiates its second input.
         return
-    if op in ("attention", "softmax_receiver") and rule in ("attention", "softmax"):
+    if method == "attention" and rule in ("attention", "softmax"):
         graph = options.get("normalization") == "graph_softmax"
         if options.get("normalization") == "dpa4":
             # eps belongs to the null mass, which shares the exponential
@@ -173,43 +94,12 @@ def _contract(node, *, live_spin=False):
         return
     # Sampling is a linear map even when the symmetry proof uses a separate
     # composite quadrature rule or leaves the angular action unresolved.
-    grid = op in GRIDS or (op in GRID_MAPS and node["port"]["irrep"].startswith("grid:"))
-    if op not in _CHAIN or (rule is None and not grid):
+    if method != "chain" or (rule is None and not grid_operand(node)):
         return "unreviewed", f"No first-derivative contract for this {op} implementation."
 
 
 def _live(values, roots):
-    pending, seen = list(roots), set()
-    while pending:
-        key = pending.pop()
-        if key not in seen:
-            seen.add(key)
-            pending.extend(values[key]["inputs"])
-    return sorted(seen)
-
-
-def _coordinate_activity(values, live, leaves=("input.Ra",)):
-    """Structural paths from Ra on the fixed branch, independent of AD approval."""
-    active = {}
-    needed = set(live)
-    for key, node in values.items():
-        if key not in needed:
-            continue
-        irrep = node["port"]["irrep"]
-        if key in leaves:
-            state = "tracked"
-        elif node["operation"] == "model_input":
-            state = "fixed"
-        elif irrep in ("index", "mask") or irrep.startswith("rows:"):
-            state = "discrete"
-        else:
-            sources = {active.get(k, "unknown") for k in node["inputs"]}
-            if "unknown" in sources or (node["rule"] is None and _contract(node)):
-                state = "unknown"
-            else:
-                state = "tracked" if "tracked" in sources else "fixed"
-        active[key] = state
-    return active
+    return sorted(paths(values, roots))
 
 
 def analyze_derivatives(report):
@@ -239,38 +129,31 @@ def analyze_derivatives(report):
         return result
 
     result["force_binding"] = "certified"
-    live = _live(values, [energy])
+    successor = paths(values, [energy])
+    live = sorted(successor)
     result["energy_inputs_checked"] = len(live)
-    result["coordinate_activity"] = _coordinate_activity(values, live)
+    flow = dependencies(values, successor)
+    pullback = paths(flow, [energy], through="data")
+    result["coordinate_activity"] = {key: row["activity"] for key, row in flow.items()}
     problems = result["diagnostics"]
     live_spin = bool(report.get("graph", {}).get("spin_grid", {}).get("angular_smoothing"))
     for key in live:
         node = values[key]
-        extrema = node["operation"] == "vector_norm" and node.get("literal", {}).get("norm_type") == "max_min"
-        selection = node["operation"] == "selection" and node["rule"] in ("views", "multipoles", "triplets")
-        fractional = (node["operation"] == "GRACEEnergyReadout"
-                      and (node.get("literal") or {}).get("head") == "finnis_sinclair")
-        focus = node["operation"] == "attention" and (node.get("literal") or {}).get("normalization") == "dpa4"
+        options = node.get("literal") or {}
+        focus = node["operation"] == "attention" and options.get("normalization") == "dpa4"
         if focus or node["operation"] == "degree_rms":
             result["fp32_reductions"].append(key)
-        fallback = node["rule"] == "balance" and (node.get("literal") or {}).get("fallback") == "uniform"
-        axial = (node["rule"] in ("frame_pair", "frame_reduce")
-                 and not (node.get("literal") or {}).get("projection_smoothing"))
-        if axial:
+        if "axial" in flow[key]["branch_conditions"]:
             result["continuity"].setdefault("axial_cusps", []).append(key)
-        if (node["rule"] in _SWITCHES or extrema or selection or fallback or axial
-                or focus or fractional or node["operation"] in (
-                    "GRACERadialLayer", "performer", "GrimmeD4EnergyLayer",
-                    "slot_invariants", "mps_phase", "complex_contract",
-                    "channel_max", "SubgraphRadialLayer", "SphericalBesselRadialLayer", "CAMPRadialLayer", "cartesian_dyad",
-                    "DPA3RadialLayer", "DPA4RadialLayer", "DPA4CRadialLayer", "HyFFRadialLayer",
-                    "clamp", "where_lt", "switch_window", "degree_rms")):
+        if flow[key]["branch_conditions"] or flow[key]["domain_conditions"]:
             result["continuity"]["sites"].append(key)
         issue = _contract(node, live_spin=live_spin)
-        if issue:
+        # A detached response used only to choose a branch cannot enter
+        # its pullback. Preserve the branch condition and unknown contracts.
+        if issue and (key in pullback or issue[0] == "unreviewed"):
             kind, reason = issue
             diagnostic = dict(value=key, location=node["location"], operation=node["operation"],
-                              kind=kind, reason=reason)
+                              kind=kind, reason=reason, trace=trace(pullback if key in pullback else successor, key))
             if kind == "detached_max":
                 diagnostic["max_response"] = maximum_response(node)
             problems.append(diagnostic)
@@ -301,7 +184,7 @@ def analyze_derivatives(report):
             if stress["rule"] == "stress" and stress["inputs"] == [energy, force, *leaves]:
                 result["stress"] = dict(
                     deformation="right", leaves=list(leaves), gradient_consistency=result["gradient_consistency"],
-                    activity=_coordinate_activity(values, live, leaves),
+                    activity={k: v["activity"] for k, v in dependencies(values, successor, leaves).items()},
                 )
     return result
 

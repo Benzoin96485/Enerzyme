@@ -5,6 +5,9 @@ from .ir import check_recipe, load_recipe
 from .search import explain_rewrites
 from .fixed import freeze_block, freeze_recipe
 from .contractions import explain_contractions
+from .contracts import OperatorContract, contract_coverage, operator_contract
+from .dependencies import analyze_dependencies
+from .obligations import proof_obligations
 from .symmetry import analyze_symmetry, require_symmetry, symmetry_obligations
 from .derivatives import require_gradient_consistency, softmax_shift_bound
 from .response import measure_force_response
@@ -17,6 +20,11 @@ from .precision_report import format_precision_report, measure_precision
 from .rotation_risk import measure_rotation_risk, rotation_pairs
 
 __all__ = [
+    "OperatorContract",
+    "operator_contract",
+    "contract_coverage",
+    "analyze_dependencies",
+    "proof_obligations",
     "analyze_symmetry",
     "analyze_rewrites",
     "analyze_roundoff",

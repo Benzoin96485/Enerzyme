@@ -6,7 +6,6 @@ failed local identity is a counterexample to that rule, even if a particular
 choice of weights or a later cancellation hides it at the output.
 """
 
-from collections import deque
 from dataclasses import asdict
 from math import isqrt
 import re
@@ -14,7 +13,9 @@ import sys
 
 from . import graph_symmetry as rows
 from . import spherical_symmetry as grids
+from .contracts import RECIPE
 from .contractions import REDUCTIONS
+from .dependencies import outputs as selected_outputs, paths, premises as _premises, trace
 from .geometry import triplet_request
 from .ir import Port, _instructions, check_recipe, modelhub_entry
 
@@ -62,6 +63,8 @@ _RULES = {
     "reduce": "Reindex the incident rows in the sum or mean. Its count is invariant.",
     "other": "Equality of the two endpoint indices is invariant under a common relabeling. Sum the remaining edges.",
     "edge_residual": "The existence of edges is invariant, so both branches use the same residual update.",
+    "receiver_rows": "The receiver indices follow the edge permutation. Roles and distance cutoffs select "
+                     "corresponding rows.",
     "feature_norm": "Scalar row statistics and symmetric batch statistics commute with row permutation.",
     "rejection": "Subtract a scalar inner product times its direction. Both residuals retain the orthogonal action.",
     "degree_norm": "Norms of complete degree blocks are invariant. Rescale each block by invariant channel gains.",
@@ -143,93 +146,6 @@ _RULES = {
     "orders": "Keep the real and imaginary parts of each order together, with the same weight on each part.",
     "complex": "A complex-linear map commutes with the per-edge phase of each nonzero order.",
     "attention": "An invariant edge score and radial window give scalar weights under receiver reindexing.",
-}
-_OPERATIONS = {
-    **rows.OPERATIONS,
-    "bank_join": "route", "pair_radial_mlp": "scalar", "normalize_receiver": "scalar", "degree_dot": "dot",
-    "spin_convolution": "spin", "species_gates": "scalar", "expert_sum": "scalar", "learned_scale": "scale",
-    **dict.fromkeys(("slot_gather", "slot_reverse", "slot_split", "slot_join", "slot_mean"), "slots"),
-    "slot_attention": "slot_dot", "sinc_attention": "radial_attention", "slot_invariants": "slot_norms",
-    **dict.fromkeys(("sender", "receiver", "incoming", "outgoing"), "gather"),
-    **dict.fromkeys(("sum_sender", "sum_receiver", "sum_triplets", "mean_receiver"), "reduce"),
-    "sum_other_receiver": "other", "edge_residual": "edge_residual", "feature_norm": "feature_norm",
-    **dict.fromkeys(("linear", "linear_no_bias", "zero_linear", "zero_linear_no_bias", "species_linear"), "linear"),
-    **dict.fromkeys(("add", "sub", "concat", "split"), "channels"),
-    "bilinear": "bilinear",
-    "frame_reduce": "frame_reduce", "axial_linear": "axial_linear", "degree_projection": "degree_projection",
-    "graph_softmax": "graph_softmax", "graph_drop_path": "graph_drop_path",
-    "lebedev_product": "spherical_quadrature",
-    **dict.fromkeys(("abs", "asinh", "channel_bias", "channel_max", "coordination", "coordination_scale",
-                     "mish", "mix_modes", "silut", "where_lt"), "scalar"),
-    **dict.fromkeys(("silu", "shifted_softplus", "radial_mlp", "power_window", "windowed_sine",
-                     "clamp", "tanh", "gelu", "relu", "leaky_relu", "softplus", "normalized_silu", "tempered",
-                     "sqrt", "sqrt_offset", "rsqrt_offset", "switch_window", "divide_offset", "gated_mlp",
-                     "residual_stack", "residual_mlp", "species_mlp", "learned_sum", "repeat_channels"), "scalar"),
-    "euclidean_attention": "nonlocal", "performer": "performer",
-    "channel_outer": "bilinear", "cartesian_basis": "monomial", "density_product": "gate",
-    **dict.fromkeys(("shell_filter", "shell_mix", "shell_gate", "shell_scale", "shell_decay"), "shell"),
-    "density_invariants": "shell_invariants",
-    "frame_pair": "frame_pair", "rotary": "scalar", "mps_phase": "scalar", "complex_contract": "scalar",
-    "pair_distance": "norm", "species_select": "species",
-    "site_step": "site_update", "site_vectors": "site_pairs", "site_neighbors": "site_pairs",
-    **dict.fromkeys(("matrix_pack", "matrix_split", "stf_matrix"), "matrix"),
-    **dict.fromkeys(("matrix_square", "anticommutator"), "symmetric_product"),
-    "mul": "gate",
-    "softmax_receiver": "softmax",
-    "transport_sum": "transport",
-    "norm": "norm",
-    "harmonics": "harmonics",
-    "couple": "couple",
-    "dot": "dot",
-    "cross_gram": "dot", "scalar_vector_gram": "dot", "channel_gram": "dot",
-    "cartesian_harmonics": "harmonics", "orthonormal_probe": "projection",
-    "vector_tensor_invariants": "cartesian", "gaunt_bispectrum": "gaunt", "descriptor_calibration": "scalar",
-    "multipole_field": "field", "degree_rms": "degree_norm", "focus_gate": "gate",
-    "focus_so3_linear": "projection", "focus_so2_linear": "complex", "dynamic_degree_mix": "orders",
-    "so2_uv": "complex", "so2_product": "phase_product", "rotary_dot": "rotary", "so2_gate": "gate",
-    "scaled_activation": "scalar", "bounded_scale": "scale",
-    "vector_rejection": "rejection", "rejection_inner": "rejection",
-    **dict.fromkeys(("vector_norm", "tensor_rms", "coupled_rms", "sphc_invariants"), "degree_norm"),
-    "roll_channels": "channels", "split_degrees": "layout",
-    "polynomial_harmonics": "harmonics", "group_sparse_cg": "tensor_product",
-    "contract": "contract",
-    "density_normalize": "density",
-    "scale": "scale",
-    "channel_scale": "scale", "tanh_channel_scale": "scale",
-    "cartesian_powers": "dyad", "power_filter": "power_filter", "power_mix": "power_filter",
-    "power_norm": "power_norm",
-    "stf_outer": "cartesian", "stf_apply": "cartesian", "stf_trace_cube": "cartesian",
-    "cartesian_zeros": "zero",
-    "matrix_product": "product",
-    "cartesian_dyad": "dyad",
-    **dict.fromkeys(("cartesian_contract", "cartesian_couple", "cartesian_project"), "cartesian"),
-    **dict.fromkeys(("cartesian_linear", "cartesian_conditioned", "cartesian_path_mix"), "projection"),
-    "normalize_moment": "normalize", "equilibrate_charge": "balance",
-    "ones": "ones",
-    "divide": "scale", "index_add_receiver": "reduce", "species": "species",
-    **dict.fromkeys(("ones_like", "layer_norm", "sigmoid", "head_norm", "head_score", "head_dot",
-                     "head_linear", "smooth_leaky_relu", "normalized_smooth_leaky_relu"), "scalar"),
-    **dict.fromkeys(("unit_harmonics", "irreps_harmonics", "irreps_so3_harmonics"), "harmonics"),
-    **dict.fromkeys(("irreps_pack", "irreps_unpack", "irreps_to_sphere", "sphere_to_irreps", "degree"), "layout"),
-    "irreps_embed": "layout", "irreps_bilinear_split": "layout",
-    **dict.fromkeys(("irreps_linear", "irreps_linear_rs", "so3_linear", "irreps_affine",
-                     "irreps_conditioned"), "projection"),
-    **dict.fromkeys(("irreps_fc", "irreps_fc_rs", "irreps_tp", "irreps_square", "irreps_uuu",
-                     "irreps_depthwise", "irreps_depthwise_shared"), "tensor_product"),
-    "irreps_gate": "irrep_gate", "irreps_sigmoid_gate": "irrep_gate", "irreps_symmetric": "symmetric",
-    "irreps_layer_norm": "sphere_norm", "irreps_rms_norm": "sphere_norm",
-    "irreps_norm": "copy_norm", "irreps_shifted_layer_norm": "copy_normalization",
-    "irreps_batch_norm": "batch_normalization", "irreps_scale": "gate", "irreps_dot": "dot",
-    "degree_modulate": "gate", "degree_mix": "degree_mix", "degree_scalars": "layout",
-    "weighted_channels": "gate", "channel_product": "tensor_product", "sphc_gate": "gate",
-    "sparse_cg": "tensor_product", "irreps_channelwise": "tensor_product",
-    "sphere_seed": "sphere_seed", "sphere_norm": "sphere_norm", "zonal_seed": "zonal",
-    "rotate": "rotate", "rotate_inv": "lift", "rotate_transpose": "lift",
-    **dict.fromkeys(("so2_split", "so2_merge", "so2_modulate"), "orders"),
-    **dict.fromkeys(("so2_complex", "so2_linear"), "complex"),
-    **dict.fromkeys(("split_widths", "head_split", "replace_scalar"), "channels"),
-    **dict.fromkeys(("degree_gate", "sphere_gate", "head_mul", "irreps_head_mul"), "gate"),
-    "attention": "attention",
 }
 # In particular a finite grid is not a collection of independent 0e values.
 _DOMAINS = {"node", "edge", "triplet", "fragment", "fragment_edge", "neighbor", "fragment_neighbor",
@@ -345,17 +261,18 @@ def _finite_waves(op):
 
 
 def _local(op, ports, sphere, output, *, stochastic=True):
-    if op.kind in grids.GRIDS or (op.kind in grids.GRID_MAPS and any(p.irrep.startswith("grid:") for p in ports)):
+    contract = RECIPE.get(op.kind)
+    if contract is None:
+        return None, ("unknown", ACTIONS, f"No symmetry rule for {op.kind}.")
+    rule = contract.symmetry
+    if rule == "grid" or (op.kind in grids.GRID_MAPS and any(p.irrep.startswith("grid:") for p in ports)):
         return None, ("unknown", ("rotation", "inversion"),
                       "Finite spherical sampling needs a quadrature and aliasing bound for this action.")
-    rule = _OPERATIONS.get(op.kind)
-    if op.kind == "dropout":
+    if rule == "dropout":
         if stochastic and 0 < op.literal["p"] < 1:
             return "dropout", ("conditional", ACTIONS,
                                "Reuse the scalar dropout mask and permute its rows with the input.")
         rule = "channels"
-    if rule is None:
-        return None, ("unknown", ACTIONS, f"No symmetry rule for {op.kind}.")
     for port in ports:
         if rule == "spin" and port.domain == "operator" and port.irrep == "spin":
             continue
@@ -562,28 +479,9 @@ def _checks(values, inputs, issue=None):
     return checks
 
 
-def _premises(node):
-    # A composite proof refers to its external inputs. Keep the actual
-    # instruction operands and their strict local issues in the graph.
-    return node.get("premises", node["inputs"])
-
-
-def _paths(values, roots):
-    """Index the live proof premises and one shortest path from each to a root."""
-    successor = dict.fromkeys(roots)
-    pending = deque(successor)
-    while pending:
-        key = pending.popleft()
-        for source in _premises(values[key]):
-            if source not in successor:
-                successor[source] = key
-                pending.append(source)
-    return successor
-
-
 def _diagnostics(values, roots, *, all_causes=False):
     """Explain the first failure of each kind, or group every distinct live local issue."""
-    successor = _paths(values, roots)
+    successor = paths(values, roots, through="premises")
     explained = set()
     groups = {}
     # Values are inserted in execution order. Keep all local issues in the
@@ -601,10 +499,7 @@ def _diagnostics(values, roots, *, all_causes=False):
         elif failures <= explained:
             continue
         explained.update(failures)
-        path = []
-        while key is not None:
-            path.append(key)
-            key = successor[key]
+        path = trace(successor, key)
         evidence = {**issue, "location": value["location"], "operation": value["operation"], "trace": path}
         if all_causes:
             groups[cause] = dict(evidence, occurrences=1)
@@ -620,14 +515,8 @@ def symmetry_obligations(report, *, output=None):
     includes one example path and counts values, not paths through shared nodes.
     An unsupported program raises instead of returning a misleading empty list.
     """
-    outputs = report["outputs"]
-    if not outputs:
-        raise ValueError(report.get("unsupported", "no checked outputs"))
-    if output is not None and output not in outputs:
-        raise ValueError(f"unknown output {output!r}, available fields are {', '.join(outputs)}")
     result = []
-    for field in outputs if output is None else [output]:
-        item = outputs[field]
+    for field, item in selected_outputs(report, output).items():
         for cause in _diagnostics(report["values"], item["inputs"], all_causes=True):
             result.append(dict(cause, output=field))
         for cause in item["diagnostics"]:
@@ -644,13 +533,14 @@ def _literal(value):
     return value
 
 
-def _record(values, key, port, inputs, location, operation, rule, issue, literal=None, *, premises=None):
+def _record(values, key, port, inputs, location, operation, rule, issue, literal=None, *, premises=None, family="source"):
     node = dict(port=asdict(port), inputs=inputs, location=location, operation=operation,
-                rule=rule)
-    # Both parameter factories borrow a layout from a typed operand. The
-    # numerical tensor itself never reaches the factory or its pullback.
-    if operation in ("power_filter", "shell_filter"):
-        node["layout_inputs"], node["inputs"] = inputs, []
+                rule=rule, family=family)
+    contract = RECIPE.get(operation) if family == "recipe" else None
+    if contract and contract.layout:
+        node["layout_inputs"] = inputs
+        if contract.layout == "parameter":
+            node["inputs"] = []
     if premises is not None:
         node["premises"] = premises
     if rule in ("dropout", "fixed_phase_masks"):
@@ -797,22 +687,55 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                                    "input", rule, issue)
             return env[key]
 
+        def receiver_rows():
+            # The lowering tests the number of rows in this call, including
+            # any stricter block cutoff. It does not count edges per atom.
+            key = f"{prefix}.topology.receiver"
+            if key in values:
+                return key
+            options, parents = {}, []
+            if banks:
+                options["route"] = spec["blocks"][name]["route"]
+                parents.append(banks.index)
+            if program.cutoff is not None:
+                options["cutoff"] = program.cutoff
+            if pipeline is not None:
+                receiver = pipeline.topology[1 if spec["edge_convention"] == "swap" else 0]
+                if not options:
+                    return receiver
+                parents.append(receiver)
+                if program.cutoff is not None:
+                    length = "Dij_lr" if spec.get("edge_set") == "lr" else "Dij_sr"
+                    parents.append(pipeline.read(pipeline.core, length, "Core"))
+            return _record(values, key, Port("edge", "index", 1), parents, f"blocks.{name}",
+                           "selection" if pipeline else "input", "receiver_rows", None, options)
+
         lines = _instructions(spec["blocks"][name]["ops"], spec["schema"])
         for (position, _), op in zip(lines, program.ops, strict=True):
             keys = list(op.inputs)
-            # These operations also read a direction from the geometry provider.
-            if op.kind in _FRAME_OPS or op.kind in ("harmonics", "unit_harmonics", "irreps_harmonics",
-                                                    "irreps_so3_harmonics", "transport_sum", "axial_linear"):
+            contract = RECIPE.get(op.kind)
+            implicit = contract.resolve(op.literal, training=stochastic, arity=len(keys)).implicit if contract else ()
+            if "direction" in implicit:
                 keys.append("direction")
             inputs = [read(k) for k in keys]
             ports = [program.ports[k] for k in (*keys, *op.outputs)]
-            if op.kind in ("incoming", "outgoing", "sum_triplets"):
+            if "triplets" in implicit:
                 inputs.append(triplets)
+            elif "receiver_rows" in implicit:
+                inputs.append(receiver_rows())
+            elif "fragment_rows" in implicit:
+                # Atom-to-fragment edges can disappear despite nonempty membership.
+                if "topology.fragment_edges" not in values:
+                    members = "topology.fragments"
+                    _record(values, "topology.fragment_edges", Port("fragment_edge", "index", 1),
+                            [members, *values[members]["inputs"]], "fragments", "selection", "receiver_rows",
+                            None, dict(cutoff=spec["fragments"]["cutoff"]))
+                inputs.append("topology.fragment_edges")
             elif pipeline is not None:
                 if op.kind == "cartesian_harmonics":
                     inputs = pipeline.harmonic_inputs(op, inputs)
-                inputs.extend(pipeline.implicit_inputs(op, _OPERATIONS.get(op.kind)))
-            if _OPERATIONS.get(op.kind) == "fragment":
+                inputs.extend(pipeline.implicit_inputs(op, implicit))
+            if "fragments" in implicit:
                 inputs.append("topology.fragments")
             if _finite_waves(op):
                 issue = ("conditional", ("inversion",),
@@ -868,7 +791,10 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                     literal = dict(epsilon=CHARGE_BALANCE_EPS)
                     literal.update({"fallback": "uniform"} if mode == "legacy" else {"mode": mode})
                 env[out] = _record(values, f"{prefix}.{out}", program.ports[out], inputs,
-                                   f"blocks.{name}.{position}", op.kind, rule, issue, literal, premises=premises)
+                                   f"blocks.{name}.{position}", op.kind, rule, issue, literal, premises=premises,
+                                   family="recipe")
+                if op.kind == "dropout":
+                    values[env[out]]["training"] = stochastic
                 if op.kind in _FRAME_OPS:
                     values[env[out]]["frame_backend"] = backend
                     if polar_recursive:
@@ -986,7 +912,7 @@ def _activation_evidence(report, sites):
         report["assumptions"].append(_RULES["spherical_activation"])
     for outputs in (report.get("core_outputs", {}), report["outputs"]):
         for result in outputs.values():
-            live = _paths(report["values"], result["inputs"])
+            live = paths(report["values"], result["inputs"], through="premises")
             projections = [key for key in quadrature if key in live]
             if projections:
                 result["quadrature_sites"] = projections
