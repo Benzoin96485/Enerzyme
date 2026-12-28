@@ -330,6 +330,92 @@ two fitted plans. Inspect `independent_test.added_operations` in a
 calibration report. It recommends a comparison without replacing the
 measured selection or attributing a saving to a plan that never ran.
 
+### Check payback on four new frames
+
+Try the named model with a built-in initialization. This example uses
+Enerzyme alone. From an empty directory, save the MD22 buckyball catcher
+coordinates as `catcher.npz` with float32 `R` in Å and integer `z`. The
+frame numbers are zero-based. Keep the fit, veto, calibration test and
+deployment sets separate.
+
+```bash
+set -euo pipefail
+# Run from a clean folder containing the MD22 catcher coordinates R and atomic numbers z.
+model=visnet
+data=catcher.npz
+split=(--frame 10 --edge-frame 32 --holdout 14 25 --test-frames 17 26 31)
+test_frames=(7 18 27 35)
+context=(--block-backend recipe --dataset "$data" --graph-radius 5 --mode frozen --device cuda --dtype float32)
+python -m enerzyme.diagnostics.calibration --only "$model" "${context[@]}" \
+    "${split[@]}" --algebra --max-variants 4 --workspace-mib 512 \
+    --expected-calls 3000 --repeats 6 --out profile.json
+observe_profile() {
+    python -m enerzyme assess "$model" "${context[@]}" --init-seed 241 \
+        --frames "${test_frames[@]}" --repeats 7 "$@"
+}
+observe_profile --output original.json
+observe_profile --fusion-profile profile.json --baseline original.json --output deployed.json
+```
+
+In `deployed.json`, check `comparison.timing.selected_warmups` and
+`comparison.timing.calibration_payback`. If the original and installed
+times are $a$ and $b$ ms (means of four frame medians) and the full
+calibration took $C$ seconds, the projected ratio over $H$ calls is
+$a/(b+1000C/H)$. The first profitable call is
+$\lfloor 1000C/(a-b)\rfloor+1$ for an active plan with $a>b$.
+The charge includes model preparation, fit, veto and the calibration
+test. It excludes interpreter startup and fresh deployment warmup.
+
+We ran the three commands in separate processes sharing a fresh cache
+per row on a V100. Use `model=et` for ET. For MD22's double-walled
+nanotube substitute frames 14 and 39 for the endpoints, 17 and 29 for
+veto, 20, 28 and 36 for the calibration test and 15, 21, 30 and 37 for
+deployment. Both models used seed 241. Changing the horizon can change
+the choice.
+
+| PyTorch | Model | Input | Selected / 4 | Warm ratio | First profitable call | Ratio at 3,000 |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2.13 | ViSNet | catcher | 4 | 1.769 | 1,053 | 1.393 |
+| 2.13 | ViSNet | tube | 4 | 2.137 | 663 | 1.708 |
+| 2.13 | ET | catcher | 0 | 0.978 | — | — |
+| 2.13 | ET | tube | 4 | 1.202 | 3,031 | 0.998 |
+| 2.5.1 | ViSNet | catcher | 4 | 1.249 | 2,840 | 1.011 |
+| 2.5.1 | ViSNet | tube | 4 | 2.048 | 763 | 1.617 |
+| 2.5.1 | ET | catcher | 4 | 1.067 | 10,273 | 0.867 |
+| 2.5.1 | ET | tube | 4 | 1.085 | 7,725 | 0.890 |
+
+Each row is one run in a fixed order. Treat near-ties as uncertain. ET
+on the 2.13 catcher stayed on the fallback. All eight installed reports
+returned `review`. A runtime policy leaves static execution claims open,
+and ViSNet also has a cutoff warning about affine bias. Veto and
+calibration-test discrepancies were at most $1.80\times 10^{-6}$ under
+$|\Delta|/(1+|\mathrm{reference}|)$. The later assessments compare timing
+and diagnostic summaries. Direct elementwise validation on those four
+frames and a test of predictive accuracy would require separate evidence.
+
+### Why the order of first calls matters
+
+In 14 paired calibrations with both nested alternatives admitted, changing
+which candidate ran first changed ten decisions. All ten favored the
+later candidate. Inspect `startup_alternative` in the selected plan for
+a strict reversal between the warm and charged rankings at equal priority.
+It leaves dispatch unchanged. In the CLI runs above, two ViSNet plans
+showed this warning. Their extra radial projection lost to the smaller
+plan in all four fit rounds despite the overall improvement over the
+original model.
+
+In a separate balanced test of the 48 affected frame comparisons, using
+the warm winner helped 33 times, hurt once and was unresolved 14 times.
+The median paired ratio was 1.0066. ET on the nanotube needed an extra
+307 MiB for a ratio of 1.018. Check the memory cost before changing a plan.
+
+We also launched each graph alone in a fresh process. With an empty
+cache, the median absolute difference between first-call premiums was
+24 ms for 16 pairs with the same Triton binaries. In four ET catcher
+pairs where one plan compiled six binaries and the other compiled none,
+it reached 4.25 s. Include several graph sizes in a cold deployment test.
+A later step can trigger another compilation even after the first finishes.
+
 ### Does the projection transfer to CPU?
 
 We used the same mapped initialization (seed 123) on one Xeon Platinum
