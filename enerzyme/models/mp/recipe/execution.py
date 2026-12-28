@@ -494,6 +494,7 @@ class RecipeSearch:
     candidates: tuple[Execution, ...]
     truncated: bool
     strategy: str = "breadth_first"
+    workspace_bytes: int | None = None
 
     def describe(self):
         return dict(
@@ -504,6 +505,10 @@ class RecipeSearch:
         )
 
     def choose(self, model, ctx, policy):
+        # Several lowered calls carry literal scratch limits. Changing only
+        # the selector would leave these calls on their previous budget.
+        if self.workspace_bytes is not None and self.workspace_bytes != policy.workspace_bytes:
+            raise ValueError("Workspace limit changed. Reinstall with compile_layers(model, policy=policy).")
         x = _edge_input(ctx)
         eligible = policy.recipe_graph_ids(getattr(getattr(model, "layer_plan", None), "signature", None))
         if (
@@ -566,13 +571,35 @@ class RecipeSearch:
         # channel trials interpolate only between two checked counts. The
         # workload keeps the actual center count and checks every layout.
         plain_rows = "stages" not in binding and "biknn_graph" not in ctx.inputs
+        # A staged program can also have one edge domain. Check the
+        # declaration as well as today's sizes: a dormant triplet stage
+        # can report zero paths on a graph that happens to be sparse.
+        edge_rows = plain_rows or (
+            "stages" in binding and "biknn_graph" not in ctx.inputs and x is ctx.rbf
+            and 0 < len(x) == ctx.num_edges and all(row == [len(x), 0] for row in layout)
+            and all(s["layout"] is None for s in binding["stages"].values())
+        )
         wide_steps = getattr(model, "_precision_steps", None)
+        subnormal = None
         for c in candidates:
             key = c.key
             # Canonicalize dormant stages first. An unmeasured equivalent
             # may be the canonical live graph and must not be displaced.
             if eligible is not None and key["graph_id"] not in eligible:
                 continue
+            if "cpu_basis_linear" in key["operations"] or "cpu_basis_layout" in key["operations"]:
+                from .basis_linear import _scale_range
+
+                # Equal shapes alone do not distinguish a slow subnormal
+                # radial tail from an ordinary basis. Keep both trials
+                # eligible since weight pullbacks can win independently.
+                if (x.device.type != "cpu" or x.layout != torch.strided or x.is_nested
+                        or torch._is_zerotensor(x) or torch._C._functorch.is_legacy_batchedtensor(x)
+                        or not x.numel() or (x.numel() + 2) * x.element_size() > policy.workspace_bytes):
+                    continue
+                if subnormal is None:
+                    subnormal = _scale_range(x.detach(), down=False)
+                key = dict(key, basis_subnormal=subnormal)
             if not ctx.num_edges and ("receiver_moments_bmm" in key["operations"] or "weighted_lift" in key["operations"]):
                 continue
             if "cuda_transport_sum" in key["operations"] or "cuda_rejection_inner" in key["operations"]:
@@ -610,7 +637,7 @@ class RecipeSearch:
                 # grouped radial map disappears when selecting a node edit.
                 # Require both endpoints for that comparison.
                 (edge_kernels if policy.keep_recipe else node_graphs).add(key["graph_id"])
-            if c.edge_kernel and plain_rows:
+            if c.edge_kernel and edge_rows:
                 if "angular_bmm" in key["operations"]:
                     # Only a common unrestricted row layout may transfer.
                     # N and K fix both padded BMM shapes. Also bracket T.
@@ -641,6 +668,9 @@ class RecipeSearch:
                 if model.training and any(getattr(m, "track_running_stats", False) for m in model.modules()):
                     continue
             workspace = c.workspace(ctx, layout, nodes=nodes)
+            if "cpu_basis_layout" in key["operations"]:
+                # The probe and retained transposes do not overlap.
+                workspace = max(workspace, (x.numel() + 2) * x.element_size())
             if wide_steps is not None:
                 # A mixed block schedule can use eight bytes per element
                 # even with FP32 inputs. Never reuse a pre-span timing.
@@ -831,7 +861,10 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         op.kind == "rejection_inner" for p in programs.values() for op in p.ops
     )
     vectors = (transport or rejection) and any(_vector_target(p) for p in model.parameters())
-    if not candidates and not channels and not angular and not moments and not rows and not vectors:
+    cpu_basis = per_edge and (recorded is None or {"cpu_basis_linear", "cpu_basis_layout"} & recorded) and any(
+        p.device.type == "cpu" and p.dtype in (torch.float32, torch.float64) for p in model.parameters()
+    )
+    if not (candidates or channels or angular or moments or rows or vectors or cpu_basis):
         return None
     packed = columns = 0
     for group in groups:
@@ -937,6 +970,19 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
 
         if moments:
             add_lifts(False)
+    if cpu_basis:
+        from .basis_linear import basis_choice
+
+        # Preserve the static and reciprocal controls at small caps. Old
+        # measured profiles omit this rule and keep their entire prefix.
+        head = min(max_variants - len(choices), 2)
+        choices.extend(map(compile_one, candidates[:head]))
+        candidates = candidates[head:]
+        if recorded is None or "cpu_basis_linear" in recorded:
+            include(basis_choice(baseline, workspace_bytes, model))
+        if recorded is None or "cpu_basis_layout" in recorded:
+            uses = [calls[name] for name in reference.blocks]
+            include(basis_choice(baseline, workspace_bytes, model, uses=uses))
     remaining = max_variants - len(choices)
     truncated = truncated or len(candidates) > remaining
     choices.extend(map(compile_one, candidates[:remaining]))
@@ -950,4 +996,4 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
                 continue
             if not include(_channel_choice(products, workspace_bytes, layout, cuda=True)):
                 break
-    return RecipeSearch(baseline, tuple(choices), truncated, strategy) if choices else None
+    return RecipeSearch(baseline, tuple(choices), truncated, strategy, workspace_bytes) if choices else None

@@ -8,7 +8,7 @@ from torch import fx, nn
 from ..nn.guards import can_inline
 from ..nn.radial_projection import projection_key
 from .algebra_preservation import _require, _same
-from .lower import _affine_sum, _project_or_read, affine_sums, lower, radial_names
+from .lower import _affine_sum, _project_or_read, affine_sums, lower, projection_owner, radial_names
 from .optimize import plan, split_radial
 
 
@@ -122,16 +122,6 @@ def _reads(owner, fn, extra):
     """Resolve actual cache accesses, including the value used on a miss."""
     import operator
 
-    def resolve(node):
-        if node.op == "get_attr":
-            return fn.get_submodule(node.target)
-        if node.op == "placeholder" and node.target == "owner":
-            return owner
-        if node.op == "call_function" and node.target in (getattr, operator.getitem):
-            parent, key = node.args
-            return resolve(parent)._modules[str(key)]
-        raise ValueError("Indirect projection owner.")
-
     for node in fn.graph.nodes:
         if node.op != "call_function" or node.target not in (_affine_sum, _project_or_read):
             continue
@@ -146,7 +136,7 @@ def _reads(owner, fn, extra):
                      and value.args[0].op == "placeholder" and value.args[0].target == "extra"
                      and type(value.args[1]) is int, "Unknown projection input.")
             source = "recipe_" + extra[value.args[1]]
-        yield resolve(module), field, source
+        yield projection_owner(owner, fn, module), field, source
 
 
 def _embed_reads(embed):

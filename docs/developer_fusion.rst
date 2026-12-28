@@ -303,6 +303,67 @@ native FP32 and 1.66e-7 for the candidate. Check the seven-frame SCF
 trace and force errors alongside the timings. The double-reference run
 reused the earlier compiler cache.
 
+.. _basis-recipe-plans:
+
+Differentiate a radial projection on CPU
+----------------------------------------
+
+Suppose a lowered program reads the shared radial basis
+:math:`X\in\mathbb R^{E\times D}` through an affine map with
+:math:`W\in\mathbb R^{H\times D}` and bias :math:`b`. For upstream
+derivative :math:`G`, exchange the free indices of a single contraction,
+
+.. math::
+
+   T(X,G,W)=\sum_{e,d,h} X_{ed} G_{eh} W_{hd},\qquad
+   Y_{eh}=b_h+\partial_{G_{eh}}T.
+
+The two matrix pullbacks and the optional bias pullback are
+
+.. math::
+
+   \bar X=GW,\qquad \bar W=(X^\top G)^\top,\qquad
+   \bar b_h=\sum_e G_{eh}.
+
+For a force loss, differentiating :math:`\bar X` with cotangent :math:`U`
+gives :math:`UW^\top` for :math:`G` and :math:`(U^\top G)^\top` for
+:math:`W`. The latter product contracts over many edges. Its operand
+order can matter even if the forward times are identical.
+
+* ``cpu_basis_layout`` makes the :math:`D\times H` right operand
+  contiguous and leaves differentiation to PyTorch. In particular,
+  calculating forces alone can skip unused weight gradients. Reserve
+  :math:`\sum_i n_i D_i H_i` elements for the packed weights, where
+  :math:`n_i` counts scheduled uses of site :math:`i`. Several packs can
+  live until the same backward. The transpose is rebuilt from each live
+  weight, including after an optimizer step.
+* ``cpu_basis_linear`` chooses the product for the missing argument of
+  :math:`T` at each derivative order. It saves only the original operands
+  needed by those derivatives. If the first operand :math:`A` of a
+  forward or weight product contains subnormals, a second option within
+  this implementation is
+
+  .. math::
+
+     (A,B) \longmapsto (2^p A, 2^{-p}B),\qquad
+     p=23\ \text{(FP32)},\quad p=52\ \text{(FP64)}.
+
+  Each scalar product is unchanged in real arithmetic. Use the shift
+  only on finite contiguous operands when the lift stays finite, its
+  inverse restores the input bits and the shrunk entries are all zero
+  or normal with no nonzero entry lost. Apply it inside a single
+  unrecorded contraction. Differentiating through the scaled operands
+  could overflow an intermediate derivative. Tensor fallbacks cover
+  transformed derivatives. The extra scratch estimate in elements is
+  :math:`ED+\max(ED,DH,EH)+2` per site. Omit :math:`EH` when no weight
+  derivative is needed. Count the peak because the buffers are temporary.
+
+Both candidates keep the stored weights and bias. The checks in
+:file:`test/compiler/test_basis_linear.py` cover scaling at the exponent
+boundaries, mixed derivatives, repeated weights and the workspace limit.
+Reduction order can still change. Compare the full step with an ordinary
+repeat and a wider reference. See :ref:`basis-recipe-calibration`.
+
 .. _vector-recipe-plans:
 
 Transport and projected inner products

@@ -671,6 +671,11 @@ different settings warns about the change. Retest with the intended
 budget before crediting the new choice. Older profiles can only warn
 about fields they recorded.
 
+When changing the workspace limit in Python, reinstall the plan with
+``compile_layers(model, policy=policy)`` before the next call. A compiled
+recipe can have the previous limit embedded in its operations. A change
+on the selector alone would leave two different limits in effect.
+
 Check ``independent_test.baseline`` before quoting a speedup. Installing
 a measured policy can change the code that runs even when no rule wins.
 For example, an unoptimized recipe might materialize every neighbor feature
@@ -1235,6 +1240,55 @@ For this run, the NPZ contains seven distinct HcgC frames with
 neighbor counts. Check ``independent_test.status`` and
 ``independent_test.active_by_rule`` before quoting a speedup. A
 correct fallback on every frame establishes no acceleration.
+
+.. _basis-recipe-calibration:
+
+Measure a radial projection on CPU
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A trainable linear map of the radial basis can spend much of a force
+training step accumulating its weight gradient. Test both implementations on
+the machine that will run the model. This example uses an NPZ with at
+least 40 frames and keys ``z``, ``R``, ``E`` and ``F``, with a 5 Å graph.
+Use a fresh output path.
+
+.. code-block:: bash
+
+   enerzyme calibrate --only schnet --block-backend recipe \
+       --dataset aspirin.npz --graph-radius 5 \
+       --frame 0 --edge-frame 1 2 3 4 5 6 7 8 9 \
+       --holdout 11 13 --test-frames 10 15 22 39 \
+       --mode train --loss E_per_atom=1 --loss Fa=1 \
+       --device cpu --dtype float32 --algebra --max-variants 4 \
+       --workspace-mib 32 --reference native --repeats 6 \
+       --expected-calls 3000 --out basis.json
+
+To test a standalone recipe, replace ``--only schnet --block-backend
+recipe`` with ``--recipe example/compiler/exchange_windowed.yaml``
+from the repository root. Both commands use initialized weights. Repeat
+with a checkpoint and the real loss before deciding which plan to use.
+
+#. Read ``independent_test.status`` first. A failed test blocks loading.
+   With ``--reference native`` agreement is relative to the original
+   precision. Repeat with ``--reference float64`` to check that choice.
+#. Inspect selected operations on the test frames. ``cpu_basis_layout``
+   changes the memory layout for trainable weights. ``cpu_basis_linear``
+   can also run with frozen weights and handles very small radial tails.
+   A candidate needs a win on the complete step. The search cap limits
+   the number of alternatives. Raising it can expose additional rules.
+#. Look at the measured edge counts. Reuse across counts requires an
+   eligible graph and two compatible endpoints. A staged program can
+   qualify when every stage uses the same edge rows. Padded neighbors
+   and separate triplet domains cannot use this shortcut. A change in
+   the subnormal test on the basis can also cause a miss.
+#. Compare elapsed time against the original configured plan. Include
+   the cost of calibration, holdouts and final replay when estimating
+   how many calls will repay setup. A pass with no selected operation
+   provides no evidence of a faster projection.
+
+Keep thread settings and denormal handling fixed. These trials leave
+the floating-point environment untouched. See :ref:`basis-recipe-plans`
+for the equations and workspace estimates.
 
 .. _vector-recipe-calibration:
 

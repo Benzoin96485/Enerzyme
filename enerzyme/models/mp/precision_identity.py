@@ -73,6 +73,10 @@ def backend_controls(device):
         ) if key in os.environ}
         if env:
             common["cpu_environment"] = env
+        # Thread-local underflow handling can dominate CPU projections.
+        # Probe a real operation without mutating the caller's FP state.
+        if sys.float_info.min * 0.5 == 0.0:
+            common["flush_denormal"] = True
         overrides = mkldnn_overrides()
         if overrides:
             common["mkldnn_precision"] = overrides

@@ -159,6 +159,18 @@ def make_linear(width, output, bias, *, zero=False):
     return layer
 
 
+def projection_owner(owner, fn, node):
+    """Resolve only the registered module paths emitted for an affine read."""
+    if node.op == "get_attr":
+        return fn.get_submodule(node.target)
+    if node.op == "placeholder" and node.target == "owner":
+        return owner
+    if node.op == "call_function" and node.target in (getattr, operator.getitem):
+        parent, key = node.args
+        return projection_owner(owner, fn, parent)._modules[str(key)]
+    raise ValueError("Indirect projection owner.")
+
+
 def _project_or_read(layer, rbf, cache, source):
     if cache is not None:
         projected = cache.get(projection_key(layer, source))
