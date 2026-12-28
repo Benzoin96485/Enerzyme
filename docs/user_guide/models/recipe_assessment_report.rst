@@ -228,6 +228,15 @@ If none reached the policy, check the program and the eligibility of
 the operations before collecting more timings. See :ref:`fusion-warmup`
 for per-graph counts and the distinction between a choice and a launch.
 
+For example, we replayed 16 SchNet and ET profiles on 12 later aspirin
+frames per profile. On a new node of the same Xeon model with the same
+software stack, all 40 exact selections and 24 interpolations matched.
+The other 128 frames each had a candidate outside the fitted edge range
+and another with an unmeasured workload. Changing the CPU model, the
+software stack or both produced 576 fallbacks in 576 tests. This checks
+which timing records the runtime accepts. Measure speed again on the
+new target.
+
 ``comparison.timing`` gives each matched batch one vote, including
 fallbacks. Let :math:`B` and :math:`A` be the arithmetic means of
 the per-batch medians in milliseconds before and after installing the
