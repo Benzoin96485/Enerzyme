@@ -60,6 +60,9 @@ _ADVICE = {
     "unbounded_logit": (
         "bound_logit", "Check the score at the active-set boundary before relying on the mass window.",
     ),
+    "unproved_growth": (
+        "bound_growth", "Check the operand's growth and derivative bounds before applying the nonlinear map.",
+    ),
     "unproved_domain": (
         "bound_operand", "Check the operand's range on both sides and bound the denominator away from zero.",
     ),
@@ -68,6 +71,9 @@ _ADVICE = {
     ),
     "interior_singularity": (
         "check_pole", "The operand reaches a singularity inside the live interval. Check its domain before pooling.",
+    ),
+    "unproved_row_mapping": (
+        "trace_rows", "Check whether the gate and selection refer to the same atom or edge after pooling.",
     ),
     "branch_mismatch": (
         "compare_branches", "Compare both selected values and their derivatives on the same switching surface.",

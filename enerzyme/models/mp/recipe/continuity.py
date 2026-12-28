@@ -63,9 +63,22 @@ class _Fact:
     # A finite row of unspecified order is safe under multiplication
     # by a gate. An unresolved domain is not.
     regular: bool = True
+    # A signed order p controls D^k f = O(t^(p-k)) for k = 0, 1, 2.
+    # A matching lower bound on |f| is stronger. A projection, sum or
+    # contraction can cancel, so a generic transfer forgets that bound.
+    two_sided: bool = False
 
-    def via(self, name, *, support=None):
-        return _Fact(self.power, self.reason, (*self.path, name), support=support, regular=self.regular)
+    def via(self, name, *, support=None, two_sided=False):
+        return _Fact(self.power, self.reason, (*self.path, name), support=support,
+                     regular=self.regular, two_sided=two_sided)
+
+    def growth(self):
+        p = self.power if self.regular else None
+        bounded = None
+        if p is not None and (p >= 0 or self.two_sided):
+            bounded = p >= 0
+        return dict(order=p, bounded=bounded, two_sided=self.two_sided,
+                    derivative_orders=[p - 1, p - 2] if p is not None else None)
 
 
 @dataclass(frozen=True)
@@ -153,31 +166,51 @@ def _preserves_zero(op):
     return _resolved(op).boundary == "preserve"
 
 
+def _power_factor(contract, base, name, cutoff, domain):
+    """Transfer y = (x + offset)^a, including a denominator's reciprocal."""
+    if not domain or domain[0] not in ("separated", "simple_root"):
+        return _Fact(None, "unproved_domain", (*base.path, name), regular=False)
+    if not base.regular:
+        return _Fact(None, "unproved_growth", (*base.path, name), regular=False)
+    if domain[0] == "simple_root":
+        # A simple zero at the list cutoff is separated from an inner clip.
+        order = domain[1] if domain[2] == cutoff else 0
+    elif (base.power or 0) < 0:
+        # A finite shift preserves a proven pole. The chain rule includes
+        # b^(a-2) (Db)^2, so a one-sided O bound on b is insufficient even
+        # for a positive square root with an argument bounded below by 1.
+        if not base.two_sided:
+            return _Fact(None, "unproved_growth", (*base.path, name), regular=False)
+        order = contract.exponent * base.power
+    else:
+        order = 0
+    reason = "singular_factor" if order < 0 else "bounded_factor"
+    return _Fact(order, reason, (*base.path, name), two_sided=True)
+
+
 def _edge(op, name, facts, cutoff, domain=None):
     kind = op.kind
-    if kind in {"switch_window", "power_window", "windowed_sine", "exp_normal"} and not facts[0].distance:
-        # Scalar type and spelling are insufficient. In particular, a user
-        # instruction may bind bond_length before its first free reference.
-        return _Fact(None, "unverified_distance", (*op.inputs, name))
     contract = _resolved(op)
     rule = contract.boundary
     if rule == "domain":
-        if not domain or domain[1] is None:
-            return _Fact(None, "unproved_domain", (*op.inputs, name), regular=False)
-        _, power, root = domain
-        if root is not None and root != cutoff:
-            power = 0  # The pole on the outer graph is bounded at an inner clip.
-        factor = _Fact(power, "singular_factor" if power < 0 else "bounded_factor", (name,))
-        return _product([facts[0], factor]).via(name) if len(facts) == 2 else factor
+        factor = _power_factor(contract, facts[-1], name, cutoff, domain)
+        if len(facts) == 1:
+            return factor
+        return _product([facts[0], factor]).via(name, two_sided=facts[0].two_sided and factor.two_sided)
     if rule == "product":
         support = None
         if kind == "mul" and all(f.support is not None for f in facts):
             support = min(f.support for f in facts)
-        return _product(facts).via(name, support=support)
+        two_sided = kind == "mul" and all(f.two_sided for f in facts)
+        return _product(facts).via(name, support=support, two_sided=two_sided)
     if any(not f.regular or (f.power or 0) < 0 for f in facts) and kind not in ("scale", "divide"):
         # A nonlinear map of a divergent argument need not admit a power
         # expansion. Do not silently preserve or discard the singularity.
-        return _Fact(None, "unproved_domain", (*op.inputs, name), regular=False)
+        return _Fact(None, "unproved_growth", (*op.inputs, name), regular=False)
+    if kind in {"switch_window", "power_window", "windowed_sine", "exp_normal"} and not facts[0].distance:
+        # Scalar type and spelling are insufficient. In particular, a user
+        # instruction may bind bond_length before its first free reference.
+        return _Fact(None, "unverified_distance", (*op.inputs, name))
     if kind == "exp_normal":
         return _window(name, "cosine", op.literal["cutoff_sr"], cutoff)
     if rule == "window":
@@ -218,8 +251,9 @@ def _edge(op, name, facts, cutoff, domain=None):
     if rule == "mix":
         return _weakest(facts).via(name)
     if _preserves_zero(op):
-        positive = kind in {"scale", "divide"} and isinstance(op.literal, (int, float)) and op.literal > 0
-        return facts[0].via(name, support=facts[0].support if positive else None)
+        constant = kind in {"scale", "divide"} and isinstance(op.literal, (int, float))
+        support = facts[0].support if constant and op.literal > 0 else None
+        return facts[0].via(name, support=support, two_sided=constant and op.literal != 0 and facts[0].two_sided)
     if rule == "affine":
         if isinstance(op.literal, dict) and op.literal.get("bias") is False:
             return facts[0].via(name)
@@ -948,7 +982,10 @@ def _block(program, carry, inputs, radii, record, region, spec, views, evaluatio
                 domain = program.ports[name].domain
                 if domain in _DOMAINS:
                     graph = _DOMAINS[domain]
-                    value = _edge(op, name, args, radii[graph], limits.domains.get(prefix + name))
+                    key = prefix + name
+                    value = _edge(op, name, args, radii[graph], limits.domains.get(key))
+                    if contract.boundary == "domain" and key in limits.domains and radii[graph] == limits.radii[key]:
+                        limits.growth[key] = value.growth()
                     if value is None and name == op.name and op.kind not in _LOCAL:
                         # An opaque operation might change *other* rows too,
                         # independently of any gate on the disappearing row.

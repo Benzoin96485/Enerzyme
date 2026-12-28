@@ -37,9 +37,14 @@ class OperatorContract:
     # Transfer of a disappearing row's order through the local map.
     # Specialized reductions and unreviewed maps have no implicit zero rule.
     boundary: str | None = None
-    # Exponent on a factor at a simple zero. Negative powers require a
-    # lower bound on the base, positive powers require an upper bound.
+    # For domain factors y = b^a, b is the shifted operand. Its domain
+    # condition alone cannot establish y's order. A two-sided magnitude
+    # bound |b| = Θ(t^p) and D^k b = O(t^(p-k)) give D^k y = O(t^(ap-k)).
+    # A window declares its exponent at the cutoff directly.
     exponent: int | float | None = None
+    # Row incidence for branch differences and gates. A gather pulls a
+    # field back along a named projection. Reductions pool its fibers.
+    row_map: tuple[str, ...] = ()
 
     def resolve(self, literal=None, *, training=True, arity=None):
         """Specialize a declaration before binding the implicit operands.
@@ -117,7 +122,7 @@ def _recipe(add):
     add("angular_sum", "chain", "angular_bilinear")
     add("attention", "attention", "attention", implicit=("topology",),
         resolver=_when("active_set", lambda opt: opt.get("normalization", "softmax") in ("softmax", "dpa4")),
-        boundary="attention")
+        boundary="attention", row_map=("segment", "receiver"))
     add("axial", "chain", "axial_product", branches=("branch",))
     add("axial_linear", "chain", "axial_linear", implicit=("direction", "frame"), boundary="preserve")
     add("balance", "chain", "equilibrate_charge", implicit=("batch_seg",),
@@ -164,8 +169,10 @@ def _recipe(add):
     add("gate", "chain", "degree_gate degree_modulate density_product head_mul irreps_head_mul irreps_scale mul "
         "sphc_gate weighted_channels", boundary="product")
     add("gate", "chain", "focus_gate so2_gate sphere_gate", boundary="local")
-    add("gather", "chain", "receiver sender", implicit=("topology",), boundary="free")
-    add("gather", "chain", "incoming outgoing", implicit=("triplets",))
+    for endpoint in ("receiver", "sender"):
+        add("gather", "chain", endpoint, implicit=("topology",), boundary="free", row_map=("gather", endpoint))
+    for leg in ("incoming", "outgoing"):
+        add("gather", "chain", leg, implicit=("triplets",), row_map=("gather", leg))
     add("gaunt", "chain", "gaunt_bispectrum")
     add("graph_drop_path", "chain", "graph_drop_path", implicit=("batch_seg",))
     add("graph_softmax", "chain", "graph_softmax", implicit=("batch_seg",))
@@ -199,7 +206,8 @@ def _recipe(add):
     add("orders", "chain", "so2_merge", boundary="mix")
     add("orders", "chain", "so2_modulate", boundary="product")
     add("orders", "chain", "so2_split", boundary="preserve")
-    add("other", "chain", "sum_other_receiver", implicit=("topology",), boundary="sum")
+    add("other", "chain", "sum_other_receiver", implicit=("topology",), boundary="sum",
+        row_map=("reduce", "receiver"))
     add("performer", "chain", "performer", implicit=("batch_seg",), branches=("branch",))
     add("phase_product", "chain", "so2_product", boundary="local")
     add("power_filter", "chain", "power_mix", implicit=("receiver_rows",), row_guard=2,
@@ -212,12 +220,17 @@ def _recipe(add):
     add("projection", "chain", "irreps_affine irreps_linear irreps_linear_rs", boundary="affine")
     add("projection", "chain", "so3_linear", boundary="local")
     add("radial_attention", "chain", "sinc_attention")
-    add("reduce", "chain", "index_add_receiver sum_receiver sum_sender", implicit=("topology",), boundary="sum")
-    add("reduce", "chain", "mean_receiver", implicit=("topology",), boundary="mean")
-    add("reduce", "chain", "sum_triplets", implicit=("triplets",))
+    add("reduce", "chain", "index_add_receiver sum_receiver", implicit=("topology",),
+        boundary="sum", row_map=("reduce", "receiver"))
+    add("reduce", "chain", "sum_sender", implicit=("topology",), boundary="sum", row_map=("reduce", "sender"))
+    add("reduce", "chain", "mean_receiver", implicit=("topology",), boundary="mean",
+        row_map=("reduce", "receiver"))
+    add("reduce", "chain", "sum_triplets", implicit=("triplets",),
+        row_map=("reduce", "outgoing"))
     add("rejection", "chain", "rejection_inner", boundary="local")
     add("rejection", "chain", "vector_rejection")
-    add("reverse", "chain", "edge_reverse", implicit=("topology", "vij_sr"), boundary="preserve")
+    add("reverse", "chain", "edge_reverse", implicit=("topology", "vij_sr"), boundary="preserve",
+        row_map=("reverse",))
     add("rotary", "chain", "rotary_dot", boundary="local")
     add("rotate", "chain", "rotate", implicit=("direction", "frame"), branches=("branch",), boundary="preserve")
     add("route", "chain", "bank_join")
@@ -245,7 +258,7 @@ def _recipe(add):
     add("scalar", "chain", "windowed_sine", branches=("radial_clip",), boundary="window", exponent=6)
     add("scalar", "chain", "switch_window", branches=("switch",), boundary="window", resolver=_switch_window)
     add("scalar", "chain", "normalize_receiver", implicit=("receiver_rows",), branches=("receiver_floor",),
-        boundary="mass")
+        boundary="mass", row_map=("segment", "receiver"))
     add("scalar", "chain", "pair_radial_mlp", implicit=("topology",), boundary="local")
     add("scalar", "chain", "species_gates", implicit=("topology",))
     add("scalar", "chain", "where_lt", predicate=0, branches=("predicate",), boundary="select")
@@ -267,7 +280,8 @@ def _recipe(add):
     add("slot_dot", "chain", "slot_attention")
     add("slot_norms", "chain", "slot_invariants", branches=("branch",))
     add("slots", "chain", "slot_gather slot_join slot_mean slot_reverse slot_split")
-    add("softmax", "attention", "softmax_receiver", implicit=("topology",), boundary="attention")
+    add("softmax", "attention", "softmax_receiver", implicit=("topology",), boundary="attention",
+        row_map=("segment", "receiver"))
     add("species", "chain", "species", implicit=("Za", "endpoint"), boundary="free")
     add("species", "chain", "species_select", implicit=("Za", "endpoint"), boundary="select")
     add("sphere_norm", "chain", "irreps_layer_norm irreps_rms_norm sphere_norm")

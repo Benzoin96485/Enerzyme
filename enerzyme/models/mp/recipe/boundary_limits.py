@@ -2,8 +2,8 @@
 
 The graph is in call order, even for tied modules. A row's interval bounds
 its value, independently of the order of a *difference* between two graphs.
-Only an affine distance with an exact simple root licenses subtracting a
-pole order. Merely excluding zero on an open branch gives no such bound.
+An exact simple root of an affine distance seeds a signed power bound.
+Domain separation alone cannot establish an upper bound on growth.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import inf, isclose
 
+from . import boundary_rows
 from .contracts import node_contract
 from .dependencies import analyze_dependencies, paths, trace
 from .obligations import proof_obligations
@@ -82,6 +83,8 @@ def _range(node, name, args, radius, rule):
     if op == "concat" or rule == "select":
         return Interval(min(a.lo for a in args), max(a.hi for a in args))
     if op in ("dot", "mul", "degree_dot", "irreps_dot") and node["inputs"][0] == node["inputs"][1]:
+        if op == "mul" and x.lo > 0:
+            return Interval(x.lo * x.lo)
         return NONNEGATIVE
     if op == "tanh" and x.lo >= 0:
         return Interval(0, 1)
@@ -94,19 +97,24 @@ def _range(node, name, args, radius, rule):
         if min(x.lo, y.lo) >= 0:
             return Interval(x.lo * y.lo)
     if op in ("abs", "relu", "norm", "pair_distance", "power_window", "switch_window", "sigmoid",
-              "softplus", "rsqrt_offset"):
+              "softplus"):
         return NONNEGATIVE
+    if op == "rsqrt_offset":
+        # On the admissible branch 0 < z <= M gives 1/sqrt(z) >= min(1, 1/M).
+        # This remains true even when the result grows without bound.
+        hi = x.hi + Fraction(opt)
+        return Interval(min(1, 1 / hi)) if 0 < hi < inf else NONNEGATIVE
     if op in ("sqrt", "sqrt_offset"):
         # Use a rational lower bound on sqrt(z) for z > 0.
         lo = x.lo + Fraction(opt or 0)
         return Interval(max(0, min(1, lo)))
-    if rule == "sum" and x.lo >= 0:
+    if rule == "sum" and all(arg.lo >= 0 for arg in args):
         return NONNEGATIVE  # the receiver may have no incoming edges
     return ANY
 
 
 def _domain(item, node, intervals, radius):
-    """Return a bound, the signed order contributed at a simple root and its location."""
+    """Check the shifted operand. Its separation from zero says nothing about growth."""
     kind = item["kind"]
     if kind == "nonzero_parameter":
         return "unknown", None, None
@@ -114,7 +122,7 @@ def _domain(item, node, intervals, radius):
     offset = Fraction(item["offset"])
     positive = kind in ("positive_shift", "positive_root")
     if value.lo + offset > 0 or (not positive and value.hi + offset < 0):
-        return "bounded", 0, None
+        return "separated", None, None
     root = value.root(-offset)
     if root is not None:
         if 0 < root < radius:
@@ -124,7 +132,7 @@ def _domain(item, node, intervals, radius):
             return "simple_root", exponent, radius
         if root == 0 and (not positive or value.affine[0] > 0):
             # Collisions are excluded. Every contact here has positive radius.
-            return "bounded", 0, None
+            return "separated", None, None
     if (positive and value.hi + offset <= 0) or value.lo == value.hi == -offset:
         return "invalid_domain", None, None
     return "unknown", None, None
@@ -204,6 +212,7 @@ class BoundaryLimits:
                         columns[block, result] = Interval(min(lower[start:end]))
                     start = end
         self.domains = {}
+        self.growth = {}
         self.by_value = {}
         for key, row in self.flow.items():
             node = self.values[key]
@@ -241,7 +250,7 @@ class BoundaryLimits:
         """Reduce positive rescalings of a single support or its sum to the gate."""
         while self.values[key]["operation"] == "scale" and self.values[key].get("literal"):
             key, = self.flow[key]["data"]
-        if self.rules[key] == "sum":
+        if self.rules[key] == "sum" and len(self.flow[key]["data"]) == 1:
             key = self.flow[key]["data"][0]
         fact = self.windows.get(key)
         if fact and fact.support and fact.support <= self.radii[key]:
@@ -257,24 +266,19 @@ class BoundaryLimits:
 
     def _zero_orders(self, predicate, power):
         """Orders of zero on the predicate surface, including shared state aliases."""
-        zero = {predicate: power}
+        zero = {predicate: {boundary_rows.SAME: power}}
         while self.values[predicate]["operation"] == "scale" and self.values[predicate].get("literal"):
             predicate, = self.flow[predicate]["data"]
-            zero[predicate] = power
+            zero[predicate] = {boundary_rows.SAME: power}
         for key, row in self.flow.items():
             if key in zero:
                 continue
-            rule, data = self.rules[key], row["data"]
-            if rule == "product":
-                zero[key] = sum(zero.get(k, 0) for k in data)
-            elif rule in ("preserve", "mix") and data:
-                # Never transfer a pointwise zero across a gather or a sum
-                # over unrelated rows, even when the tensor shapes agree.
-                if self.values[key]["operation"] == "edge_reverse":
-                    continue
-                zero[key] = min(zero.get(k, 0) for k in data)
-            elif self.values[key]["rule"] == "zero":
-                zero[key] = inf
+            if self.values[key]["rule"] == "zero":
+                zero[key] = {boundary_rows.SAME: inf}
+            elif any(k in zero for k in row["data"]):
+                orders = boundary_rows.zeros(self.values[key], [zero.get(k, {}) for k in row["data"]])
+                if orders:
+                    zero[key] = orders
         return zero
 
     def _gap(self, left, right, zero):
@@ -290,32 +294,7 @@ class BoundaryLimits:
                 return zero.get(args[1], 0)
         return min(zero.get(left, 0), zero.get(right, 0))
 
-    def _propagate(self, site, power, zero):
-        """Propagate the jump through every use, counting all uses at a product.
-
-        A shared smooth map preserves agreement to the requested order. For
-        each differing factor subtract the two products by telescoping. A
-        later predicate has a separate obligation. An unverified map cannot
-        establish matching. Layout inputs never carry numerical jumps.
-        """
-        change = {site: power}
-        for key, row in self.flow.items():
-            if key == site:
-                continue
-            data = row["data"]
-            if not any(k in change for k in data):
-                continue
-            node = self.values[key]
-            if node_contract(node) is None or not node["rule"]:
-                return None
-            if self.rules[key] == "product":
-                change[key] = min(change[k] + sum(zero.get(s, 0) for j, s in enumerate(data) if j != i)
-                                  for i, k in enumerate(data) if k in change)
-            else:
-                change[key] = min(change[k] for k in data if k in change)
-        return min((change.get(k, inf) for k in self.roots), default=inf)
-
-    def _predicate(self, item):
+    def _predicate(self, item, evidence):
         key = item["value"]
         test, threshold = item["predicate"], item["threshold"]
         left, right = self.flow[key]["data"]
@@ -335,8 +314,10 @@ class BoundaryLimits:
             radius, support_order = self._support(test)
             power = support_order or 1
         zero = self._zero_orders(test, power) if threshold == 0 else {}
-        gap = self._gap(left, right, zero)
-        return radius, self._propagate(key, gap, zero)
+        # The comparison and both arms use the same row. The later uses
+        # of the selection need not have that correspondence.
+        gap = self._gap(left, right, {k: z.get(boundary_rows.SAME, 0) for k, z in zero.items()})
+        return radius, boundary_rows.propagate(key, gap, zero, self.values, self.flow, self.roots, evidence)
 
     def _fixed(self, key):
         """Species-only gathers remain fixed on a surviving row.
@@ -366,7 +347,8 @@ class BoundaryLimits:
         report["boundary_scope"] = self.output or "exposed_features"
         report["domains"] = [
             dict(self.evidence(key), operation=self.values[key]["operation"], result=state,
-                 exponent=power, cutoff=radius, conditions=self.flow[key]["domain_conditions"])
+                 exponent=power, cutoff=radius, conditions=self.flow[key]["domain_conditions"],
+                 growth=self.growth.get(key))
             for key, (state, power, radius) in self.domains.items()
         ]
         # Attach actual output paths to the existing specialized leg proofs.
@@ -430,9 +412,13 @@ class BoundaryLimits:
                     emit(item, "scalar_clip", node_contract(node).exponent,
                          float(root) if root is not None else None)
             elif kind == "predicate":
-                radius, power = self._predicate(item)
-                emit(item, "branch_mismatch" if not power else "matching_branches", power, radius,
-                     alternatives=self.flow[key]["data"])
+                transfers = []
+                radius, power = self._predicate(item, transfers)
+                reason = "branch_mismatch" if not power else "matching_branches"
+                if power is None or (power <= report["order"] and any(
+                        t["change_row"] == "unknown" for t in transfers)):
+                    reason, power = "unproved_row_mapping", None
+                emit(item, reason, power, radius, alternatives=self.flow[key]["data"], row_gates=transfers)
             elif kind == "receiver_floor":
                 # The two branches agree at the positive floor but their
                 # derivatives need not match. A sum threshold has no length unit.
