@@ -481,7 +481,13 @@ def test_physical_sum_is_independent_of_field_iteration_order():
         inputs = {k: values[k] for k in keys}
         result = layer.get_output(**common, **inputs)
         assert result["E"].item() == result["Ea"].item() == 1
-    compiled = torch.compile(layer, backend="eager", fullgraph=True)
+
+    # Give this full graph its own entry point. Unrelated layers share
+    # BaseFFLayer.forward and can exhaust its Dynamo cache in larger suites.
+    @torch.compile(backend="eager", fullgraph=True)
+    def compiled(fields):
+        return layer(fields)
+
     for run in (compiled, layer):
         actual = run(dict(common, **values))
         assert actual["E"].item() == actual["Ea"].item() == 1
