@@ -338,6 +338,21 @@ must include **all channels**. A force loss differentiates the pullback,
 including its dependence on :math:`g`. If a gate has no gradient request,
 its partner may still contribute. An absent gradient must stay absent.
 
+Let :math:`p,q,r,s` be the incoming derivatives of the loss with
+respect to :math:`\bar v,\bar u,\bar a,\bar b`. The derivative with
+respect to :math:`g` is a receiver sum once more,
+
+.. math::
+
+   \dot y_{ic} = \sum_{e=(j\to i)}
+      (s_{ec} v_{jc} + r_{ec} u_e + a_{ec} q_e + b_{ec} p_{jc}).
+
+The remaining derivatives reuse the first pullback with the partner
+replaced by its probe, e.g. :math:`\sum_{e=(j\to i)}s_{ec} g_{ic}`
+for :math:`v_{jc}`. A missing :math:`s` disconnects this derivative
+and removes its term from :math:`\dot y` before loading :math:`v`.
+A supplied tensor of zeros still requests a derivative.
+
 For two angular features on an edge use :math:`P(u)=I-uu^\top`. The second
 direction can be :math:`-u` because :math:`P(-u)=P(u)`. The row operation is
 
@@ -358,6 +373,34 @@ For a perturbation :math:`h` in the direction and :math:`p` in a feature,
 Apply this formula on both sides of the inner product. This remains
 defined for a zero direction. Rows are independent in this operation.
 It needs no atomic update across edges.
+
+To differentiate a force loss, write :math:`X_c=P x_c`,
+:math:`Y_c=P y_c` and let :math:`p_c,q_c,h` be probes for
+:math:`x_c,y_c,u` respectively. Dots denote directional derivatives
+with those probes and :math:`g_c` is now the cotangent of :math:`r_c`.
+The second pullback with respect to :math:`g_c` is
+
+.. math::
+
+   \dot r_c = \sum_k \left(\dot X_{kc}Y_{kc} + X_{kc}\dot Y_{kc}\right),
+   \qquad \dot P = -hu^\top-uh^\top .
+
+Add both contributions **before** summing the angular axis :math:`k`.
+Two sums can overflow separately even when their terms cancel.
+For the other outputs keep :math:`g` fixed and differentiate the first
+pullback. With :math:`C(x,Y)=(u^\top x)Y+(u^\top Y)x`,
+
+.. math::
+
+   \dot{\bar x}_c &= g_c(\dot P Y_c+P\dot Y_c), \\
+   \dot{\bar y}_c &= g_c(\dot P X_c+P\dot X_c), \\
+   \dot{\bar u} &= -\sum_c g_c D\left(C(x_c,Y_c)+C(y_c,X_c)\right)[p,q,h].
+
+These formulas use a single edge at a time. An ordinary force call needs
+only the first pullback. Force training uses the mixed derivatives when
+the selected graph and all live strides permit it. A further derivative
+reconstructs the differentiable expression and cancels timing credit
+for this trial.
 
 :mod:`enerzyme.models.mp.recipe.vector_contractions` constructs the joint
 plan and the two isolated plans from typed operations. The combined trial

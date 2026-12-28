@@ -26,6 +26,17 @@ def is_batched(*values):
     )
 
 
+def requires_tensor_path(*values):
+    """Recognize wrappers and implicit zeros before passing raw pointers to Triton.
+
+    An efficient zero can be contiguous with ordinary strides and no storage.
+    Neither contiguous() nor resolve_neg() forces its allocation.
+    """
+    return is_batched(*values) or any(
+        t.layout != torch.strided or t.is_nested or torch._is_zerotensor(t) for t in values if t is not None
+    )
+
+
 def resolve_neg(*values, contiguous=False):
     """Make logical signs visible to kernels that read raw storage.
 

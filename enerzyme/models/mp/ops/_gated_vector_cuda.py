@@ -1,10 +1,11 @@
-"""Fused CUDA molecular-dynamics reduction without materializing per-edge vector features."""
+"""Reduce angular messages and their derivatives without storing vector features per edge."""
+
 import torch
 import triton
 import triton.language as tl
 
 from ..nn.guards import recompute_vjp
-from .triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, is_batched, requires_tensor_path, resolve_neg, toolchain_unavailable
 from .gated_vector import supports_transport
 from .scatter import gather_sender, scatter_sum
 
@@ -83,6 +84,40 @@ def _backward(vector, direction, dir_gate, vec_gate, receiver, sender, grad, gra
         tl.store(grad_b + edge[:, None] * F + feature[None, :], db, mask)
 
 
+@triton.jit
+def _tangent(v, d, a, b, i, j, p, q, r, s, out, E, N,
+             vs, ds, a0, b0, ah, bh, ps, qs, r0, s0, rh, sh,
+             M: tl.constexpr, F: tl.constexpr, HEAD: tl.constexpr,
+             BLOCK_E: tl.constexpr, BLOCK_F: tl.constexpr):
+    e = (tl.program_id(0) * BLOCK_E + tl.arange(0, BLOCK_E)).to(tl.int64)
+    c = tl.arange(0, BLOCK_F)
+    src = tl.load(j + e, e < E, 0)
+    dst = tl.load(i + e, e < E, 0)
+    valid = (e < E) & (src >= 0) & (src < N) & (dst >= 0) & (dst < N)
+    mask = valid[:, None] & (c[None, :] < F)
+    if s is not None:
+        sw = tl.load(s + e[:, None] * s0 + _gate_column(c, sh, F, HEAD)[None, :], mask, 0)
+    if r is not None:
+        rw = tl.load(r + e[:, None] * r0 + _gate_column(c, rh, F, HEAD)[None, :], mask, 0)
+    if q is not None:
+        aw = tl.load(a + e[:, None] * a0 + _gate_column(c, ah, F, HEAD)[None, :], mask, 0)
+    if p is not None:
+        bw = tl.load(b + e[:, None] * b0 + _gate_column(c, bh, F, HEAD)[None, :], mask, 0)
+    for axis in tl.static_range(M):
+        col = c[None, :] + axis * F
+        # Accumulate only connected terms, in reverse pullback order.
+        t = tl.full((BLOCK_E, BLOCK_F), 0, out.dtype.element_ty)
+        if s is not None:
+            t = sw * tl.load(v + src[:, None] * vs + col, mask, 0)
+        if r is not None:
+            t += rw * tl.load(d + e * ds + axis, valid, 0)[:, None]
+        if q is not None:
+            t += aw * tl.load(q + e * qs + axis, valid, 0)[:, None]
+        if p is not None:
+            t += bw * tl.load(p + src[:, None] * ps + col, mask, 0)
+        tl.atomic_add(out + dst[:, None] * (M * F) + col, t, mask, sem="relaxed")
+
+
 _failed = set()
 
 
@@ -139,9 +174,40 @@ def _torch_vjp(values, grad, needs):
     return dv, dd, da, db
 
 
+def _mixed(values, grad, probes, needs, trial, budget):
+    """Use the partner probe in each bilinear pullback and sum the four terms of d(grad)."""
+    if (torch.is_grad_enabled() or torch.are_deterministic_algorithms_enabled() or torch.is_autocast_enabled()
+            or requires_tensor_path(*values, grad, *probes) or not _packed(*values)):
+        return
+    partners = tuple(p if p is not None else v for v, p in zip(values, probes))
+    if any(type(p) not in (torch.Tensor, torch.nn.Parameter)
+           or p.shape != v.shape or p.dtype != v.dtype or p.device != v.device
+           for p, v in zip(partners, values)):
+        return
+    if not _packed(*partners, *values[4:]) or not _fits((*values, *probes), budget, trial=trial):
+        return
+    # v pairs with b and d with a. A missing probe disconnects its partner.
+    # Replacing it by zero would expose unrelated nonfinite inputs.
+    vjp = tuple(need and p is not None for need, p in zip(needs, reversed(probes)))
+    result = (None,) * 4
+    if any(vjp):
+        result = _cuda_vjp((*partners, *values[4:]), grad, vjp)
+    dg = None
+    if needs[6] and any(p is not None for p in probes):
+        v, d, a, b, i, j, *directions = resolve_neg(*values, *probes)
+        layout = _layout(*(x if p is None else p for x, p in zip((v, d, a, b), directions)))
+        dg = torch.zeros_like(v, memory_format=torch.contiguous_format)
+        grid, be, bf = _tiles(i.numel(), v.size(1), v.size(2))
+        with torch.cuda.device(v.device):
+            _tangent[grid](v, d, a, b, i, j, *directions, dg, i.numel(), len(v),
+                           *_layout(v, d, a, b)[:6], *layout, be, bf, enable_fp_fusion=False)
+    return *result, None, None, dg, None
+
+
 class _TransportVJP(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, vector, direction, dir_gate, vec_gate, receiver, sender, grad):
+    def forward(ctx, vector, direction, dir_gate, vec_gate, receiver, sender, grad, control):
+        ctx.control = control
         values = (vector, direction, dir_gate, vec_gate, receiver, sender)
         ctx.save_for_backward(*values, grad)
         ctx.set_materialize_grads(False)
@@ -155,27 +221,33 @@ class _TransportVJP(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, *probes):
-        v, d, a, b, receiver, sender, grad = ctx.saved_tensors
+        *values, grad = ctx.saved_tensors
+        trial, budget = ctx.control
+        try:
+            result = _mixed(values, grad, probes, ctx.needs_input_grad, trial, budget)
+            if result is not None:
+                return result
+        except LAUNCH_ERRORS as error:
+            if not toolchain_unavailable(error):
+                raise
+        trial.decline()
+        v, d, a, b, receiver, sender = values
         needs = tuple(p is not None for p in probes)
 
         def pullback(v, d, a, b, g):
             return _torch_vjp((v, d, a, b, receiver, sender), g, needs)
 
         dv, dd, da, db, dg = recompute_vjp(pullback, (v, d, a, b, grad), probes)
-        return dv, dd, da, db, None, None, dg
+        return dv, dd, da, db, None, None, dg, None
 
 
 def _fits(values, budget, *, trial=None):
     from ..fusion_cost import BackendTrial
 
-    vector, _, gate = values[:3]
-    size = sum(t.numel() * t.element_size() for t in values if t.is_neg())
+    vector = values[0]
+    size = sum(t.numel() * t.element_size() for t in values if t is not None and t.is_neg())
     if trial is not None or torch.is_grad_enabled() and any(t.requires_grad for t in values[:4]):
         size += vector.numel() * vector.element_size()  # potentially strided upstream
-    if trial is not None and torch.is_grad_enabled():
-        # Only create_graph needs a local differentiable pullback. Check before
-        # creating the CUDA VJP, so a refusal uses the ordinary tensor path.
-        size += gate.numel() * (4 * vector.size(1) + 2) * vector.element_size()
     (trial or BackendTrial("recipe_contractions")).workspace(size)
     return size <= budget
 
@@ -209,10 +281,13 @@ class _GatedVectorSum(torch.autograd.Function):
         higher = torch.is_grad_enabled()
         key = (vector.device, vector.dtype, *vector.shape[1:], dir_gate.shape[-1])
         allowed = not higher if ctx.budget is None else _fits(values, ctx.budget, trial=ctx.trial)
-        if (allowed and not torch.are_deterministic_algorithms_enabled()
-                and key not in _failed and not is_batched(grad, *values) and _packed(*values)):
+        if (allowed and not torch.are_deterministic_algorithms_enabled() and not torch.is_autocast_enabled()
+                and key not in _failed and not requires_tensor_path(grad, *values) and _packed(*values)):
             try:
-                result = _TransportVJP.apply(*values, grad) if higher else _cuda_vjp(values, grad, needs)
+                if higher:
+                    result = _TransportVJP.apply(*values, grad, (ctx.trial, ctx.budget))
+                else:
+                    result = _cuda_vjp(values, grad, needs)
                 return (*result, None, None, None)
             except LAUNCH_ERRORS as error:
                 if not toolchain_unavailable(error):
@@ -237,7 +312,7 @@ def fused_sum(vector, direction, dir_gate, vec_gate, receiver, sender, num_nodes
             or not all(t.device == vector.device for t in (direction, dir_gate, vec_gate, receiver, sender))
             or not all(t.dtype == vector.dtype for t in (direction, dir_gate, vec_gate))
             or receiver.dtype != torch.long or sender.dtype != torch.long
-            or is_batched(*values) or not _packed(*values)):
+            or requires_tensor_path(*values) or not _packed(*values)):
         return None
     if budget is not None and not _fits(values, budget):
         return None

@@ -92,7 +92,8 @@ def _choice(base, rule, budget):
         sites.extend(f"block{index}.{n.name}:{rule}" for n in active)
         code.append(replace(block, fn=fx.GraphModule(block.fn, graph)) if active else block)
     if sites:
-        return base.rewrite(code, rule, sites, edge_kernel=True)
+        # Force-loss pullbacks have independent storage and rounding costs.
+        return base.rewrite(code, rule, sites, version="v2", edge_kernel=True)
 
 
 def vector_choices(reference, compile_one, budget, *, transport, rejection):

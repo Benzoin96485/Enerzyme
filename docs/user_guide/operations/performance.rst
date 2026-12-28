@@ -974,6 +974,12 @@ and ``source_edges`` in the trace to distinguish this case. The device,
 atom count, precision, strides, training and gradient settings still
 have to match.
 
+The proof compares a candidate with the search reference. With
+``keep_recipe: true``, the installed blocks can also change edge work.
+For example, selecting a node projection can disable a static radial
+group. In this case an unmeasured edge count needs two endpoints
+even when the selected operations mention only nodes.
+
 For an edge reduction, a new edge count can change launch geometry,
 temporary storage and the last bits of an atomic sum. The same evidence
 cannot extend to every size. With ``--algebra``, add ``--edge-frame``
@@ -1269,9 +1275,32 @@ The controls use eager CUDA and an available Triton installation.
   A trial that exceeded the workspace limit during force differentiation
   cannot justify a timing claim for the requested kernel.
 
-The local estimates account for strided gradients and the larger
-force-training pullback. They do not bound total model allocation.
-See :ref:`vector-recipe-plans` for the formulas and supported rewrites.
+Both rules can now differentiate a force loss without rebuilding the
+whole edge expression. Refit profiles that used the earlier pullbacks.
+The local estimates count copies for strided gradients and lazy negative
+views. They do not bound total model allocation. The inner product also
+requires the padded component by channel tile to fit 16 KiB per tensor for
+the mixed derivative. A batched cotangent, unsupported layout or a request
+for a third derivative can restore the tensor expression. A late fallback
+revokes credit for the entire selected graph. Inspect the final trace
+after backward. See :ref:`vector-recipe-plans` for the formulas.
+
+To isolate this change we kept the selected graph fixed and exchanged
+only its pullbacks. On one V100 PCIe 32 GB the measured training step
+took 1.03–1.93 times as long with the earlier implementation. The median
+ratio was 1.10 over 47 comparisons on each of two software stacks
+(PyTorch 2.5.1 and 2.13). Both host and CUDA event timings exceeded the
+variation between duplicate controls. Only 34 of the 47 comparisons
+lowered peak allocation throughout on both stacks. ET's peak was
+unchanged. The joint vector update beat each individual change in all
+eight paired cases on ViSNet and QuinNet.
+
+These are fixed-graph force-loss steps. They exclude calibration and
+neighbor search. The test spans FP32 and FP64 where the problem fits,
+with a published ET checkpoint as well as initialized weights.
+Offline compilation with Triton 3.1 and 3.7.1 covered SM70, SM80 and
+SM90. Some tiles required 254 registers per thread. Verify occupancy
+and refit on the actual target before drawing performance conclusions.
 
 Combining edge and node schedules
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
