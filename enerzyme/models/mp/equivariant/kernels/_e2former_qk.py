@@ -8,7 +8,7 @@ import torch
 import triton
 import triton.language as tl
 
-from ...ops.triton_support import resolve_neg
+from ...ops.triton_support import requires_tensor_path, resolve_neg
 
 # -----------------------
 
@@ -270,7 +270,7 @@ class SparseQK_N_Tiled_Fn(torch.autograd.Function):
         Kdim = idx.shape[1]
         device = q.device
 
-        if torch.is_grad_enabled():
+        if torch.is_grad_enabled() or requires_tensor_path(q, k, idx, g, dot, grad_out, atomic=True):
             # Keep the VJP differentiable for force training. In particular
             # dots must retain the original query/key dependencies.
             neighbors = idx.long()

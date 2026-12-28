@@ -26,12 +26,16 @@ def is_batched(*values):
     )
 
 
-def requires_tensor_path(*values):
-    """Recognize wrappers and implicit zeros before passing raw pointers to Triton.
+def requires_tensor_path(*values, atomic=False):
+    """Recheck storage and reduction policy at the point of each raw launch.
 
     An efficient zero can be contiguous with ordinary strides and no storage.
     Neither contiguous() nor resolve_neg() forces its allocation.
     """
+    # Force training can opt into deterministic algorithms after the
+    # forward pass, or even between the first and second derivatives.
+    if atomic and torch.are_deterministic_algorithms_enabled():
+        return True
     return is_batched(*values) or any(
         t.layout != torch.strided or t.is_nested or torch._is_zerotensor(t) for t in values if t is not None
     )

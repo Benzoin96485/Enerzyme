@@ -137,7 +137,8 @@ class _Pullback(torch.autograd.Function):
     def backward(ctx, pw, px, pa):
         probes = (pw, px, pa)
         fields = ctx.saved_tensors
-        if torch.is_grad_enabled() or any(p is None for p in probes) or requires_tensor_path(*fields, *probes):
+        if (torch.is_grad_enabled() or any(p is None for p in probes)
+                or requires_tensor_path(*fields, *probes, atomic=True)):
             dw, dx, da, dg = _tensor_vjp(*fields, probes)
         else:
             dw, dx, da, dg = _vjp(*fields, probes)

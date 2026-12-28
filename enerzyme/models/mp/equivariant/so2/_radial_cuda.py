@@ -185,7 +185,7 @@ class _Pullback(torch.autograd.Function):
         # (tx, tg, ta). Hessian symmetry gives its transpose. The derivative
         # for the incoming gradient is the primal JVP in the same direction.
         grad, *fields = ctx.saved_tensors
-        if torch.is_grad_enabled() or requires_tensor_path(grad, *fields, tx, tg, ta):
+        if torch.is_grad_enabled() or requires_tensor_path(grad, *fields, tx, tg, ta, atomic=True):
             result = _differentiable(grad, fields, (tx, tg, ta))
         else:
             # The Hessian has no diagonal blocks. A spurious zero grad would
@@ -208,7 +208,7 @@ class _GatherRotate(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad):
         fields = ctx.saved_tensors
-        if requires_tensor_path(grad, *fields):
+        if requires_tensor_path(grad, *fields, atomic=True):
             result = _differentiable(grad, fields)[1:]
         else:
             result = _Pullback.apply(grad.contiguous(), *fields, ctx.needs_input_grad[:3])

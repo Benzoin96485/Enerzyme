@@ -9,7 +9,7 @@ import torch
 import triton
 import triton.language as tl
 
-from ...ops.triton_support import resolve_neg
+from ...ops.triton_support import requires_tensor_path, resolve_neg
 
 
 
@@ -216,7 +216,7 @@ class SparseVAgg_N_Tiled_Fn(torch.autograd.Function):
         go = grad_out.contiguous().to(torch.float32)
 
     
-        if torch.is_grad_enabled():
+        if torch.is_grad_enabled() or requires_tensor_path(v, a, idx, go, atomic=True):
             neighbors = idx.long()
             samples = go.unsqueeze(1) * a.float().unsqueeze(-1)
             dV = torch.zeros_like(v, dtype=torch.float32).index_add(

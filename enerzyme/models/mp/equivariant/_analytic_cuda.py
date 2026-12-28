@@ -204,6 +204,10 @@ class _Triple(torch.autograd.Function):
             from ._triton_polynomial import row_product
 
             return row_product((a, b, c), index, sizes, target, ctr, wrap, u, entries, count)
+        if ctr == 3 and torch.are_deterministic_algorithms_enabled():
+            # Only the adjoint of the indexed slot uses an atomic scatter.
+            ctx.trial.decline()
+            return _tensor_product([a, b, c], index, spec, target)
         reduce = len(sizes[target]) == 1
         # Shared weight gradients reduce a block of rows before a
         # final sum. Row weights and ordinary outputs have no reduction.

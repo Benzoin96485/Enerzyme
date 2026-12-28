@@ -3,7 +3,7 @@
 import torch
 
 from ..ops import scatter_sum
-from ..ops.triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
+from ..ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, toolchain_unavailable
 
 try:
     import triton
@@ -127,7 +127,8 @@ class _FilteredSender(torch.autograd.Function):
         needs = ctx.needs_input_grad
         edges, width = weight.shape
         key = (x.device, x.dtype, width)
-        if not torch.is_grad_enabled() and not torch.are_deterministic_algorithms_enabled() and key not in _unavailable:
+        if (not torch.is_grad_enabled() and key not in _unavailable
+                and not requires_tensor_path(x, weight, sender, envelope, receiver, grad, atomic=True)):
             x, weight, sender, envelope, receiver, grad = resolve_neg(
                 x, weight, sender, envelope, receiver, grad, contiguous=True
             )
@@ -164,7 +165,7 @@ def filtered_sender(x, weight, sender, envelope=None, *, wrap=False, receiver=No
                  and receiver.is_contiguous()))
             and (envelope is None or (isinstance(envelope, torch.Tensor) and envelope.shape == (weight.shape[0], 1)
                  and envelope.is_contiguous() and envelope.dtype == x.dtype and envelope.device == x.device))
-            and not torch.are_deterministic_algorithms_enabled()
+            and not requires_tensor_path(x, weight, sender, envelope, receiver, atomic=True)
             and getattr(torch.autograd.forward_ad, "_current_level", 0) < 0):
         key = (x.device, x.dtype, x.shape[1])
         if key not in _unavailable:
