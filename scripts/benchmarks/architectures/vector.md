@@ -255,3 +255,53 @@ independent tests with no active rewrite. Even a control compared with
 itself crossed the pointwise tolerance. On one test the failing entry
 was `post_sequence.0.head.0.weight[462]`, despite a relative gradient L2
 error below $3.4\times10^{-7}$. Keep the failed profiles blocked.
+
+### Is adding a radial projection worth it?
+
+First fix the other operations. ET uses the vector transport sum. ViSNet
+also uses the edge rejection inner product. On the same seed-123 inputs
+as above, compare each against adding a radial projection. For one shared
+edge basis $R$ and independent first-layer weights, the combined result
+is $[Y_1,\ldots,Y_g]=R[W_1^\top,\ldots,W_g^\top]+[b_1,\ldots,b_g]$.
+Each block still uses its own output slice.
+
+Two separate 512 MiB fits cover three systems, training and frozen
+inference, and three later frames each. The 36 observations per row
+include both runs on the same 18 poses and requests. Count a win only
+when host and CUDA event times agree in both order cycles beyond the
+variation of a repeated control. Ratios divide the time without the
+projection by time with it.
+
+| Model | PyTorch | Median ratio | Wins | Unresolved | Losses |
+| --- | --- | ---: | ---: | ---: | ---: |
+| ET | 2.5.1 | 1.104 | 36 | 0 | 0 |
+| ET | 2.13 | 1.025 | 31 | 5 | 0 |
+| ViSNet | 2.5.1 | 0.998 | 0 | 22 | 14 |
+| ViSNet | 2.13 | 0.995 | 0 | 23 | 13 |
+
+**What gets deployed?** Fit at two counts of directed edges including
+self edges. Time three frames inside this range after two other frames
+can veto a choice. The automatic path can keep the vector contraction
+when the projection is unavailable. All three runs below recovered
+setup within 3,000 calls on the *same* 11 of 24 workloads. The other
+13 did not. Each setup includes fit, veto and test. The ratios are
+medians of configured time over automatic time, including fallbacks.
+
+| Projection reuse | Budget | Any hit / 72 | Projection / 72 | Warm | With setup at 3,000 calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Exact row count | 512 MiB | 42 | 0 | 1.067 | 0.943 |
+| Between measured counts | 512 MiB | 45 | 21 | 1.101 | 0.955 |
+| Between measured counts | 32 MiB | 42 | 6 | 1.069 | 0.964 |
+
+The 32 MiB limit excluded the forced projection in 36 cases before
+dispatch. All 180 executed additions passed the original numerical
+checks. The budget constrains the workspace estimate and extra peak
+relative to the calibration reference. Also measure the whole step
+against the alternative you would deploy. On frozen ET at 545 atoms,
+the change in allocated peak against transport alone reached 415 MiB
+for a 249 MiB workspace estimate.
+
+The automatic path chose the projection on 18 ET frames and all 18
+won the incremental comparison. Of nine ViSNet selections, five lost
+and four were inconclusive. Two candidates can both beat the fallback
+even if the more expensive edit adds nothing.
