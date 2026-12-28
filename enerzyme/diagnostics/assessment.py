@@ -67,7 +67,9 @@ def _boundaries(report):
         groups[key]["count"] += 1
     candidate = report["design"]["candidate"]
     return dict(status=report["status"], scope=report["scope"], order=report["order"],
-                source=report["source"], counts=dict(Counter(r["status"] for r in rows)),
+                source=report["source"], boundary_scope=report.get("boundary_scope"),
+                source_limitation=report.get("source_limitation"), domains=report.get("domains", []),
+                counts=dict(Counter(r["status"] for r in rows)),
                 input_pair_consumers=report.get("input_pair_consumers", []),
                 molecular_pair_outputs=report.get("molecular_pair_outputs", []),
                 pair_energies=[r for r in rows if r.get("role") == "pair_energy"],
@@ -901,11 +903,11 @@ def _contacts(model, trajectory, cutoff, scale, max_probes, external, stress, ma
             row["group_size"] = len(row["group"])
             row["group"] = row["group"][:8]
     if isolated:
-        worst = max(isolated, key=lambda row: abs(row["probes"][-1]["jump"]))
+        worst = max(isolated, key=lambda row: row["resolution"]["max_jump"])
         observations["worst_work"] = worst
-        observations["worst_dF"] = max(isolated, key=lambda row: row["probes"][-1]["max_dF"])
+        observations["worst_dF"] = max(isolated, key=lambda row: row["resolution"]["max_dF"])
         if "max_dstress" in isolated[0]["probes"][-1]:
-            observations["worst_dstress"] = max(isolated, key=lambda row: row["probes"][-1]["max_dstress"])
+            observations["worst_dstress"] = max(isolated, key=lambda row: row["resolution"]["max_dstress"])
     return result, observations
 
 
@@ -1109,7 +1111,11 @@ def _verdict(report):
             bracket = contacts["input_resolution"]["summary"][-1]
             metrics["contact_unresolved"] = bracket["tested"] - bracket["resolved"]
         if contacts["isolated"] or contacts["coincident_groups"]:
-            fine = contacts["summary"][-1]
+            # Legacy reports have only per-scale maxima. New observations
+            # compare the same event across scales before taking maxima.
+            fine = contacts.get("resolution", contacts["summary"][-1])
+            if fine.get("unresolved"):
+                review.append("contact_resolution")
             metrics.update(contact_work=fine["max_jump"], contact_dF=fine["max_dF"])
             if "max_dstress" in fine:
                 metrics["contact_dstress"] = fine["max_dstress"]
@@ -1200,6 +1206,8 @@ def _verdict(report):
         review.append("fixed_embedding_inputs")
     if "unsupported" in report:
         review.append("unsupported")
+    if report.get("branch_risks"):
+        review.append("branch_risks")
     if boundary["status"] != "guarded":
         review.append("continuity")
     if "prediction_failure" in sample:
@@ -2051,7 +2059,12 @@ def _summary(report):
         row = issue["witness"]
         leg = f"leg={row['leg']}" if row.get("leg") else ""
         cutoff = f"cutoff={row['cutoff']}" if row.get("cutoff") is not None else ""
-        cause = " ".join(filter(None, (row.get("graph"), leg, cutoff, row.get("role"), row["reason"])))
+        condition = row.get("condition", {})
+        threshold = condition.get("threshold", row.get("threshold"))
+        switch = condition.get("kind", "")
+        if threshold is not None:
+            switch += f"={threshold:g}"
+        cause = " ".join(filter(None, (row.get("graph"), leg, cutoff, row.get("role"), switch, row["reason"])))
         path = f"{cause}  {' -> '.join(row.get('path', []))}  {issue['advice'] or ''}".rstrip()
         paths[path] += issue["count"]
     for path, count in list(paths.items())[:3]:
@@ -2069,6 +2082,11 @@ def _summary(report):
     if "contacts" in report:
         obs = report["contacts"]
         lines.append(f"Isolated crossings  {obs['isolated']}/{obs['events']} ({obs['coverage']})")
+        if detail := obs.get("resolution"):
+            lines.append(f"  FP64 switches  {detail['unresolved']}/{detail['tested']} unresolved"
+                         f"  {detail['rechecked']} rechecked  {detail['confirmed']} confirmed at larger steps")
+            if first := detail.get("first_unresolved"):
+                lines.append(f"  First unresolved step {first['step']}  {first['reason']}")
         if "input_resolution" in obs:
             resolution = obs["input_resolution"]
             fmt = resolution["dtype"]

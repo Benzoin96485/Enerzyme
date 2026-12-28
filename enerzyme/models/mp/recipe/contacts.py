@@ -191,8 +191,10 @@ def _strain_probe(evaluate, frames):
     return energy, force, stress
 
 
-def probe_events(pairs, frames, evaluate, *, other_radii=(), events=None, fractions=_PROBES):
+def probe_events(pairs, frames, evaluate, *, other_radii=(), events=None, fractions=_PROBES, masks=None):
     """Probe displacements on both sides of a crossing, in fractions of one frame step."""
+    from .contact_resolution import compare_masks
+
     if events is None:
         events = list(pairs.events(frames))
     for event in events:
@@ -222,6 +224,8 @@ def probe_events(pairs, frames, evaluate, *, other_radii=(), events=None, fracti
                 continue
             rows, x, y, d = zip(*samples)
             positions = np.concatenate((x, y))
+            if masks is not None:
+                masks.clear()
             stress = None
             if isinstance(pairs, _StrainedPairs):
                 energy, force, stress = _strain_probe(evaluate, positions)
@@ -240,6 +244,11 @@ def probe_events(pairs, frames, evaluate, *, other_radii=(), events=None, fracti
                 ds = np.abs(s1 - s0).max(axis=(1, 2))
             for i, row in enumerate(rows):
                 probe = dict(eps=eps, isolated=True, jump=float(jump[i]), max_dF=float(df[i]))
+                # A scale for deciding when to spend an extra evaluation.
+                # This heuristic is not a bound on network roundoff.
+                probe["roundoff"] = float(64 * np.finfo(float).eps * max(abs(e0[i]), abs(e1[i])))
+                if masks is not None:
+                    probe["masks"] = compare_masks(masks[i], masks[i + len(rows)])
                 if stress is not None:
                     probe["max_dstress"] = float(ds[i])
                 row["probes"].append(probe)
@@ -347,20 +356,28 @@ def balance(data, events):
     )
 
 
-def _pipeline_evaluator(model, numbers, pairs, radius, scale, inputs):
+def _pipeline_evaluator(model, numbers, pairs, radius, scale, inputs, *, masks=None):
     """Isolate training state, precision, mode and gradients from probing."""
+    from contextlib import nullcontext
+
     import torch
     from ..calibration import _copy_model
 
     if isinstance(model, dict) or not getattr(model, "pre_sequence", None):
         raise ValueError("provide a built layer pipeline or an evaluate callback")
+
     probe = device = z = None
+    observe = nullcontext()
 
     def evaluate(frames, cells=None, *, directed=None):
-        nonlocal probe, device, z, inputs
+        nonlocal probe, device, z, inputs, observe
         # A window with only unresolved crossings never needs a model copy.
         if probe is None:
             probe = _copy_model(model).double().eval().requires_grad_(False)
+            if masks is not None:
+                from .contact_resolution import observe_masks
+
+                observe = observe_masks(probe, pairs.cutoff)
             device = next(probe.parameters(), torch.empty(0)).device
             z = torch.tensor(numbers, device=device, dtype=torch.long)
             inputs = {k: value.to(device=device) for k, value in inputs.items()}
@@ -386,7 +403,7 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale, inputs):
             data.update(inputs)
             if pairs.periodic:
                 data["offsets"] = torch.as_tensor(offsets[order], device=device)
-            with torch.enable_grad():
+            with torch.enable_grad(), observe:
                 if cell is None:
                     result = probe(data)
                 else:
@@ -401,6 +418,9 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale, inputs):
                 force = result.get("Fa")
                 if force is None:
                     force = -torch.autograd.grad(value, x)[0]
+            if masks is not None:
+                masks.append(observe.rows)
+                observe.rows = []
             if force.shape != x.shape:
                 raise ValueError("expected a single force vector per atom")
             energies.append(value.detach().item() * scale)
@@ -515,6 +535,14 @@ def calibrate_continuity(
     of the optional absolute tolerances must match the returned predictions.
 
     Scores are for the entire model at a radius, not for individual paths.
+    resolution compares each event across displacements and can perform an
+    extra bracket when the signal collapses. The built-in evaluator observes
+    window and branch activity in its private FP64 copy. input_resolution
+    independently tests the model's declared geometry precision.
+    The fields max_jump, max_dF and optionally max_dstress in resolution
+    are the resulting per-event maxima for assessment. A lost switch
+    counts towards unresolved even if two brackets confirm a violation.
+    Such events preclude a cumulative net_jump or balance.
     With max_probes, count all events but examine only the first K radius
     crossings in time order or K swap candidates in frame and receiver
     order. Excluded candidates consume the same budget. Set it to zero
@@ -524,6 +552,8 @@ def calibrate_continuity(
     from itertools import islice
 
     from ase import Atoms
+
+    from .contact_resolution import needs_recheck, resolve, summarize
 
     if max_probes is not None and (type(max_probes) is not int or max_probes < 0):
         raise ValueError("max_probes must be a nonnegative integer")
@@ -605,7 +635,11 @@ def calibrate_continuity(
         raise ValueError("cutoff must identify a reported atomic boundary")
     radius = max(cutoffs)
     if evaluate is None:
-        if len(atomic) != len(report["checks"]) or any(
+        # Scalar thresholds (e.g. a receiver mass floor) are recomputed
+        # inside the model. Neither these nor fixed-branch proof gaps
+        # introduce another geometric graph or a candidate crossing radius.
+        extra = (c for i, c in enumerate(report["checks"]) if i not in atomic)
+        if any(c["graph"] not in {"scalar", "source", "fixed"} or c["cutoff"] is not None for c in extra) or any(
             c["reason"] == "neighbor_cap" for c in atomic.values()
         ):
             raise ValueError("capped or additional graphs require a graph-aware evaluate callback")
@@ -648,22 +682,35 @@ def calibrate_continuity(
             probed += len(rows)
             if stress:
                 rows = list(_strain_events(rows))
+            masks = [] if evaluate is None else None
             evaluator = evaluate if evaluate is not None else _pipeline_evaluator(
-                model, z, pairs, radius, energy_scale, inputs
+                model, z, pairs, radius, energy_scale, inputs, masks=masks
             )
-            probe_events(pairs, frames, evaluator, other_radii=cutoffs - {cutoff}, events=rows)
+            options = dict(other_radii=cutoffs - {cutoff}, masks=masks)
+            probe_events(pairs, frames, evaluator, events=rows, **options)
+            # Recheck the very same contact, never aggregate maxima across
+            # events. Keep the two public endpoint summaries comparable.
+            pending = [row for row in rows if needs_recheck(row)]
+            if pending:
+                probes = probe_events(pairs, frames, evaluator, events=[dict(row) for row in pending],
+                                      fractions=(_PROBES[0] / 10,), **options)
+                for row, check in zip(pending, probes):
+                    row["recheck"] = check["probes"][0]
             for row in rows:
                 row["step"] += start
                 row["list_start"] = start
             events.extend(rows)
     measured = [row for row in events if row["probes"][-1]["isolated"]]
+    for row in measured:
+        row["resolution"] = resolve(row)
+    resolution = summarize(measured)
     fine = [row["probes"][-1] for row in measured]
     groups = sum("group" in row for row in measured)
     singles = len(fine) - groups
     exceed = sum(
-        (energy_tolerance is not None and abs(p["jump"]) > energy_tolerance)
-        or (force_tolerance is not None and p["max_dF"] > force_tolerance)
-        for p in fine
+        (energy_tolerance is not None and row["resolution"]["max_jump"] > energy_tolerance)
+        or (force_tolerance is not None and row["resolution"]["max_dF"] > force_tolerance)
+        for row in measured
     )
     summary = []
     for index in range(len(events[0]["probes"]) if events else 0):
@@ -718,9 +765,10 @@ def calibrate_continuity(
         checks=related,
         summary=summary,
         measurements=events,
-        net_jump=sum(p["jump"] for p in fine) if complete else None,
+        resolution=resolution,
+        net_jump=sum(p["jump"] for p in fine) if complete and not resolution["unresolved"] else None,
         balance=balance({"U": total_energy, "K": 0.0}, events)
-        if total_energy is not None and complete
+        if total_energy is not None and complete and not resolution["unresolved"]
         else None,
     )
     if evaluate is None and fine:
