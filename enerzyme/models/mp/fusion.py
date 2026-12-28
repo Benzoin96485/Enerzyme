@@ -565,6 +565,11 @@ class LayerPlan:
         try:
             # A joined precision span consumes its private FP64 geometry.
             # Preserve the original arguments for a possible full retry.
+            if "_reserved_workspace" in ctx.cache:
+                from .fusion_cost import reserve_workspace
+
+                with reserve_workspace(ctx.cache["_reserved_workspace"]):
+                    return model._run_core(inputs.copy(), ctx)
             if "_moment_tables" in ctx.cache:
                 from .recipe.moment_bmm import moment_tables
 
@@ -575,6 +580,9 @@ class LayerPlan:
             torch.set_rng_state(rng)
             if cuda_rng is not None:
                 torch.cuda.set_rng_state(cuda_rng, device)
+        # Drop failed activations after leaving the exception handler.
+        # A configured fallback can construct its own full projection.
+        ctx.cache.clear()
         fresh = model.context(inputs)
         self.prepare(model, fresh, reference=True)
         return model._run_core(inputs, fresh)
@@ -838,7 +846,7 @@ def plan_layers(model, *, policy=None):
         interaction_groups = () if boundary_projection else groups
         search = compile_search(
             model, interaction_groups, policy.max_variants, algebra=policy.algebra,
-            fields=projection_fields, recorded=policy.recorded_operations(signature),
+            fields=projection_fields, recorded_recipes=policy.recorded_recipes(signature),
             indexed_padding=policy.indexed_padding,
             workspace_bytes=policy.workspace_bytes,
             search_strategy=getattr(policy, "search_strategy", "breadth_first"),

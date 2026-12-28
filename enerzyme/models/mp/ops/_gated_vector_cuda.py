@@ -248,8 +248,8 @@ def _fits(values, budget, *, trial=None):
     size = sum(t.numel() * t.element_size() for t in values if t is not None and t.is_neg())
     if trial is not None or torch.is_grad_enabled() and any(t.requires_grad for t in values[:4]):
         size += vector.numel() * vector.element_size()  # potentially strided upstream
-    (trial or BackendTrial("recipe_contractions")).workspace(size)
-    return size <= budget
+    required = (trial or BackendTrial("recipe_contractions")).workspace(size)
+    return required <= budget
 
 
 class _GatedVectorSum(torch.autograd.Function):

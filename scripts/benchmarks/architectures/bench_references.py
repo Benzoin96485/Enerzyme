@@ -34,6 +34,8 @@ VECTOR_TRIALS = {
     "transport": ["cuda_transport_sum"],
     "rejection": ["cuda_rejection_inner"],
     "transport_rejection": ["cuda_transport_sum", "cuda_rejection_inner"],
+    "projected_transport": ["radial_projection", "cuda_transport_sum"],
+    "projected_transport_rejection": ["radial_projection", "cuda_transport_sum", "cuda_rejection_inner"],
 }
 TRIALS = {
     **VECTOR_TRIALS,
@@ -129,7 +131,7 @@ def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1, ma
                 match_basis_constants(ref, model)
         options = None
         if route in TRIALS:
-            limit = 1 if route == "angular_bmm" else 3 if route in VECTOR_TRIALS else 12
+            limit = 1 if route == "angular_bmm" else 4 if route in VECTOR_TRIALS else 12
             options = _RecipeTrial(algebra=True, max_variants=limit, workspace_bytes=32 << 30)
             options.operations = TRIALS[route]
         if route.startswith("tile"):
@@ -608,8 +610,10 @@ def main():
     vector_trials = set(args.routes).intersection(VECTOR_TRIALS)
     if vector_trials and (args.device != "cuda" or set(args.models) - set(VECTORS)):
         parser.error("Use CUDA and ET or ViSNet for vector contraction trials.")
-    if vector_trials - {"transport"} and args.models != ["visnet"]:
+    if any("rejection" in route for route in vector_trials) and args.models != ["visnet"]:
         parser.error("Use rejection trials with --models visnet.")
+    if "projected_transport" in vector_trials and args.models != ["et"]:
+        parser.error("Use projected_transport with ET and projected_transport_rejection with ViSNet.")
     if set(args.models).intersection(VECTORS) and (
         args.replay or set(args.routes) - {"upstream", "native", "recipe", *VECTOR_TRIALS}
     ):

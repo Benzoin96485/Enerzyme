@@ -1310,7 +1310,7 @@ bracket the edge counts of the three final tests on this particular file.
        --dataset hcg-frames.npz --graph-radius 5 \
        --frame 0 --edge-frame 6 --holdout 1 2 --test-frames 3 4 5 \
        --device cuda --mode train --dtype float32 --algebra \
-       --max-variants 3 --workspace-mib 2048 --repeats 6 \
+       --max-variants 4 --workspace-mib 2048 --repeats 6 \
        --expected-calls 3000 --out vector.json
 
 The example checks the zero-target training step on initialized weights.
@@ -1326,6 +1326,12 @@ The controls use eager CUDA and an available Triton installation.
   both features away from their shared direction. It accepts 3, 5, 7 or
   8 components and up to 512 channels. Each edge has its own output. This
   trial remains available in deterministic mode.
+* On a single radial basis shared between interactions, the fourth
+  candidate can add ``radial_projection`` to the vector operations.
+  Count every projection that remains live, including its contribution
+  during force backpropagation. For transfer to intermediate edge counts
+  the projection and the vector sites must share all edge rows. Check
+  ``radial_rows`` and both confirmed endpoints in the profile.
 * A joint plan must win its own calibration. Check the complete list of
   selected operations on each independent test frame. A successful test
   can mean the graph ran entirely through the ordinary implementation.

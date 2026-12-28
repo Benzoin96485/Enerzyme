@@ -151,8 +151,8 @@ def _fits(inputs, budget, *, trial=None):
     if trial is not None or torch.is_grad_enabled() and any(t.requires_grad for t in inputs):
         size += left.size(0) * left.size(2)  # potentially strided upstream
     size *= left.element_size()
-    (trial or BackendTrial("recipe_contractions")).workspace(size)
-    return size <= budget
+    required = (trial or BackendTrial("recipe_contractions")).workspace(size)
+    return required <= budget
 
 
 def _can_launch(inputs, grad, control, probes=()):

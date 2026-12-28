@@ -80,6 +80,149 @@ def test_shared_vector_trials_and_checkpoint_gradients(name, monkeypatch):
     torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-9)
 
 
+def _projected_case(name):
+    if name == "shared":
+        from copy import deepcopy
+
+        spec = spec_for("hybrid")
+        spec["blocks"]["later"] = deepcopy(spec["blocks"]["local"])
+        spec["schedule"] = ["local", "local", "later", "couple"]
+        return model_for(spec)
+    return model(name)
+
+
+def _projected_trial(rows):
+    result, = [e for e in rows if "radial_projection" in e["workload"].get("operations", ())
+               and TRANSPORT in e["workload"]["operations"]]
+    return result
+
+
+@pytest.mark.parametrize("name", ["shared", "et", "visnet", "quinnet"])
+def test_projected_vectors_measure_the_composed_graph(name, monkeypatch):
+    from enerzyme.models.mp.fusion_cost import BackendTrial
+
+    net, fields = _projected_case(name), batch()
+    calls = emulate(monkeypatch)
+    prefix = trials(net)
+    choices = trials(net, 4)
+    assert list(choices)[:3] == list(prefix)
+    choice = list(choices.values())[-1]
+    assert choice.grouped and choice.atomic_products
+    assert not choice.node_local and choice.edge_kernel
+    expected, events = step(net, fields)
+    trial = _projected_trial(events)
+    assert trial["workload"]["graph_id"] == choice.key["graph_id"]
+    reserve = trial["workspace_bytes"]
+    if name == "shared":
+        # Two distinct radial sites, three uses. Each output is packed once.
+        assert reserve == (5 + 1 + 20) * 8 * 8
+    original = gated_vector.try_gated_vector_sum
+    saved = []
+
+    def measure(*args, budget):
+        saved.append(BackendTrial("recipe_contractions"))
+        assert saved[-1].workspace(64) == reserve + 64 <= budget
+        return original(*args, budget=budget)
+
+    monkeypatch.setattr(gated_vector, "try_gated_vector_sum", measure)
+    compile_layers(net, policy=FusionPolicy(profile(trial, cap=4), workspace_bytes=reserve + 64))
+    actual, events = step(net, fields)
+    hit = _projected_trial(events)
+    assert hit["selected"] and hit["backend_workspace_bytes"] == reserve + 64
+    assert len(calls) == len(choice.key["sites"]) - 1 + int(name == "shared")
+    torch.testing.assert_close(actual, expected, rtol=1e-8, atol=1e-9)
+    # A later pullback can run after the reservation and trace have ended.
+    assert BackendTrial("recipe_contractions").workspace(128) == 128
+    assert saved[0].workspace(128) == reserve + 128
+    assert hit["backend_workspace_bytes"] == reserve + 128
+
+
+def test_projected_vectors_require_two_matching_radial_layouts(monkeypatch):
+    from .test_recipe_node_replay import measured
+
+    net, fields = _projected_case("shared"), batch()
+    emulate(monkeypatch)
+    trials(net, 4)
+
+    def evaluate(edges):
+        return step(net, dict(fields, idx_i=fields["idx_i"][:edges], idx_j=fields["idx_j"][:edges]))
+
+    lo, mid, hi = [evaluate(n) for n in (16, 18, 20)]
+    low, high = [measured(_projected_trial(rows)) for _, rows in (lo, hi)]
+    assert low["edge_kernel"] and low["workload"]["radial_rows"] == "edges"
+    saved = dict(profile(low, cap=4), records=[low, high], interpolate_edges=True)
+    compile_layers(net, policy=FusionPolicy(saved))
+    actual, rows = evaluate(18)
+    selected, = [r for r in rows if r["selected"]]
+    assert selected["reason"] == "between measured edge counts"
+    torch.testing.assert_close(actual, mid[0])
+    assert not any(r["selected"] for r in evaluate(14)[1])
+    del high["workload"]["radial_rows"]
+    compile_layers(net, policy=FusionPolicy(saved))
+    assert not any(r["selected"] for r in evaluate(18)[1])
+
+
+def test_separate_vector_and_projection_records_keep_the_original_prefix(monkeypatch):
+    net, fields = model("visnet"), batch()
+    emulate(monkeypatch)
+    trials(net, 5)
+    _, events = step(net, fields)
+    combined = _projected_trial(events)
+    separate = [r for r in events if r["workload"].get("graph_id") and r is not combined]
+    assert len(separate) == 4
+    assert "radial_projection" in separate[-1]["workload"]["operations"]
+    saved = profile(separate[0], cap=len(separate))
+    saved["records"] = [profile(row)["records"][0] for row in separate]
+    compile_layers(net, policy=FusionPolicy(saved))
+    assert [c.key["graph_id"] for c in net.layer_plan.recipe_search.candidates] == [
+        r["workload"]["graph_id"] for r in separate
+    ]
+
+
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_projected_vector_retry_releases_the_failed_pack(monkeypatch, fail_at):
+    import weakref
+
+    from enerzyme.models.mp import fusion
+    from enerzyme.models.mp.calibration import _trial_plan
+    from enerzyme.models.mp.fusion_cost import BackendTrial
+
+    net, fields = model("et"), batch()
+    calls = emulate(monkeypatch)
+    _trial_plan(net, FusionPolicy(algebra=True, max_variants=4), keep_recipe=True)
+    expected, events = step(net, fields)
+    trial = _projected_trial(events)
+    reserve = trial["workspace_bytes"]
+    saved = dict(profile(trial, cap=4), keep_recipe=True, keep_projections=True)
+    compile_layers(net, policy=FusionPolicy(saved, workspace_bytes=reserve))
+
+    original = fusion.project_radial_group
+    packs = []
+
+    def observe(*args, **kwargs):
+        assert all(ref() is None for pack in packs for ref in pack)
+        outputs = original(*args, **kwargs)
+        packs.append([weakref.ref(t) for t in outputs])
+        return outputs
+
+    kernel = gated_vector.try_gated_vector_sum
+
+    def refuse(*args, budget):
+        if len(calls) + 1 == fail_at:
+            assert BackendTrial("recipe_contractions").workspace(1) > budget
+            return None
+        return kernel(*args, budget=budget)
+
+    monkeypatch.setattr(fusion, "project_radial_group", observe)
+    monkeypatch.setattr(gated_vector, "try_gated_vector_sum", refuse)
+    actual, rows = step(net, fields)
+    failed = _projected_trial(rows)
+    assert len(packs) == 2 and len(calls) == fail_at - 1
+    assert not failed["selected"] and failed["reason"] == "backend declined"
+    assert failed["backend_workspace_bytes"] == reserve + 1
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_transport_private_messages_hooks_and_old_caps(monkeypatch):
     net, data = model("hybrid"), batch()
     controls = trials(net, cap=1)
@@ -162,23 +305,29 @@ def test_deterministic_row_projection_and_joint_late_refusal(monkeypatch):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="CUDA vector contractions")
-@pytest.mark.parametrize("name", ["hybrid", "et", "visnet", "quinnet", "painn"])
-def test_vector_cuda_training_and_policy_guards(name):
+@pytest.mark.parametrize("name,grouped", [
+    ("hybrid", False), ("et", False), ("visnet", False), ("quinnet", False), ("painn", False),
+    ("shared", True), ("et", True), ("visnet", True), ("quinnet", True),
+])
+def test_vector_cuda_training_and_policy_guards(name, grouped):
     pytest.importorskip("triton")
     torch.manual_seed(92)
-    net = model(name).cuda().train()
+    net = _projected_case(name).cuda().train()
     fields = {k: v.cuda() if torch.is_tensor(v) else v for k, v in batch().items()}
     active = (TRANSPORT, REJECTION) if name in ("visnet", "quinnet") else (TRANSPORT,)
+    cap = 4 if grouped else 3
+    if grouped:
+        active = ("radial_projection", *active)
     for enabled in (False, True):
         with md_inference_kernels(enabled):
-            assert active not in trials(net)
-    selected = trials(net)[active]
+            assert active not in trials(net, cap)
+    selected = trials(net, cap)[active]
     expected, rows = step(net, fields)
     trial, = [r for r in rows if r["workload"].get("graph_id") == selected.key["graph_id"]]
-    compile_layers(net, policy=FusionPolicy(profile(trial, cap=3)))
+    compile_layers(net, policy=FusionPolicy(profile(trial, cap=cap)))
     actual, events = step(net, fields)
     hit, = [r for r in events if r["selected"]]
-    assert hit["workload"] == trial["workload"] and hit["backend_workspace_bytes"] > 0
+    assert hit["workload"] == trial["workload"] and hit["backend_workspace_bytes"] > trial["workspace_bytes"]
     torch.testing.assert_close(actual, expected, rtol=1e-8, atol=1e-9)
     with md_inference_kernels(False), trace_fusions() as rows:
         net(dict(fields, Ra=fields["Ra"].clone().requires_grad_()))

@@ -66,7 +66,9 @@ def test_vector_trials(name, monkeypatch):
     monkeypatch.setattr(vector, "transfer", transfer)
     routes = ["recipe", "transport"]
     if name == "visnet":
-        routes.extend(["rejection", "transport_rejection"])
+        routes.extend(["rejection", "transport_rejection", "projected_transport_rejection"])
+    else:
+        routes.append("projected_transport")
     nets = bench._models(name, routes, "cpu", torch.double, True)
     fields = batch()
     for route in routes:
@@ -77,9 +79,9 @@ def test_vector_trials(name, monkeypatch):
             assert not calls
             expected = actual
             continue
-        assert set(c[0] for c in calls) == set(bench.TRIALS[route])
+        assert set(c[0] for c in calls) == set(bench.TRIALS[route]) - {"radial_projection"}
         assert step.events["operations"] == bench.TRIALS[route]
-        assert len(step.events["sites"]) == len(calls)
+        assert len(step.events["sites"]) == len(calls) + int(route.startswith("projected_"))
         assert all(row["outside"] == 0 for row in bench._deltas(actual, expected, 1e-9).values())
     from enerzyme.models.mp.ops import gated_vector
 

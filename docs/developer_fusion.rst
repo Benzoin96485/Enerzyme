@@ -472,6 +472,30 @@ plan and the two isolated plans from typed operations. The combined trial
 has its own graph ID, workspace observations and force-loss checks.
 For an executable example see :ref:`vector-recipe-calibration`.
 
+A shared radial projection can precede these operations. For radial
+features :math:`X\in\mathbb R^{E\times D}` and distinct maps
+:math:`W_i\in\mathbb R^{H_i\times D}`, stack the weights and biases,
+
+.. math::
+
+   [Y_1,\ldots,Y_k] =
+   X [W_1^\top,\ldots,W_k^\top] + [b_1,\ldots,b_k].
+
+Repeated calls to the same site reuse the same slice. With element
+size :math:`s`, reserve :math:`R=s\sum_i H_i(D+E+\mathbf 1_{b_i})`
+bytes for the pack and outputs. At site :math:`j` with temporary
+storage :math:`T_j`, require :math:`R+T_j\le B` for workspace limit
+:math:`B`. Each backward uses the reservation from its own forward,
+even if it runs on a different worker. A refused execution releases
+its private cache before recomputing the reference. Whole-step CUDA
+peaks also include activations outside this estimate.
+
+Only a single unpadded radial group with all sites on the same edge
+rows can enter this combination. A measured graph ID and both
+confirmed endpoints are required for interpolation. Independent
+records for the two parts cannot establish the cost of their
+composition or replace a candidate in an older bounded search.
+
 When a derivative has no raw storage
 ------------------------------------
 

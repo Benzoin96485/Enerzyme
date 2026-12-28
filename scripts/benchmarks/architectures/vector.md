@@ -24,14 +24,16 @@ For explicit controls on a CUDA host, run the two models separately.
 
 ```bash
 python -m scripts.benchmarks.architectures.bench_references "$FRAME" \
-    --device cuda --models et --routes upstream recipe transport --check-repeats
+    --device cuda --models et --routes upstream recipe transport projected_transport --check-repeats
 python -m scripts.benchmarks.architectures.bench_references "$FRAME" \
     --device cuda --models visnet --routes upstream recipe transport \
-    rejection transport_rejection --check-repeats
+    rejection transport_rejection projected_transport_rejection --check-repeats
 ```
 
 Each command emits one JSON object per model and frame. Default evaluation
-freezes weights and computes E and F. Add `--train` to include backpropagation
+freezes weights and computes E and F with a direct forward. The recipe
+retains the energy graph until that call returns. A single-use MD
+readout can release activations earlier. Add `--train` to include backpropagation
 through F. Training squares total E by default. With `--per-atom` the loss is
 `mean((E/N)^2) + mean(F^2)`, using zero targets and no optimizer step.
 
@@ -191,7 +193,12 @@ These four events do not estimate the jump frequency on a new trajectory.
 `native` uses the original named blocks. `recipe` uses the named recipe and
 the standard layer plan. `transport` requests `cuda_transport_sum` and
 `rejection` requests `cuda_rejection_inner`. Only ViSNet has both sites.
-`transport_rejection` requests both in one plan. These CUDA trials require
+`transport_rejection` requests both in one plan. To add a shared projection
+of the radial basis, use `projected_transport` for ET or
+`projected_transport_rejection` for ViSNet. Compare the corresponding
+unprojected and projected arms on identical inputs. The reported workspace
+bound includes packed parameters, projected outputs and local scratch.
+Inspect measured peak allocations separately. These CUDA trials require
 a selected, completed recipe event at each step. The trace and its Python
 overhead are included. `forward_dispatch` reports the selected operations and
 sites. It does not count individual GPU kernels or backward launches.

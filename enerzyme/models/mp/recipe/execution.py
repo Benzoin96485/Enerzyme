@@ -603,6 +603,12 @@ class RecipeSearch:
             if not ctx.num_edges and ("receiver_moments_bmm" in key["operations"] or "weighted_lift" in key["operations"]):
                 continue
             if "cuda_transport_sum" in key["operations"] or "cuda_rejection_inner" in key["operations"]:
+                if c.grouped:
+                    if (not plain_rows or x is not ctx.rbf or len(x) != ctx.num_edges
+                            or wide_steps is not None or any(row != [len(x), 0] for row in layout)):
+                        continue
+                    # Exact-only records lack this check on the radial pack.
+                    key = dict(key, radial_rows="edges")
                 if (not _vector_target(x) or not ctx.num_edges
                         or ("cuda_transport_sum" in key["operations"] and torch.are_deterministic_algorithms_enabled())):
                     continue
@@ -689,6 +695,9 @@ class RecipeSearch:
             nodes=nodes,
             layout=layout,
         )
+        if winner is not None and winner.grouped and winner.atomic_products:
+            # Packed weights and outputs can outlive a local kernel call.
+            ctx.cache["_reserved_workspace"] = next(size for candidate, _, size in variants if candidate is winner)
         return winner or self.reference
 
 
@@ -819,8 +828,10 @@ def _mixed_shapes(model):
 
 
 def compile_search(model, groups, max_variants, *, algebra=False, search_strategy=None,
-                   workspace_bytes=None, fields=(), recorded=None, indexed_padding=False):
+                   workspace_bytes=None, fields=(), recorded=None, recorded_recipes=(), indexed_padding=False):
     """Share stateless code between alternatives and scheduled uses of each block."""
+    if recorded_recipes:
+        recorded = set().union(*recorded_recipes)
     bound = getattr(model, "block_recipe", {})
     spec, programs, fuse_edges = search_inputs(model)
     strategy = resolve_search_strategy(search_strategy, algebra)
@@ -970,6 +981,25 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
 
         if moments:
             add_lifts(False)
+    if (vectors and len(groups) == 1 and tuple(fields) == ("rbf",) and "stages" not in bound
+            and not spec.get("edge_views") and (recorded is None or any(
+                "radial_projection" in ops and ("cuda_transport_sum" in ops or "cuda_rejection_inner" in ops)
+                for ops in recorded_recipes))):
+        # Keep the first three controls. A composition has its own timing,
+        # even if each of its parts already appeared in a shorter profile.
+        head = min(max(0, min(3, max_variants) - len(choices)), len(candidates))
+        choices.extend(map(compile_one, candidates[:head]))
+        candidates = candidates[head:]
+        if len(choices) < max_variants or not (truncated or candidates):
+            def compile_grouped(alt):
+                # The only added read is a single pack of the original RBF.
+                # Require its live rows to match every vector site in choose().
+                return replace(compile_one(alt), edge_kernel=True)
+
+            joint = next(vector_choices(reference.group(), compile_grouped, workspace_bytes,
+                                        transport=transport, rejection=rejection), None)
+            if joint is not None and (recorded is None or tuple(joint.key["operations"]) in recorded_recipes):
+                include(joint)
     if cpu_basis:
         from .basis_linear import basis_choice
 

@@ -34,6 +34,17 @@ _AUDIT = ContextVar("enerzyme_fusion_audit", default=None)
 _ENUMERATE = ContextVar("enerzyme_fusion_enumerate", default=False)
 _KERNEL = ContextVar("enerzyme_layer_kernel", default=None)
 _MODEL_INPUTS = ContextVar("enerzyme_workload_inputs", default=None)
+_RESERVED = ContextVar("enerzyme_recipe_reserve", default=0)
+
+
+@contextmanager
+def reserve_workspace(size):
+    """Account for intermediate storage shared by all local backend calls."""
+    token = _RESERVED.set(size)
+    try:
+        yield
+    finally:
+        _RESERVED.reset(token)
 
 
 def force_mode_overrides(model):
@@ -162,12 +173,16 @@ class BackendTrial:
 
     def __init__(self, rule, *, counts=None, counter="backward_fallback"):
         self.row = _active_trial(rule) if rule is not None else None
+        # Keep the same reservation on an autograd worker even without a trace.
+        self.reserved = _RESERVED.get() if rule == "recipe_contractions" else 0
         self.counts = counts
         self.counter = counter
 
     def workspace(self, size):
+        required = self.reserved + size
         if self.row is not None:
-            self.row["backend_workspace_bytes"] = max(size, self.row.get("backend_workspace_bytes", 0))
+            self.row["backend_workspace_bytes"] = max(required, self.row.get("backend_workspace_bytes", 0))
+        return required
 
     def decline(self):
         if self.row is not None:
@@ -597,15 +612,16 @@ class FusionPolicy:
                     interpolate_edges=self.interpolate_edges, indexed_padding=self.indexed_padding,
                     **self.fallback_settings())
 
+    def recorded_recipes(self, signature):
+        """Keep combinations distinct when rebuilding a bounded candidate list."""
+        return tuple(
+            tuple(key.get("operations", ())) for _, key, *_ in (*self.records, *self.rejections)
+            if key.get("program") == signature and key.get("rule") == "recipe_contractions"
+        )
+
     def recorded_operations(self, signature):
-        """Keep every old measured graph reachable at its original search cap."""
-        operations = None
-        for _, key, *_ in (*self.records, *self.rejections):
-            if key.get("program") == signature and key.get("rule") == "recipe_contractions":
-                if operations is None:
-                    operations = set()
-                operations.update(key.get("operations", ()))
-        return operations
+        recipes = self.recorded_recipes(signature)
+        return set().union(*recipes) if recipes else None
 
     def recipe_graph_ids(self, signature):
         """Return a shortlist for workspace estimation, or None for a full trace.
