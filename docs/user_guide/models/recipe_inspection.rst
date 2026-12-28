@@ -697,7 +697,7 @@ events and FP64 evaluation for both programs.
 The windowed networks passed a :math:`10^{-5}` kcal/mol work limit on
 these crossings. The three paired force MAE changes were −0.679, +0.032
 and +0.128 kcal/(mol Å). Their median differs from the difference of
-the two medians. Use :doc:`paired comparison <recipe_assessment>` to
+the two medians. Use :doc:`paired comparison <recipe_paired>` to
 keep the seeds together. Three pairs on one molecule do not determine
 a ranking on new systems.
 

@@ -516,7 +516,7 @@ and differentiation through :math:`r`, all four errors at that point
 were already below :math:`2\times10^{-6}`.
 
 Check the actual loss separately. On the six MD17 attention
-checkpoints in :doc:`recipe_assessment` we used eight batches of
+checkpoints in :doc:`recipe_paired` we used eight batches of
 eight frames per checkpoint, each repeated eight times, with
 :math:`(w_E,w_F)=(0.2,1)`. Both implementations met the
 :math:`10^{-4}` output and gradient limits on 384/384 V100 executions
@@ -548,7 +548,7 @@ Reproducing a CPU result
 Record the math library settings **before starting Python**. On one
 Xeon Platinum 8260, PyTorch 2.13 reported AVX512 both with its default
 settings and with ``MKL_CBWR=COMPATIBLE``. We measured the same twelve
-:doc:`fitted exchange and attention models <recipe_assessment>` on MD17
+:doc:`fitted exchange and attention models <recipe_paired>` on MD17
 aspirin. Labels covered 256 structures. For the gradient check we used
 four batches of eight starting at 0, 64, 128 and 192, with
 :math:`w_E=0.2, w_F=1`, one thread and five repeats. The three results

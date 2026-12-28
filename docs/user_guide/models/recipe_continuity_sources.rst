@@ -300,7 +300,7 @@ a complete reference model.
 Two examples under :file:`example/compiler` isolate further design choices.
 
 * :file:`exchange_unwindowed.yaml` applies a biased projection to a radial
-  basis. See :doc:`recipe_assessment` for a matched training experiment.
+  basis. See :doc:`recipe_paired` for a matched training experiment.
 * :file:`rotation_bounds.yaml` applies a window before an SO(2) projection.
   The order-zero map can add a bias afterwards. Both the spherical product
   and the scalar SiLU product in ``s2_swiglu`` are quadratic near zero

@@ -380,7 +380,7 @@ python -m example.compiler.paired force_mae energy_mae_per_atom contact_work fp6
 
 另用 FP64 把六套权重分别装进两份定义，逐套核对张量摘要。把原分母的权重放进加窗版本，穿越功残差降至 $4.5\times10^{-13}$ 以下，力 MAE 却从 5.51–6.47 增到 19.35–38.98 kcal/(mol·Å)。反过来去掉分母的窗，功残差回到 4.24–7.68 kcal/mol。这组干预只用于定位原因。实际部署需重新训练并核对标签。
 
-复现时沿用上一节的 `D` 和 `A/heldout.npz`，先用[设计对照示例](../docs/user_guide/models/recipe_assessment.rst)定义 `attention_case`，然后在同一 Python 会话运行下列代码。核对每次结果的 `status`、`missing` 和 `review`，再汇总同一指标。
+复现时沿用上一节的 `D` 和 `A/heldout.npz`，先用[设计对照示例](../docs/user_guide/models/recipe_paired.rst)定义 `attention_case`，然后在同一 Python 会话运行下列代码。核对每次结果的 `status`、`missing` 和 `review`，再汇总同一指标。
 
 ```python
 from statistics import median
