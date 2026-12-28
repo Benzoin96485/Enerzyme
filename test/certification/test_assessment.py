@@ -755,6 +755,35 @@ def test_compare_prevents_cross_target_or_label_rankings():
         compare_assessments(first, new)
 
 
+def test_calibration_payback_uses_matched_step_means_and_fallbacks():
+    from enerzyme.diagnostics.assessment import _paired_cost
+
+    weights = dict(options_sha256="source", tensors_sha256="weights", program_sha256="model")
+    report = dict(model=weights, sample=dict(timing=dict(graphs=[dict(median_ms=t) for t in [20, 10, 10, 10]])))
+    candidate = dict(model=weights, review=[], fusion_policy=dict(
+        same_tensors=True, expected_calls=400, calibration_seconds=1.,
+        before_install=dict(options_sha256="source", dispatch_sha256=None)))
+    rows = [dict(median_ms=t, fusion_warmup=dict(selected=[])) for t in (5, 10, 11, 10)]
+    candidate["sample"] = dict(timing=dict(graphs=rows), policy_graph_matches={"fusion_calibration": 0})
+
+    def payback():
+        return _paired_cost(report, candidate)["calibration_payback"]
+
+    assert "no selection" in payback()["reason"]
+    rows[0]["fusion_warmup"]["selected"] = [{"rule": "recipe_contractions"}]
+    cost = _paired_cost(report, candidate)
+    assert cost["steps"] == 4 and cost["faster_steps"] == cost["selected_warmups"] == 1
+    assert cost["baseline_mean_ms"] == 12.5 and cost["candidate_mean_ms"] == 9.
+    assert payback() == dict(mean_saving_ms=3.5, break_even_calls=286, speedup_at_expected_calls=12.5 / 11.5)
+    rows[-1]["median_ms"] = 40.
+    assert payback()["reason"] == "no mean saving"
+    candidate["review"].append("fusion_policy_overlap")
+    assert "fresh frames" in payback()["reason"]
+    candidate["review"].clear()
+    report["model"] = dict(weights, options_sha256="other")
+    assert "same model" in payback()["reason"]
+
+
 def test_timing_medians_cover_each_requested_batch_once():
     from statistics import median
 
@@ -1087,6 +1116,13 @@ def test_fit_seeds_and_explicit_frame_ids_guard_held_out_pairs(tmp_path):
                               policy_reordered_graph_matches={"calibration": 0, "holdout": 1})
     reordered = summarize([("p", a, replayed)], metric)
     assert not reordered["summary"] and "precision" in reordered["incomplete"]["p.candidate"]
+    fused = deepcopy(b)
+    fused["sample"]["policy_input_graph_matches"] = {"fusion_calibration": 1}
+    shared = summarize([("p", a, fused)], metric)
+    assert not shared["summary"] and "fusion" in shared["incomplete"]["p.candidate"]
+    del fused["sample"]["policy_input_graph_matches"]
+    fused["fusion_inputs_unverified"] = True
+    assert summarize([("p", a, fused)], metric)["pairs"]["p"]["unverified"] == ["candidate.fusion_graphs"]
     frozen = deepcopy(d)
     frozen["sample"]["trainable_parameters_sha256"] = "different"
     assert not summarize([ab, ("next", c, frozen)], metric)["summary"]
@@ -1146,6 +1182,12 @@ def test_trajectory_overlap_is_independent_of_label_selection(tmp_path):
     assert clean["contacts"]["fit_id_matches"] == {"train": 0, "valid": 0}
     assert clean["review"] == ["checkpoint_frame_overlap"]
     assert summarize([("a", clean, clean)], ["contact_work"])["summary"]
+    policy = deepcopy(clean)
+    policy["fusion_policy"] = {"expected_calls": 3}
+    policy["sample"]["policy_graph_matches"] = {"fusion_calibration": 1}
+    policy["review"].append("fusion_policy_overlap")
+    isolated = summarize([("a", clean, policy)], ["contact_work"])
+    assert isolated["summary"] and isolated["pairs"]["a"]["unverified"] == ["candidate.trajectory_policy_graphs"]
     assert not summarize([("a", clean, clean)], ["energy_mae_per_atom"])["summary"]
     np.savez(separate, R=xyz[2:], z=[6, 1, 8])
     unknown = measure([0, 1], separate)

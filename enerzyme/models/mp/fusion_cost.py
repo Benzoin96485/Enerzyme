@@ -483,6 +483,9 @@ class FusionPolicy:
         if max_variants is None:
             max_variants = profile.get("max_variants", DEFAULT_MAX_VARIANTS)
         self.max_variants = variant_limit(max_variants)
+        # Evidence for assess only. Never use a dataset match for dispatch.
+        self.frame_checks = deepcopy(profile.get("frame_checks"))
+        self.calibration_tensors = profile.get("execution_tensors_sha256")
         self.algebra = profile.get("algebra", False) if algebra is None else algebra
         self.md_inference = profile.get("mode") == "md"
         self.keep_recipe = profile.get("keep_recipe", False)

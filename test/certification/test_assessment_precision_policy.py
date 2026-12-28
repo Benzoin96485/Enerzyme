@@ -17,6 +17,22 @@ PILOT = dict(Za=[6, 1], Ra=[[0., 0., 0.], [1., .13, -.2]])
 HELD_OUT = dict(Za=[6, 8, 1, 1], Ra=[[.11, -.2, .3], [1.2, .8, -.1], [1.8, -.2, .4], [-1.3, .21, .63]])
 
 
+def test_explicit_fusion_must_survive_precision_replay(monkeypatch):
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy
+
+    profile = dict(format=FORMAT, records=[], expected_calls=100, workspace_bytes=1 << 20)
+    net = load_model("schnet", init_seed=24, dtype=torch.float32)
+    source = compile_layers(net, policy=FusionPolicy(profile, expected_calls=100, workspace_bytes=1 << 20))
+    monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency",
+                        lambda m, *args: [1. if _format(m)[1] == torch.float64 else 2.])
+    _, record = compile_rotation_precision(source, PILOT, tolerance={"Fa": .01}, max_local=0,
+                                            screen_pairs=1, max_probability=.5, confidence=.8, repeats=1)
+    assert record["selected"] == "fp64"
+    with pytest.raises(ValueError, match="precision policy removed"):
+        assess(net, dataset=HELD_OUT, precision_policy=record, fusion_profile=profile)
+
+
 @pytest.mark.parametrize("policy", ["fp32_fp64_inputs", "fp32_fp64_geometry"])
 def test_policy_replay_scores_only_the_current_graph(tmp_path, monkeypatch, capsys, policy):
     # Make only the latency order deterministic. Keep the actual selection,

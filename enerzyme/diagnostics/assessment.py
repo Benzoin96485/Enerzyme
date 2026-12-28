@@ -522,10 +522,10 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     errors = dict.fromkeys(observables, 0.)
     n, atoms, count = 0, 0, 0
     inputs, targets = sha256(), sha256()
-    ordered, multisets, casts = policy_graphs or ({}, {}, {})
+    ordered, multisets, casts, views = policy_graphs or ({}, {}, {}, {})
     matches = dict.fromkeys(ordered, 0)
     reordered = dict.fromkeys(multisets, 0)
-    input_matches = dict.fromkeys(ordered, 0) if casts else {}
+    input_matches = dict.fromkeys((split for group in casts.values() for split in group), 0)
     fields = None
     worst_device, worst_labels, worst_kernel = {}, {}, {}
     precision = {}
@@ -597,6 +597,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     for index, sample, check in stream:
         if not isinstance(sample, dict):
             raise ValueError("Provide graph mappings with Ra and Za and optional E and Fa labels.")
+        has_cell = "cell" in sample
         box = {}
         if "cell" in sample and build is molecular_graph and not needs_cell:
             sample = dict(sample)
@@ -621,15 +622,19 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         inputs.update(f"{index}/".encode())
         digest = tensor_digest((k, v) for k, v in graph.items() if torch.is_tensor(v))
         inputs.update(digest.encode())
-        multiset = edge_multiset_digest(graph) if multisets else None
-        by_dtype = {dt: edge_multiset_digest(graph, input_dtype=dt) for dt in casts}
-        for split in matches:
-            if digest in ordered[split]:
-                matches[split] += 1
-            elif multisets and multiset in multisets[split]:
-                reordered[split] += 1
-            elif any(key in casts[dt][split] for dt, key in by_dtype.items()):
-                input_matches[split] += 1
+        for kind, splits in views.items():
+            candidate = _calibration_view(graph, box, has_cell, kind)
+            exact = digest if candidate is graph else tensor_digest(
+                (k, v) for k, v in candidate.items() if torch.is_tensor(v))
+            multiset = edge_multiset_digest(candidate) if multisets else None
+            by_dtype = {dt: edge_multiset_digest(candidate, input_dtype=dt) for dt in casts}
+            for split in splits:
+                if exact in ordered[split]:
+                    matches[split] += 1
+                elif multiset in multisets.get(split, ()):
+                    reordered[split] += 1
+                elif any(key in casts[dt].get(split, ()) for dt, key in by_dtype.items()):
+                    input_matches[split] += 1
         targets.update(tensor_digest(labels.items()).encode())
         count += len(graph["idx_i"])
         atoms += size
@@ -908,9 +913,27 @@ def _split_matches(splits, source_ids, indices, all_frames):
     return {key: int(np.isin(ids, stored.numpy()).sum()) for key, stored in splits.items()}
 
 
-def _policy_graphs(policies):
+def _calibration_view(graph, box, has_cell, kind):
+    """Recreate only the cell fields of a calibration input, without touching model inputs."""
+    import torch
+
+    # Rotation selection accepts molecular graphs. MD can add an empty
+    # ASE box even for a molecule that supplied no lattice or PBC flags.
+    if kind == "none" or (not has_cell and kind != "md"):
+        if "cell" in graph:
+            return {k: v for k, v in graph.items() if k not in ("cell", "pbc")}
+        return graph
+    if box or "cell" in graph:
+        cell = box or graph
+        return dict(graph, cell=cell["cell"], pbc=cell["pbc"].to(torch.bool if kind == "stress" else torch.long))
+    if kind == "md":
+        return dict(graph, cell=graph["Ra"].new_zeros(3, 3), pbc=graph["Za"].new_zeros(3))
+    return graph
+
+
+def _policy_graphs(policies, fusion_checks=None):
     """Index all recorded selection graphs, including earlier policies on this model."""
-    if not policies:
+    if not policies and not fusion_checks:
         return None
     ordered, multisets, casts = {}, {}, {}
     for policy in policies:
@@ -922,7 +945,34 @@ def _policy_graphs(policies):
             if n and len(hashes) == n + size:
                 groups.setdefault("calibration", set()).update(hashes[:n])
                 groups.setdefault("holdout", set()).update(hashes[n:])
-    return ordered, multisets, {k: v for k, v in casts.items() if v}
+    cell_input = None
+    if fusion_checks:
+        import torch
+
+        cell_input = fusion_checks.get("cell_input")
+        if cell_input not in ("none", "radius", "md", "stress"):
+            raise ValueError("Invalid calibration cell input.")
+
+        frames = fusion_checks.get("frames")
+        dtype = {"float32": torch.float32, "float64": torch.float64}.get(fusion_checks.get("input_dtype"))
+        if not (dtype and isinstance(frames, dict) and frames and len(frames) == fusion_checks.get("graphs")):
+            raise ValueError("Incomplete fusion calibration frame checks.")
+        cast = casts.setdefault(dtype, {})
+        for row in frames.values():
+            if not isinstance(row, dict) or row.get("split") not in ("calibration", "holdout", "test"):
+                raise ValueError("Missing fusion calibration split.")
+            split = "fusion_" + row["split"]
+            for key, groups in (("graph_sha256", ordered), ("edge_multiset_sha256", multisets),
+                                ("input_multiset_sha256", cast)):
+                digest = row.get(key)
+                if not isinstance(digest, str) or len(digest) != 64 or digest.strip("0123456789abcdef"):
+                    raise ValueError(f"Invalid calibration {key}.")
+                groups.setdefault(split, set()).add(digest)
+    views = {}
+    for split in ordered:
+        view = cell_input if split.startswith("fusion_") else "none"
+        views.setdefault(view, []).append(split)
+    return ordered, multisets, {k: v for k, v in casts.items() if v}, views
 
 
 def _finite_number(value):
@@ -1096,9 +1146,12 @@ def _verdict(report):
         review.append("checkpoint_frame_overlap")
     if any(trajectory.get("fit_id_matches", {}).values()):
         review.append("checkpoint_trajectory_overlap")
-    if any(any(sample.get(k, {}).values()) for k in (
-            "policy_graph_matches", "policy_reordered_graph_matches", "policy_input_graph_matches")):
+    overlaps = {split for k in ("policy_graph_matches", "policy_reordered_graph_matches", "policy_input_graph_matches")
+                for split, count in sample.get(k, {}).items() if count}
+    if overlaps & {"calibration", "holdout"}:
         review.append("precision_policy_overlap")
+    if any(split.startswith("fusion_") for split in overlaps):
+        review.append("fusion_policy_overlap")
     if (sample.get("checked_frames") and sample.get("nonzero_force_controls") == 0
             and metrics["symmetry_Fa"] == metrics["repeat_Fa"] == 0):
         review.append("zero_force_controls")
@@ -1136,7 +1189,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
            symmetry="E(3)", trajectory=None, cutoff=None, graph_radius=None, max_neighbors=None, max_probes=None,
            energy_scale=None, energy_shift=None, repeats=0, mode=None, limits=None, reference_device=None,
            compare_fp64=False, stress=False, loss_weights=None, check_batch=False, train_batch_size=1,
-           precision_policy=None, translation=None):
+           precision_policy=None, fusion_profile=None, translation=None):
     """Assess one fixed design in evaluation mode and return a compact JSON-compatible report.
 
     Accept a built Enerzyme model, preset name, YAML file or definition mapping. All requested
@@ -1144,6 +1197,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     For a dataset, translation overrides the fixed Cartesian displacement
     in coordinate units. It changes only the translation control.
     A pass is scoped to requested checks, never a statement of physical accuracy.
+    fusion_profile accepts a calibration report or its JSON path. Install
+    its measured plan on the evaluation copy with its recorded budget.
+    Supply the model, mode, objective and weights independently.
     precision_policy accepts a saved rotation precision report or its JSON path.
     This selects eval mode on the original target. The default without a policy
     is frozen mode. Repeated policy inputs trigger review. Version 3 also
@@ -1254,6 +1310,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                                          or stress or check_batch or reference_device is not None):
         raise ValueError("Use --precision-policy with a dataset in eval mode on the selected device, "
                          "without trajectory, stress, batch or reference-device checks.")
+    from ..models.mp.precision_identity import dispatch_digest, options_digest
+
     model = _resolve(source, "static", checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
     _check_training_branch(model, mode == "train", loss_weights)
     # Source analysis reads the live eval module. Contact probes already run
@@ -1261,7 +1319,24 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     # isolation here, especially for potentials with large parameter tables.
     if model is source and (dataset is not None or any(m.training for m in model.modules())):
         model = _copy_model(model).eval()
+    if fusion_profile is not None:
+        from ..models.mp.fusion import compile_layers
+        from ..models.mp.fusion_cost import FusionPolicy
+
+        if dataset is None:
+            raise ValueError("Use --fusion-profile with a dataset.")
+        if isinstance(fusion_profile, (str, Path)):
+            fusion_profile = json.loads(Path(fusion_profile).read_text(encoding="utf8"))
+        if not isinstance(fusion_profile, dict) or not {"expected_calls", "workspace_bytes"} <= fusion_profile.keys():
+            raise ValueError("Use a calibration report with expected_calls and workspace_bytes.")
+        policy = FusionPolicy(fusion_profile, expected_calls=fusion_profile["expected_calls"],
+                              workspace_bytes=fusion_profile["workspace_bytes"])
+        original = dict(options_sha256=options_digest(model), dispatch_sha256=dispatch_digest(model))
+        compile_layers(model, policy=policy)
     model = _with_precision(model, precision_policy)
+    if (fusion_profile is not None and precision_policy is not None
+            and getattr(getattr(model, "layer_plan", None), "policy", None) is None):
+        raise ValueError("The precision policy removed the requested fusion plan. Evaluate the policies separately.")
     external = _input_radius(model, graph_radius, max_neighbors, dataset)
     compiled = (hasattr(model, "block_recipe") or getattr(model, "recipe_spec", None) is not None
                 or getattr(model, "layer_plan", None) is not None)
@@ -1276,8 +1351,6 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     energy_scale, energy_shift = units(1. if energy_scale is None else energy_scale,
                                       0. if energy_shift is None else energy_shift, stats)
     from ..models.mp.fusion_cost import program_signature
-    from ..models.mp.precision_identity import dispatch_digest, options_digest
-
     # Two Python-built models can have the same name, parameter shapes
     # and even checkpoint tensors but use different message equations.
     proof.metadata.update(program_sha256=program_signature(model), options_sha256=options_digest(model))
@@ -1317,6 +1390,22 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             report["local_energy_tiles"] = dict(eligible=False, reason=str(exc))
         else:
             report["local_energy_tiles"] = dict(eligible=True, scope="whole receivers, eager E/F training")
+    policy = getattr(getattr(model, "layer_plan", None), "policy", None)
+    if policy is not None and (fusion_profile is not None or policy.records or policy.rejections):
+        report["fusion_policy"] = policy.replay_settings()
+        if fusion_profile is not None:
+            report["fusion_policy"]["before_install"] = original
+            if fusion_profile.get("independent_test", {}).get("status") == "pass":
+                seconds = fusion_profile.get("calibration_seconds")
+                if _finite_number(seconds) and seconds > 0:
+                    report["fusion_policy"]["calibration_seconds"] = seconds
+        if policy.calibration_tensors is not None:
+            report["fusion_policy"]["same_tensors"] = policy.calibration_tensors == proof.metadata["tensors_sha256"]
+    fusion_checks = getattr(policy, "frame_checks", None)
+    if not isinstance(fusion_checks, dict) or "frames" not in fusion_checks:
+        fusion_checks = None
+        if "fusion_policy" in report:
+            report["fusion_inputs_unverified"] = True
     policies = getattr(model, "_certification_policies", ())
     if policies:
         report["precision_policy"] = {k: policies[-1][k] for k in ("format", "selected", "policy_sha256")}
@@ -1354,7 +1443,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             report["sample"] = _samples(
                 model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
                 initialized, repeats, mode, reference_device, proof, compare_fp64, observables, loss_weights, check_batch,
-                train_batch_size, _policy_graphs(policies),
+                train_batch_size, _policy_graphs(policies, fusion_checks),
                 _pair_scope(model, boundary, graph_radius), limits, translation,
             )
         report["sample"]["control_indices"] = control_indices
@@ -1443,6 +1532,41 @@ def _comparison_failure(report):
         return "Incomplete target predictions. Inspect sample.prediction_failure."
     if "training_gradients" in invalid:
         return "Incomplete gradient coverage. Inspect sample.training_gradients.failure."
+
+
+def _paired_cost(baseline, candidate):
+    """Charge one warm call per matched batch, including fallbacks."""
+    from statistics import mean
+
+    from .calibration import _payback
+
+    left, right = (report["sample"]["timing"]["graphs"] for report in (baseline, candidate))
+    ref, new = (mean(row["median_ms"] for row in graph) for graph in (left, right))
+    cost = dict(steps=len(left), baseline_mean_ms=ref, candidate_mean_ms=new,
+                faster_steps=sum(b["median_ms"] < a["median_ms"] for a, b in zip(left, right, strict=True)))
+    policy = candidate.get("fusion_policy", {})
+    if "before_install" not in policy:
+        return cost
+    a, b = baseline["model"], candidate["model"]
+    seconds = policy.get("calibration_seconds")
+    calls = policy["expected_calls"]
+    hits = sum(bool(row.get("fusion_warmup", {}).get("selected")) for row in right)
+    cost["selected_warmups"] = hits
+    if (not policy.get("same_tensors") or not all(a.get(k) and a[k] == b.get(k)
+                                                for k in ("program_sha256", "tensors_sha256"))
+            or policy["before_install"] != {k: a.get(k) for k in ("options_sha256", "dispatch_sha256")}):
+        payback = dict(reason="need the same model before installing this profile")
+    elif ("fusion_policy_overlap" in candidate["review"] or candidate.get("fusion_inputs_unverified")
+          or "fusion_calibration" not in candidate["sample"].get("policy_graph_matches", {})):
+        payback = dict(reason="use fresh frames with recorded calibration inputs")
+    elif not _finite_number(seconds) or seconds <= 0 or type(calls) is not int or not 0 < calls <= float_info.max:
+        payback = dict(reason="missing calibration cost or deployment horizon")
+    elif not hits:
+        payback = dict(reason="no selection on the final warmups")
+    else:
+        payback = _payback(ref, new, seconds, calls)
+    cost["calibration_payback"] = payback
+    return cost
 
 
 def compare_assessments(baseline, candidate):
@@ -1615,6 +1739,8 @@ def compare_assessments(baseline, candidate):
                if left.get(k) != right.get(k)}
     result = dict(baseline=baseline["status"], candidate=candidate["status"], candidate_minus_baseline=delta,
                   changed_checks=changes, parameter_change=candidate["trainable_parameters"] - baseline["trainable_parameters"])
+    if "median_ms" in delta:
+        result["timing"] = _paired_cost(baseline, candidate)
     if "total_parameters" in baseline and "total_parameters" in candidate:
         result["total_parameter_change"] = candidate["total_parameters"] - baseline["total_parameters"]
     # Equal counts or a shared seed do not imply equal parameters. Older
@@ -1663,6 +1789,8 @@ def add_arguments(subparsers):
                           help="limit transformations, device comparisons and timing to these selected indices")
     controls.add_argument("--check-batch", action="store_true", help="compare molecules alone and paired in both orders")
     controls.add_argument("--reference-device", help="compare a copy on this device (same device for a self-check)")
+    controls.add_argument("--fusion-profile", type=Path, metavar="JSON",
+                          help="evaluate with a saved calibration profile and its deployment budget")
     controls.add_argument("--precision-policy", type=Path, metavar="JSON",
                           help="replay a saved inference precision policy on this dataset in eval mode")
     controls.add_argument("--compare-fp64", action="store_true",
@@ -1767,6 +1895,10 @@ def _summary(report):
     if "molecular_pairs_in_cell" in report.get("review", ()):
         outputs = ", ".join(boundary["molecular_pair_outputs"])
         lines.append(f"  Molecular interactions in {outputs} ignore periodic images.")
+    if fusion := report.get("fusion_policy"):
+        lines.append(f"Fusion profile  {fusion['expected_calls']} calls  {fusion['workspace_bytes']} workspace bytes")
+        if fusion.get("same_tensors") is False:
+            lines.append("  Model tensors differ from calibration. Check warmup selections and fresh timings.")
     if policy := report.get("precision_policy"):
         lines.append(f"Precision policy {policy['selected']}  {policy['policy_sha256'][:12]}  current assessment only")
     scale, shift = report["energy_scale"], report["energy_shift"]
@@ -1842,6 +1974,8 @@ def _summary(report):
         if "fit_id_matches" in data:
             matches = "  ".join(f"{k} {v}" for k, v in data["fit_id_matches"].items())
             lines.append("  Checkpoint frame ID matches  " + (matches or "unverified (no source indices)"))
+        if report.get("fusion_inputs_unverified"):
+            lines.append("  Calibration inputs unavailable for overlap checks.")
         if "policy_graph_matches" in data:
             matches = "  ".join(f"{k} {v}" for k, v in data["policy_graph_matches"].items())
             lines.append("  Exact policy graph matches  " + (matches or "unverified"))
@@ -1997,6 +2131,16 @@ def _summary(report):
             lines.append(f"  {name}  {old} -> {new}")
         for side, pending in diff.get("unused_normalization", {}).items():
             lines.append(f"  Check {side} units before using the change. Unused " + ", ".join(pending))
+        if timing := diff.get("timing"):
+            lines.append(f"  Mean of step medians  {timing['baseline_mean_ms']:.5g} -> "
+                         f"{timing['candidate_mean_ms']:.5g} ms  faster on "
+                         f"{timing['faster_steps']}/{timing['steps']} steps")
+            if payback := timing.get("calibration_payback"):
+                if "reason" in payback:
+                    lines.append("  No calibration payback estimate  " + payback["reason"])
+                else:
+                    lines.append(f"  Estimated calibration payback on this mix  {payback['break_even_calls']} calls  "
+                                 f"{payback['speedup_at_expected_calls']:.4g}x at the requested horizon")
         if diff["candidate_minus_baseline"]:
             lines.append("Change  " + "  ".join(f"{k}={v:+.5g}" for k, v in diff["candidate_minus_baseline"].items()))
     sample = report.get("sample", {})
@@ -2022,7 +2166,7 @@ def run(args):
         report = assess(
             args.source, **_model_options(args), dataset=args.dataset, indices=args.frames, all_frames=args.all_frames,
             symmetry=args.symmetry, trajectory=args.trajectory, cutoff=args.cutoff, max_neighbors=args.max_neighbors,
-            translation=args.translation,
+            translation=args.translation, fusion_profile=args.fusion_profile,
             graph_radius=args.graph_radius, max_probes=args.max_probes, control_indices=args.control_frames,
             energy_scale=args.energy_scale, energy_shift=args.energy_shift,
             repeats=args.repeats, mode=args.mode, reference_device=args.reference_device, compare_fp64=args.compare_fp64,

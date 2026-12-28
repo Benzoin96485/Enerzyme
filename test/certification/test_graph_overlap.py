@@ -105,6 +105,75 @@ def test_calibration_reports_reordered_holdout_without_changing_exact_witness(tm
         "holdout": dict(frame=1, other_split="calibration", other_frame=0),
     }
 
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    inputs = checks["frames"]
+    assert inputs["0"]["graph_sha256"] == _ordered(molecular_graph(WATER))
+    assert inputs["1"]["graph_sha256"] != inputs["0"]["graph_sha256"]
+    assert inputs["1"]["edge_multiset_sha256"] == inputs["0"]["edge_multiset_sha256"]
+    assert inputs["2"]["input_multiset_sha256"] != inputs["0"]["input_multiset_sha256"]
+    assert all("targets_sha256" not in row for row in inputs.values())
+    model = load_model("schnet", init_seed=241, dtype=torch.float32)
+    compile_layers(model, policy=FusionPolicy(output, expected_calls=3000))
+    repeated = assess(model, dataset=WATER)
+    assert repeated["sample"]["policy_graph_matches"] == {
+        "fusion_calibration": 1, "fusion_holdout": 0, "fusion_test": 0}
+    assert repeated["sample"]["policy_reordered_graph_matches"]["fusion_holdout"] == 1
+    assert "fusion_policy_overlap" in repeated["review"]
+    assert "precision_policy_overlap" not in repeated["review"]
+    assert "fusion_policy_overlap" not in assess(model, dataset=dict(WATER, Q=2))["review"]
+    assert assess(model, dataset=dict(WATER, Q=1))["sample"]["policy_graph_matches"]["fusion_test"] == 1
+
+
+def test_assess_replays_cli_budget_and_checks_held_out_inputs(tmp_path, capsys, monkeypatch):
+    import sys
+    from enerzyme.diagnostics.calibration import main as calibrate
+    from enerzyme.cli import main
+
+    data, path = tmp_path / "water.json", tmp_path / "profile.json"
+    data.write_text(json.dumps([dict(WATER, Q=q) for q in range(4)]))
+    assert calibrate(["--only", "schnet", "--block-backend", "recipe", "--dataset", str(data),
+                      "--out", str(path), "--repeats", "3", "--holdout", "1", "--test-frames", "2",
+                      "--workspace-mib", "8", "--expected-calls", "7000"]) == 0
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["enerzyme", "assess", "schnet", "--init-seed", "241", "--dtype", "float32",
+                                     "--block-backend", "recipe", "--dataset", str(data), "--frames", "3",
+                                     "--fusion-profile", str(path), "--repeats", "2", "--json"])
+    assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    settings = result["fusion_policy"]
+    assert settings["workspace_bytes"] == 8 << 20 and settings["expected_calls"] == 7000
+    assert settings["same_tensors"] and "fusion_policy_overlap" not in result["review"]
+    assert "fusion_warmup" in result["sample"]["timing"]["graphs"][0]
+
+    from enerzyme.diagnostics.assessment import compare_assessments
+
+    plain = assess("schnet", init_seed=241, block_backend="recipe", dtype=torch.float32,
+                   dataset=data, indices=[3], repeats=2)
+    comparison = compare_assessments(plain, result)
+    assert comparison["timing"]["steps"] == 1
+    payback = comparison["timing"]["calibration_payback"]
+    assert "same model" not in payback.get("reason", "")
+    assert settings["calibration_seconds"] > 0
+
+
+    net = load_model("schnet", init_seed=42, dtype=torch.float32, block_backend="recipe")
+    source_plan = getattr(net, "layer_plan", None)
+    profile = json.loads(path.read_text())
+    probe = assess(net, dataset=data, indices=[2], fusion_profile=profile)
+    assert not probe["fusion_policy"]["same_tensors"]
+    assert "fusion_policy_overlap" in probe["review"]
+    assert getattr(net, "layer_plan", None) is source_plan
+
+    with pytest.raises(ValueError, match="with a dataset"):
+        assess(net, fusion_profile=path)
+    with pytest.raises(ValueError, match="workspace_bytes"):
+        assess(net, dataset=data, fusion_profile={})
+    profile["independent_test"]["status"] = "fail"
+    with pytest.raises(ValueError, match="independent test"):
+        assess(net, dataset=data, fusion_profile=profile)
+
 
 def test_discarded_edge_sample_is_still_calibration_data(tmp_path):
     from enerzyme.diagnostics.calibration import main
@@ -129,6 +198,68 @@ def test_discarded_edge_sample_is_still_calibration_data(tmp_path):
         "test": dict(frame=4, other_split="calibration", other_frame=0),
     }
     assert "repeated" in report["independent_test"]["calibration_payback"]["reason"]
+
+
+@pytest.mark.parametrize("molecular", [True, False])
+def test_compare_box_in_the_calibration_view_only(tmp_path, molecular):
+    from enerzyme.diagnostics.calibration import main
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    dataset, profile = tmp_path / "water.json", tmp_path / "fit.json"
+    sample = WATER if molecular else dict(WATER, cell=(7 * torch.eye(3)).tolist(), pbc=[True, False, True])
+    dataset.write_text(json.dumps([sample]))
+    main(["--only", "schnet", "--dataset", str(dataset), "--out", str(profile), "--graph-radius", "6",
+          "--repeats", "3", "--mode", "md" if molecular else "frozen"])
+    model = load_model("schnet", init_seed=241, dtype=torch.float32)
+    before = assess(model, dataset=dataset, graph_radius=6.)["sample"]
+    compile_layers(model, policy=FusionPolicy(profile))
+    result = assess(model, dataset=dataset, graph_radius=6.)
+    assert result["sample"]["policy_graph_matches"]["fusion_calibration"] == 1
+    assert "fusion_policy_overlap" in result["review"]
+    for field in ("graphs_sha256", "periodic_cells_sha256"):
+        assert result["sample"].get(field) == before.get(field)
+    if not molecular:
+        sample["cell"][0][0] = 8.
+        dataset.write_text(json.dumps([sample]))
+        other = assess(model, dataset=dataset, graph_radius=6.)
+        assert "fusion_policy_overlap" not in other["review"]
+
+
+def test_md_synthetic_box_cannot_hide_either_policy_split(tmp_path, monkeypatch):
+    from enerzyme.diagnostics.calibration import main
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    data, out = tmp_path / "water.json", tmp_path / "profile.json"
+    data.write_text(json.dumps([WATER]))
+    main(["--only", "schnet", "--dataset", str(data), "--out", str(out), "--graph-radius", "6", "--repeats", "3"])
+    model = compile_layers(load_model("schnet", init_seed=241, dtype=torch.float32), policy=FusionPolicy(out))
+    # Keep the original dtype. A full FP64 plan deliberately drops fusion.
+    monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency", lambda *args: [1.])
+    net, record = compile_rotation_precision(model, WATER, holdouts=[dict(WATER, Q=1)],
+                                        tolerance={"Fa": .01}, max_local=0, screen_pairs=1,
+                                        max_probability=.5, confidence=.8, repeats=1)
+    assert record["selected"] == "original"
+    report = assess(net, dataset=data, graph_radius=6., mode="md")
+    assert {"precision_policy_overlap", "fusion_policy_overlap"} <= set(report["review"])
+    for field in ("policy_graph_matches", "policy_reordered_graph_matches", "policy_input_graph_matches"):
+        assert set(report["sample"][field]) == {"calibration", "holdout", "fusion_calibration"}
+
+
+def test_checkpoint_free_profile_keeps_each_training_row(tmp_path):
+    from enerzyme.diagnostics.calibration import main
+
+    dataset, output = tmp_path / "targets.json", tmp_path / "profile.json"
+    dataset.write_text(json.dumps([dict(WATER, E=3.), dict(WATER, E=-3.)]))
+    main(["--only", "schnet", "--dataset", str(dataset), "--out", str(output), "--dtype", "float64",
+          "--repeats", "3", "--mode", "train", "--loss", "E=1", "--train-batch-size", "2"])
+    checks = json.loads(output.read_text())["frame_checks"]
+    left, right = (checks["frames"][str(i)] for i in range(2))
+    assert checks["input_dtype"] == "float64"
+    assert left["split"] == right["split"] == "calibration"
+    assert left["graph_sha256"] == right["graph_sha256"]
+    assert left["targets_sha256"] != right["targets_sha256"]
 
 
 def test_edge_sampling_uses_graph_size_and_stable_ties():
@@ -177,6 +308,17 @@ def test_rounded_input_match_precludes_payback_even_if_coordinates_differ(tmp_pa
     assert checks["exact_graph_matches"] == checks["edge_multiset_matches"] == {}
     assert checks["input_matches"] == {"test": dict(frame=1, other_frame=0, other_split="calibration")}
     assert "repeated" in report["independent_test"]["search_payback"]["reason"]
+
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    policy = FusionPolicy(report, expected_calls=report["expected_calls"])
+    model = compile_layers(load_model("schnet", init_seed=241, dtype=torch.float32), policy=policy)
+    checks["frames"].pop("0")
+    rounded = assess(model, dataset=WATER)["sample"]
+    assert rounded["policy_input_graph_matches"] == {"fusion_calibration": 0, "fusion_test": 1}
+    with pytest.raises(ValueError, match="Incomplete fusion"):
+        assess(compile_layers(model, policy=FusionPolicy(report)), dataset=WATER)
 
 
 @pytest.mark.parametrize("named", [True, False])

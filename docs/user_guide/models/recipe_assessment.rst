@@ -1071,12 +1071,76 @@ In MD mode, ``disabled`` holds the second measurement on the same frame.
 Check the spread before interpreting a small difference. Repeated calls
 on the same graph cannot establish performance on unseen inputs.
 
+.. _assess-calibrated-recipe:
+
+Check a calibrated plan on new frames
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Start with ``basis.json`` from :ref:`basis-recipe-calibration`.
+Use the same initialized weights as the calibration example and choose
+eight other frames. For a fitted model, supply the same ``--checkpoint``
+to calibration and both assessments. For a standalone network replace
+``schnet --block-backend recipe`` with the path to the recipe.
+
+.. code-block:: bash
+
+   assess_sample() {
+       enerzyme assess schnet --block-backend recipe \
+           --dataset aspirin.npz --graph-radius 5 --init-seed 241 \
+           --frames 12 14 16 17 18 19 20 21 \
+           --mode train --loss E_per_atom=1 --loss Fa=1 \
+           --device cpu --dtype float32 --compare-fp64 --repeats 7 "$@"
+   }
+   assess_sample --output base.json
+   assess_sample --fusion-profile basis.json --baseline base.json \
+       --output deployed.json
+
+Read the source contracts in ``base.json`` first. A measured plan
+can leave contracts under review in ``deployed.json``. Source checks
+do not prove a different execution schedule. Inspect the repeat and
+FP64 differences for energies, forces and training gradients on both
+runs. Recheck any limits before using timing to choose a plan.
+
 When the timed model has a fusion policy, compare the selection on
 each graph as well as the elapsed time. The summary counts the final
 warmups on which the policy chose a measured alternative. An empty
 selection on a new size can explain a missing speedup. See
 :ref:`fusion-warmup` for the distinction between a policy choice
 and a kernel launch.
+
+``comparison.timing`` gives each matched batch one vote, including
+fallbacks. Let :math:`B` and :math:`A` be the arithmetic means of
+the per-batch medians in milliseconds before and after installing the
+profile. For calibration time :math:`C` in seconds and :math:`N`
+expected calls, ``calibration_payback`` reports
+
+.. math::
+
+   S_N = \frac{B}{A+1000 C/N}, \qquad
+   N_{\rm win} = \left\lfloor \frac{1000 C}{B-A} \right\rfloor + 1
+   \quad (B>A).
+
+This estimate assumes that the measured mix of shapes and fallbacks
+recurs. It excludes model loading and graph construction. A value
+:math:`S_N < 1` means setup still costs more than the savings.
+Check ``faster_steps`` and ``selected_warmups`` separately. For
+example, if six out of eight graphs fall outside the measured range,
+a large speedup on two selected graphs can still take many calls to
+repay. Repeat in reverse order to gauge timing noise.
+
+The report gives a reason when it cannot estimate payback, including
+a changed model, missing setup time, no selection or no mean saving.
+Use a single-model profile with an independent test. Calibration records
+graph fingerprints in ``frame_checks.frames`` for the inspected inputs,
+including discarded endpoints, holdouts and test frames. Assessment
+checks for repeated graphs, reordered edges and matches after input
+rounding. Inspect the ``fusion_calibration``, ``fusion_holdout`` and
+``fusion_test`` counts in ``sample.policy_graph_matches`` and its
+reordered and rounded counterparts. A hit puts ``fusion_policy_overlap``
+under review. Older profiles may have ``fusion_inputs_unverified``.
+Neither case supports an independent timing claim. Disjoint fingerprints
+cannot rule out temporal correlations, shared trajectories or training
+set overlap. The paired example flags trajectory checks separately.
 
 For a checkpoint trained on normalized energies
 :math:`(E-\mu)/s`, use ``--energy-scale std --energy-shift mean``

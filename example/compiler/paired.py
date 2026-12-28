@@ -41,8 +41,8 @@ def summarize(pairs, metrics):
             policy = report.get("sample", {}).get("policy_graph_matches", {})
             reordered = report.get("sample", {}).get("policy_reordered_graph_matches", {})
             cast = report.get("sample", {}).get("policy_input_graph_matches", {})
-            if any(policy.values()) or any(reordered.values()) or any(cast.values()):
-                problems[f"{key}.{side}"] = "Evaluation graphs overlap precision selection or validation."
+            if needs_sample and (any(policy.values()) or any(reordered.values()) or any(cast.values())):
+                problems[f"{key}.{side}"] = "Evaluation graphs overlap precision or fusion policy checks."
             if needs_sample and any(matches.values()):
                 problems[f"{key}.{side}"] = "Evaluation IDs overlap the recorded training or validation set."
             if trajectory_metrics and any(trajectory.values()):
@@ -114,7 +114,11 @@ def summarize(pairs, metrics):
                 if stat in other["model"].get("normalization", {}) and other.get(keyname, default) != default:
                     problems.setdefault(f"{key}.{side}", f"Unused checkpoint {stat} on only this side. "
                                         f"Check {flag} {stat} or specify {flag} {default} if already converted.")
-            if report.get("precision_policy") and not row[side]["policy_graph_matches"]:
+            if trajectory_metrics and (report.get("precision_policy") or report.get("fusion_policy")):
+                row["unverified"].append(f"{side}.trajectory_policy_graphs")
+            if needs_sample and report.get("fusion_inputs_unverified"):
+                row["unverified"].append(f"{side}.fusion_graphs")
+            if needs_sample and report.get("precision_policy") and "calibration" not in row[side]["policy_graph_matches"]:
                 row["unverified"].append(f"{side}.policy_graphs")
         try:
             # Validate the same experimental setting across and within pairs.

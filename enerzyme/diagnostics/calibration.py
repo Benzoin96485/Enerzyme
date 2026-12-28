@@ -70,18 +70,23 @@ def _batch_rows(indices, size):
     return [i for start in indices for i in range(start, start + size)]
 
 
-def _split_matches(args, keys):
-    """Keep one cross-split witness per affected group, including interior batch rows."""
+def _frame_splits(args):
     # All inspected frames informed endpoint selection, even if discarded.
     calibration = [args.frame, *(args.calibration_frames or ()), *args.edge_frame]
-    seen, matches = {}, {}
     for split, starts in (("calibration", calibration), ("holdout", args.holdout), ("test", args.test_frames)):
         for i in _batch_rows(starts or (), args.train_batch_size):
-            if i not in keys:  # A veto can stop the run before test inputs are read.
-                continue
-            prior, row = seen.setdefault(keys[i], (split, i))
-            if prior != split:
-                matches.setdefault(split, dict(frame=i, other_split=prior, other_frame=row))
+            yield split, i
+
+
+def _split_matches(args, keys):
+    """Keep one cross-split witness per affected group, including interior batch rows."""
+    seen, matches = {}, {}
+    for split, i in _frame_splits(args):
+        if i not in keys:  # A veto can stop the run before test inputs are read.
+            continue
+        prior, row = seen.setdefault(keys[i], (split, i))
+        if prior != split:
+            matches.setdefault(split, dict(frame=i, other_split=prior, other_frame=row))
     return matches
 
 
@@ -128,12 +133,15 @@ def _dataset_batches(args, model, indices, dtype, targets, graph_hashes, *, sour
     for index, data in stream:
         graph, labels = graph_and_labels(data, ("E", "Fa", "stress"), index, graph_builder,
                                          needs_cell=needs_cell, scalars=scalars)
-        if graph_hashes is not None and index not in graph_hashes:
-            ordered = tensor_digest((k, v) for k, v in graph.items() if torch.is_tensor(v))
-            graph_hashes[index] = ordered, edge_multiset_digest(graph), edge_multiset_digest(graph, input_dtype=dtype)
         terms = None
         if targets:
             terms = model_targets(labels, targets["mean_square"], targets["scale"], targets["shift"], index)
+        if graph_hashes is not None and index not in graph_hashes:
+            ordered = tensor_digest((k, v) for k, v in graph.items() if torch.is_tensor(v))
+            graph_hashes[index] = (
+                ordered, edge_multiset_digest(graph), edge_multiset_digest(graph, input_dtype=dtype),
+                tensor_digest((k, y) for k, _, y in terms) if terms else None,
+            )
         if size > 1:
             pending.append((index, graph, terms))
             if len(pending) < size:
@@ -364,11 +372,19 @@ def _search_payback(test, seconds, overlap):
     trials = test["trials"].values()
     plain = fmean(t[test.get("baseline", "plain") + "_ms"] for t in trials)
     auto = fmean(t["auto_ms"] for t in trials)
+    return _payback(plain, auto, seconds, test.get("settings", {}).get("expected_calls"))
+
+
+def _payback(plain, auto, seconds, calls):
+    """Count the first integer number of calls with a positive net saving."""
     saving = plain - auto
     if saving <= 0:
         return dict(reason="no mean saving", mean_saving_ms=saving)
+    if type(calls) is not int or calls < 1:
+        return dict(reason="missing deployment horizon")
     cost = 1000 * seconds
-    calls = test["settings"]["expected_calls"]
+    if not math.isfinite(cost / saving):
+        return dict(reason="break-even outside numerical range")
     return dict(mean_saving_ms=saving, break_even_calls=math.floor(cost / saving) + 1,
                 speedup_at_expected_calls=plain / (auto + cost / calls))
 
@@ -583,8 +599,10 @@ def _run(parser, args):
                 config=args.config.name, ff=args.ff or "FF01", architecture=name,
                 weights="Initialized from model configuration, seed 241",
             )
-    graph_hashes = {} if args.dataset and (args.holdout or args.test_frames) else None
-    source_ids = {} if graph_hashes is not None else None
+    graph_hashes = {} if args.dataset and (len(names) == 1 or args.holdout) else None
+    source_ids = {} if args.dataset and (args.holdout or args.test_frames) else None
+    if graph_hashes is not None:
+        report["frame_checks"] = dict(source_ids="unavailable")
     for name in names:
         if args.block_backend or args.core_params is not None:
             from enerzyme.models.presets import default_params
@@ -642,7 +660,7 @@ def _run(parser, args):
                     for split, hit in _split_matches(args, keys).items():
                         raise ValueError(f"Source index {keys[hit['frame']]} appears in both "
                                          f"{hit['other_split']} and {split} batches.")
-                report["frame_checks"] = dict(source_ids="disjoint" if ids is not None else "unavailable")
+                    report["frame_checks"]["source_ids"] = "disjoint"
                 source_ids = None
         else:
             batch = role_probe_inputs(model, base_batch) if index is None else base_batch
@@ -815,6 +833,23 @@ def _run(parser, args):
                  "A mismatch cannot establish independence.")
         report["frame_checks"].update(graphs=len(graph_hashes), exact_graph_matches=exact,
                                       edge_multiset_matches=matches, input_matches=rounded, scope=scope)
+        # Each named network can read a different set of scalar inputs.
+        # Only a single-model run can attribute these graph keys to a plan.
+        if len(names) == 1:
+            inputs = {}
+            for split, i in _frame_splits(args):
+                if i in graph_hashes:
+                    ordered, multiset, rounded_key, labels = graph_hashes[i]
+                    inputs[i] = dict(split=split, graph_sha256=ordered, edge_multiset_sha256=multiset,
+                                     input_multiset_sha256=rounded_key)
+                    if labels is not None:
+                        inputs[i]["targets_sha256"] = labels
+            cell_input = "none"
+            if args.stress:
+                cell_input = "stress"
+            elif args.graph_radius is not None and args.train_batch_size == 1:
+                cell_input = "md" if args.mode == "md" else "radius"
+            report["frame_checks"].update(input_dtype=args.dtype, cell_input=cell_input, frames=inputs)
         if matches or rounded:
             print("Repeated input graphs across splits", matches, rounded, scope)
         if args.test_frames and "trials" in report["independent_test"]:

@@ -1286,6 +1286,9 @@ with a checkpoint and the real loss before deciding which plan to use.
    how many calls will repay setup. A pass with no selected operation
    provides no evidence of a faster projection.
 
+Use :ref:`assess-calibrated-recipe` to replay ``basis.json`` on fresh
+inputs and recompute the break-even point with fallbacks included.
+
 Keep thread settings and denormal handling fixed. These trials leave
 the floating-point environment untouched. See :ref:`basis-recipe-plans`
 for the equations and workspace estimates.
