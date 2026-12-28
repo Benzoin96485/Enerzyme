@@ -232,6 +232,43 @@ protect that graph. The compiler follows the actual distance input.
 Giving another scalar the name ``bond_length`` provides no guarantee.
 An explicit geometric gate can still protect the final message.
 
+A window can close before the list changes
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A feature that is zero near the list radius can still jump at a smaller
+radius. For example, keep the list at 5 Å and supply the recipe's
+``window`` from an ``EdgeEnvelope`` using ``kind: exponential``,
+``cuton: 2.9`` and ``cutoff_sr: 3.0``. With :math:`a=2.9` Å and
+:math:`R=3` Å the gate is
+
+.. math::
+
+   w(r) = \begin{cases}
+      \exp\!\left[-\exp\!\left(20(r-a)/a\right)\right], & r<R,\\
+      0, & r\ge R.
+   \end{cases}
+
+Its left limit at :math:`R` is about 0.136. Both sides are zero near
+5 Å. In a model using the update from ``first_network.yaml``, an FP64
+probe of the inner boundary gave a jump of 0.02453 in energy and
+0.30559 in the largest force component. At 5 Å neither jump exceeded
+:math:`10^{-12}`. These values describe one initialization. Changing a
+trained gate changes the potential.
+
+For a witness with ``role: inner_window``, run
+``enerzyme assess model.yaml --trajectory path.npz --cutoff 3``
+on frames crossing that radius. Keep the outer neighbor list intact.
+A second run with ``--cutoff 5`` checks deletion. A small
+``cutoff_flips`` count at the outer boundary cannot replace the first
+check.
+
+The analysis follows the consumers of the clipped feature. Two factors
+of :math:`(1-r/R)_+` give order two at :math:`R`. The value and first
+derivative then match zero, while the second derivative has unequal
+one-sided limits. An unused input window has no effect. This check covers
+recognized clipped windows on the reported paths. Smoothness of other
+fixed-graph operations remains an assumption.
+
 Normalization needs a separate check
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

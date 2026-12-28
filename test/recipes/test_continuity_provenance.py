@@ -186,6 +186,48 @@ def test_edited_source_or_block_cannot_certify_a_different_reduction():
         assert _cross(model, 5., survivor=True)[-1]["max_jump"] > 1.e-4
 
 
+def test_clipped_input_inside_an_unchanged_list_has_its_own_probe_radius():
+    from enerzyme.models.presets.recipe import pipeline_layers
+
+    source = Path(__file__).resolve().parents[2] / "example/compiler/first_network.yaml"
+    spec = dict(yaml.safe_load(source.read_text()), schema=2, window_input="edge_envelope_weight")
+    params = dict(dim_embedding=8, num_rbf=4, max_Za=94, cutoff_sr=5., recipe=spec)
+
+    def build(kind):
+        layers = pipeline_layers(params)
+        layers.insert(1, dict(name="EdgeEnvelope", params=dict(kind=kind, cutoff_sr=3., cuton=2.9)))
+        ff = dict(architecture="recipe", layers=layers, build_params=params)
+        return load_model({"Modelhub": {"internal_FFs": {"FF01": ff}}}, init_seed=11, dtype=torch.double).eval()
+
+    hard, smooth = build("exponential"), build("cosine")
+    issue, = assess(hard)["continuity"]["issues"]
+    assert issue["action"] == "inspect_window" and "outer list fixed" in issue["advice"]
+    witness = issue["witness"]
+    assert (witness["role"], witness["reason"], witness["cutoff"]) == ("inner_window", "nonzero_window", 3.)
+    assert witness["path"] == ["window", "weight", "message", "total"]
+    assert explain_continuity(hard, order=0)["status"] == "risk"
+    assert explain_continuity(smooth)["status"] == "guarded"
+    assert explain_continuity(smooth, order=2)["status"] == "risk"
+    assert _cross(hard, 3., survivor=True)[-1]["max_jump"] > .01
+    assert _cross(hard, 5., survivor=True)[-1]["max_jump"] < 1.e-10
+    assert _cross(smooth, 3., survivor=True)[-1]["max_jump"] < 1.e-9
+
+
+def test_only_live_clips_contribute_to_the_inner_message_order():
+    clip = ["gate", "power_window", "bond_length", dict(cutoff=3., power=1)]
+    risk = _model([clip, ["weight", "mul", "gate", "window"]])
+    assert explain_continuity(risk, order=0)["status"] == "guarded"
+    issue, = [r for r in explain_continuity(risk)["checks"] if r["status"] == "risk"]
+    assert (issue["role"], issue["cutoff"], issue["power"]) == ("inner_window", 3., 1)
+    assert _cross(risk, 3.)[-1]["max_dF"] > 1.e-4
+    protected = _model([clip, ["weight", "mul", "gate", "gate"]])
+    assert explain_continuity(protected)["status"] == "guarded"
+    assert explain_continuity(protected, order=2)["status"] == "risk"
+    assert _cross(protected, 3.)[-1]["max_dF"] < 1.e-5
+    dead = _model([["weight", "power_window", "bond_length", dict(cutoff=5., power=2)]], window_cutoff=3.)
+    assert {row["cutoff"] for row in explain_continuity(dead)["checks"]} == {5.}
+
+
 def test_exp_normal_requires_the_geometric_distance():
     def expansion(distance):
         return ["weight", "exp_normal", distance, dict(cutoff=5., width=8, trainable=False)]
@@ -215,15 +257,19 @@ def test_user_binding_cannot_impersonate_a_geometry_port(kind, options):
     assert explain_continuity(_model([*local, ["weight", "mul", "window", "basis"]]))["status"] == "guarded"
 
 
-def test_fragment_distance_has_its_own_radius():
+@pytest.mark.parametrize("radius", [7., 9.])
+def test_fragment_distance_has_its_own_radius(radius):
     opts = dict(mode="precomputed", center="geometric", cutoff=9., min_nodes=2, seed=0)
     model = _pipeline([
-        ["basis", "exp_normal", "fragment_distance", dict(cutoff=9., width=8, trainable=True)],
+        ["basis", "exp_normal", "fragment_distance", dict(cutoff=radius, width=8, trainable=True)],
         ["total", "sum_fragment_edges", "basis"],
         ["updated", "add", "x", "total"],
     ], ["updated"], fragments=opts)
-    row, = explain_continuity(model)["checks"]
-    assert (row["status"], row["graph"], row["cutoff"], row["power"]) == ("guarded", "fragment", 9., 2)
+    checks = explain_continuity(model)["checks"]
+    assert {r["cutoff"] for r in checks} == {9., radius}
+    assert all(r["status"] == "guarded" and r["graph"] == "fragment" for r in checks)
+    issue, = [r for r in explain_continuity(model, order=2)["checks"] if r["status"] == "risk"]
+    assert (issue["graph"], issue["cutoff"], issue["power"]) == ("fragment", radius, 2)
 
 
 def _attention(post, *, mass=None, eps=1.e-8, gate=None):

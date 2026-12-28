@@ -223,6 +223,12 @@ def design_advice(model, report, max_neighbors, programs, windows):
                 "For a new fit, window each edge's mass inside the denominator at this cutoff. "
                 "Probe a crossing with a surviving neighbor and removal of the last neighbor."
             )
+        elif row.get("role") == "inner_window":
+            action, message = (
+                "inspect_window",
+                "Probe both sides of this inner radius with the outer list fixed. "
+                "For a new fit, check the zero order of the final message here.",
+            )
         elif row.get("leg") and row["graph"] != "triplet":
             action, message = (
                 "inspect_view_leg",

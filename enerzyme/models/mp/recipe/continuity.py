@@ -171,6 +171,9 @@ class _Fact:
     # the graph boundary alone does not establish a softmax active set.
     support: float | None = None
     distance: bool = False
+    # A clipped primitive may end strictly before the list changes. Keep
+    # its own zero order separate from its (flat) outer-boundary behavior.
+    clip: tuple[float, int] | None = None
 
     def via(self, name, *, support=None):
         return _Fact(self.power, self.reason, (*self.path, name), support=support)
@@ -216,7 +219,11 @@ def _window(name, kind, radius, boundary, *, positive=False):
     support = radius if positive else None
     if radius > boundary:
         return _Fact(0, "window_too_wide", (name,), support=support)
-    power = 3 if radius < boundary else _POWERS[kind]
+    power = _POWERS[kind]
+    if radius < boundary:
+        # A Bessel root at a prescribed radius need not clip the function.
+        clipped = kind in {"exponential", "cosine", "cosine_multiply_first", "xplor"}
+        return _Fact(3, "window", (name,), support=support, clip=(radius, power) if clipped else None)
     return _Fact(power, "window" if power else "nonzero_window", (name,), support=support)
 
 
@@ -271,8 +278,9 @@ def _edge(op, name, facts, cutoff):
         if radius > cutoff:
             return _Fact(0, "window_too_wide", (name,), support=support)
         # Ignore the additional sine zero. Modes can be rounded.
-        power = op.literal.get("power", 6) if radius == cutoff else 3
-        return _Fact(power, "window", (name,), support=support)
+        power = op.literal.get("power", 6)
+        clip = (radius, power) if radius < cutoff and power <= 2 else None
+        return _Fact(power if radius == cutoff else 3, "window", (name,), support=support, clip=clip)
     if kind == "gated_mlp":
         # The value branch has a zero-preserving activation. LayerNorm can
         # introduce a shift. Batch statistics can also couple surviving rows.
@@ -700,8 +708,8 @@ def _attention(op, args, emit, boundary):
     return _Fact(0, "last_neighbor", (op.name,))
 
 
-def _attention_boundaries(program, values, boundary, record, trace):
-    """Check a change in positive softmax masses inside a larger fixed graph."""
+def _inner_boundaries(program, values, boundary, order, record, trace):
+    """Trace clips and positive softmax masses inside a larger fixed graph."""
     masks = {}
     for op in program.ops:
         if op.kind != "attention" or (op.literal or {}).get("normalization", "softmax") != "softmax":
@@ -715,10 +723,26 @@ def _attention_boundaries(program, values, boundary, record, trace):
             record("short", boundary, _Fact(None, "unknown_attention_support", (*gate.path, op.name)),
                    operation=op.kind, output=op.name, role="active_set")
         elif gate.support < boundary:
-            masks.setdefault(gate.support, set()).add(op.name)
+            masks.setdefault(("short", gate.support), set()).add(op.name)
 
-    for radius, roots in masks.items():
-        # Only the normalization and its dependent rows change here.
+    # Revisit only live paths from a clipped feature. Its vanishing
+    # order on the larger list says nothing about this inner radius.
+    clips = {k: v.clip for k, v in values.items() if isinstance(v, _Fact) and v.clip}
+    if clips:
+        reads = set(program.returns).union(*(op.inputs for op in program.ops))
+        for name, (radius, power) in clips.items():
+            if name not in reads:
+                continue
+            graph = _DOMAINS[program.ports[name].domain]
+            if power <= order:
+                masks.setdefault((graph, radius), set()).add(name)
+            elif (graph, radius) not in masks:
+                # Keep a smooth control available at the same probe radius.
+                record(graph, radius, _Fact(power, "window", (name,)),
+                       operation="window", output=name, role="inner_window")
+
+    for (domain, radius), roots in masks.items():
+        clipped = bool(roots.intersection(clips))
         # Do not require unrelated sums to vanish at an internal mask.
         affected = set(roots)
         for op in program.ops:
@@ -727,15 +751,19 @@ def _attention_boundaries(program, values, boundary, record, trace):
 
         def check(graph, cutoff, fact, *, affected=affected, **where):
             if where.get("output") in affected:
+                if clipped:
+                    where.setdefault("role", "inner_window")
                 record(graph, cutoff, fact, **where)
 
         # Re-evaluate both the denominator and the eventual message gate
         # here. A later window protects the last row, never the other rows'
         # normalization. State powers at the outer cutoff cannot be reused.
-        inner = trace("shared", radius, {}, check)
+        inner = (trace("shared", boundary, {}, check, fragment_radius=radius) if domain == "fragment"
+                 else trace("shared", radius, {}, check))
         for key in program.returns:
-            if key in affected and program.ports[key].domain == "edge" and key in inner:
-                record("short", radius, inner[key], operation="attention", output=key, role="edge_state")
+            if key in affected and _DOMAINS.get(program.ports[key].domain) == domain and key in inner:
+                op = "window" if clipped else "attention"
+                record(domain, radius, inner[key], operation=op, output=key, role="edge_state")
 
 
 @dataclass(frozen=True)
@@ -1211,13 +1239,12 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
         carry = {}
         if spec.get("sphc", {}).get("init") == "weighted_sum":
             # Geometry seeds the spherical coordinates before the first block.
-            record(
-                "short",
-                cutoff,
-                _input_window(spec, windows, cutoff).via("chi"),
-                operation="weighted_sum",
-                output="chi",
-            )
+            gate = _input_window(spec, windows, cutoff)
+            record("short", cutoff, gate.via("chi"), operation="weighted_sum", output="chi")
+            if gate.clip:
+                radius, _ = gate.clip
+                record("short", radius, _input_window(spec, windows, radius).via("chi"),
+                       operation="weighted_sum", output="chi", role="inner_window")
         triplet_cutoff = spec.get("triplets", {}).get("cutoff", cutoff)
         if "multipoles" in spec:
             field_radius, field = _field_boundary(model, spec["multipoles"], external_cutoff)
@@ -1246,7 +1273,7 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
                 else (("shared", boundary),)
             )
 
-            def trace(region, radius, previous, emit):
+            def trace(region, radius, previous, emit, *, fragment_radius=None):
                 inputs = _inputs(spec, program, radius, windows)
                 inputs.update(_triplet_inputs(spec, windows, radius, inputs["rbf"]))
                 if views:
@@ -1255,7 +1282,7 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
                     program,
                     previous,
                     inputs,
-                    {"short": radius, "fragment": fragments.get("cutoff")},
+                    {"short": radius, "fragment": fragment_radius or fragments.get("cutoff")},
                     emit,
                     region,
                     spec,
@@ -1266,7 +1293,7 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
             for region, radius in regions:
                 values = trace(region, radius, carry.get(region, {}), sink)
                 if region != "inside":
-                    _attention_boundaries(program, values, radius, sink, trace)
+                    _inner_boundaries(program, values, radius, order, sink, trace)
                 carry[region] = {
                     key: values[ret]
                     for key, ret in zip(state, program.returns)
