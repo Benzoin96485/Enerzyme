@@ -536,6 +536,7 @@ class RecipeSearch:
             or torch._C._are_functorch_transforms_active()
             or getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0
             or (x.is_cuda and torch.cuda.is_current_stream_capturing())
+            or not policy.may_match_rows(eligible, x, self.candidates)
             or not can_inline(model)
             or not can_inline(model.embed)
             or any(not can_inline(m) for m in model.blocks.modules())

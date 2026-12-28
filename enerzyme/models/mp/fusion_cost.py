@@ -645,6 +645,32 @@ class FusionPolicy:
             if cost.break_even_calls <= self.expected_calls and cost.peak_extra_bytes <= self.workspace_bytes
         }
 
+    def may_match_rows(self, graphs, x, candidates):
+        """Reject only impossible edge counts before probing modules and layouts.
+
+        A trace still needs the full reason. Node-only rewrites without a
+        retained edge projection can transfer outside any measured range.
+        A plausible row count never authorizes a selection.
+        """
+        if (graphs is None or self._trial is not None or _AUDIT.get() is not None
+                or not hasattr(self, "_graph_records") or not x.ndim or type(x.shape[0]) is not int):
+            return True
+        if not self.keep_recipe and any(c.node_local and c.key["graph_id"] in graphs for c in candidates):
+            return True
+        rows = x.shape[0]
+        for graph in graphs:
+            below = above = False
+            for _, key, _, _ in self._graph_records.get(graph, ()):
+                shape = key.get("shape")
+                if type(shape) is not list or not shape or type(shape[0]) is not int or shape[0] == rows:
+                    return True
+                if self.interpolate_edges:
+                    below |= shape[0] < rows
+                    above |= shape[0] > rows
+                    if below and above:
+                        return True
+        return False
+
     def considering(self, rule, *, exact_input=None):
         """Skip impossible measurements before inspecting backend and gradient state.
 

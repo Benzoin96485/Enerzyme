@@ -51,6 +51,38 @@ def decide(active, destination=None, *, workspace=0):
     )
 
 
+def test_row_screen_is_conservative_for_audits_and_node_transfers():
+    from types import SimpleNamespace
+    from enerzyme.models.mp.fusion_cost import trace_fusions
+
+    first, last = measured(event(8)), measured(event(12))
+    p = FusionPolicy(dict(format=FORMAT, algebra=True, interpolate_edges=True, records=[first, last]))
+    graphs = p.recipe_graph_ids("model")
+    assert graphs == {"cg"}
+    candidate = SimpleNamespace(node_local=False, key=dict(graph_id="cg"))
+
+    def possible(n):
+        return p.may_match_rows(graphs, torch.empty(n, 4), [candidate])
+
+    assert [possible(n) for n in (7, 8, 10, 12, 13)] == [False, True, True, True, False]
+    with trace_fusions(include_unmeasured=False):
+        assert possible(7)
+    p.interpolate_edges = False
+    assert not possible(10) and possible(12)
+    candidate.node_local = True
+    assert possible(13)
+    p.keep_recipe = True
+    assert not possible(13)
+    p._trial = event(15)["workload"]
+    assert possible(15)
+
+
+def test_row_screen_does_not_join_endpoints_from_unrelated_graphs():
+    records = [measured(event(8)), measured(event(12, graph_id="cg2"))]
+    p = FusionPolicy(dict(format=FORMAT, algebra=True, interpolate_edges=True, records=records))
+    assert not p.may_match_rows(p.recipe_graph_ids("model"), torch.empty(10, 4), [])
+
+
 def test_angular_transfer_requires_joint_brackets_and_a_fixed_receiver_width():
     def graph(edges, paths, degree=6):
         return event(edges, angular_degree=degree, layout=[[edges, paths]] * 2, operations=["angular_bmm"])

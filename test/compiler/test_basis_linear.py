@@ -351,6 +351,32 @@ def test_staged_triplets_do_not_borrow_a_single_edge_bracket():
         assert trials and all(not r.get("edge_kernel") for r in trials)
 
 
+def test_unmeasured_shape_skips_the_range_probe_but_preserves_trace(monkeypatch):
+    net, fit, changed = network(recipe("scalar")), batch(6), batch(5)
+    expected, _ = step(net, changed)
+    compile_layers(net, policy=FusionPolicy(algebra=True))
+    _, events = step(net, fit)
+    record, = [row for row in events if affine.LAYOUT in row["workload"]["operations"]]
+    compile_layers(net, policy=FusionPolicy(profile(record)))
+    calls = []
+    probe = affine._scale_range
+
+    def observed(x, **kwargs):
+        calls.append(x.shape[0])
+        return probe(x, **kwargs)
+
+    monkeypatch.setattr(affine, "_scale_range", observed)
+    out = net(dict(changed, Ra=changed["Ra"].clone().requires_grad_()))
+    torch.testing.assert_close((out["E"], out["Fa"]), expected[:2])
+    assert not calls
+    actual, trace = step(net, changed)
+    torch.testing.assert_close(actual, expected)
+    assert calls == [20] and not any(r["selected"] for r in trace)
+    calls.clear()
+    net(dict(fit, Ra=fit["Ra"].clone().requires_grad_()))
+    assert calls == [30]
+
+
 @pytest.mark.parametrize("training", [True, False])
 def test_retry_respects_live_batch_norm_mode(training):
     from .test_recipe_search import repeated_blocks
