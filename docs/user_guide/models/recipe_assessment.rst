@@ -1137,6 +1137,16 @@ repay. Repeat in reverse order to gauge timing noise.
 
 The report gives a reason when it cannot estimate payback, including
 a changed model, missing setup time, no selection or no mean saving.
+A profile can match the model and the ordered inputs but cover a
+different backward pass. For instance, a loss on energy alone tests
+:math:`\partial E/\partial\theta`. A force loss also needs
+:math:`-\partial^2 E/(\partial\theta\,\partial R)`.
+Check ``fusion_policy.request_changes`` for changes in mode, stress,
+batch size and the effective training loss. A constant energy shift
+drops out of a force-only target. A changed request puts the profile
+under review. Fresh timings remain available, but payback requires
+calibration for the new request.
+
 Use a single-model profile with an independent test. Calibration records
 graph fingerprints in ``frame_checks.frames`` for the inspected inputs,
 including discarded endpoints, holdouts and test frames. Assessment

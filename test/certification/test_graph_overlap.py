@@ -157,6 +157,7 @@ def test_assess_replays_cli_budget_and_checks_held_out_inputs(tmp_path, capsys, 
     assert "same model" not in payback.get("reason", "")
     assert settings["calibration_seconds"] > 0
     assert settings["same_source"]
+    assert settings["request_changes"] == []
 
     # Changing a scalar cutoff need not change a single state_dict entry.
     changed = load_model("schnet", init_seed=241, dtype=torch.float32, block_backend="recipe")
@@ -256,6 +257,42 @@ def test_md_synthetic_box_cannot_hide_either_policy_split(tmp_path, monkeypatch)
     assert {"precision_policy_overlap", "fusion_policy_overlap"} <= set(report["review"])
     for field in ("policy_graph_matches", "policy_reordered_graph_matches", "policy_input_graph_matches"):
         assert set(report["sample"][field]) == {"calibration", "holdout", "fusion_calibration"}
+
+
+def test_reusing_energy_calibration_for_force_training_is_visible(tmp_path):
+    from enerzyme.diagnostics.assessment import _summary, compare_assessments
+    from enerzyme.diagnostics.calibration import main
+
+    data, path = tmp_path / "water.json", tmp_path / "profile.json"
+    data.write_text(json.dumps([dict(WATER, Q=q, E=.13, Fa=[[0., 0., 0.]] * 3) for q in range(4)]))
+    assert main(["--only", "schnet", "--block-backend", "recipe", "--dataset", str(data),
+                 "--out", str(path), "--repeats", "3", "--holdout", "1", "--test-frames", "2",
+                 "--mode", "train", "--loss", "E=1"]) == 0
+    opts = dict(block_backend="recipe", init_seed=241, mode="train", dtype=torch.float32,
+                dataset=data, indices=[3], repeats=2)
+    same = assess("schnet", fusion_profile=path, loss_weights={"E": 1.}, **opts)
+    assert same["fusion_policy"]["request_changes"] == []
+    baseline = assess("schnet", loss_weights={"Fa": 1.}, **opts)
+    changed = assess("schnet", fusion_profile=path, loss_weights={"Fa": 1.}, **opts)
+    settings = changed["fusion_policy"]
+    assert settings["same_tensors"] and settings["same_source"]
+    assert settings["request_changes"] == ["training_loss"]
+    assert "fusion_request_mismatch" in changed["review"] and "training_loss" in _summary(changed)
+    timing = compare_assessments(baseline, changed)["timing"]
+    assert "training loss" in timing["calibration_payback"]["reason"]
+
+
+def test_calibration_requires_the_same_effective_training_request():
+    from enerzyme.diagnostics.assessment import _request_changes
+
+    forces = dict(mean_square={"Fa": .5}, scale=2., shift=12.)
+    profile = dict(mode="train", training_loss=forces)
+    assert _request_changes(profile, dict(profile, training_loss=dict(forces, shift=0.)), False) == []
+    assert _request_changes(profile, dict(profile, training_loss=dict(forces, scale=1.)), False) == ["training_loss"]
+    assert _request_changes(profile, dict(mode="train", train_batch_size=2), False) == [
+        "train_batch_size", "training_loss"
+    ]
+    assert _request_changes(dict(mode="eval"), dict(mode="md"), True) == ["mode", "stress"]
 
 
 def test_checkpoint_free_profile_keeps_each_training_row(tmp_path):

@@ -1039,6 +1039,31 @@ def _timing_metrics(sample):
     return metrics
 
 
+def _training_loss(sample):
+    loss = sample.get("training_loss")
+    # Older reports identify supervised objectives by training_loss alone.
+    kind = "supervised" if loss else "zero_target"
+    if sample.get("training_objective", kind) != kind:
+        raise ValueError("Inconsistent training_objective and training_loss.")
+    # A total-energy offset never enters a force or stress target.
+    if (isinstance(loss, dict) and isinstance(loss.get("mean_square"), dict)
+            and not {"E", "E_per_atom"}.intersection(loss["mean_square"])):
+        return dict(loss, shift=0.)
+    return loss
+
+
+def _request_changes(calibration, sample, stress):
+    # A forward can match the same graph and weights even when the loss
+    # later invokes an untested force or stress pullback.
+    changed = [k for k, default in (("mode", None), ("train_batch_size", 1))
+               if calibration.get(k, default) != sample.get(k, default)]
+    if calibration.get("stress", False) != stress:
+        changed.append("stress")
+    if _training_loss(calibration) != _training_loss(sample):
+        changed.append("training_loss")
+    return changed
+
+
 def _verdict(report):
     """Derive the same metrics, coverage and decision from live or archived observations."""
     limits, model = report["limits"], report.get("model", {})
@@ -1154,6 +1179,8 @@ def _verdict(report):
         review.append("fusion_policy_overlap")
     if report.get("fusion_policy", {}).get("same_source") is False:
         review.append("fusion_source_mismatch")
+    if report.get("fusion_policy", {}).get("request_changes"):
+        review.append("fusion_request_mismatch")
     if (sample.get("checked_frames") and sample.get("nonzero_force_controls") == 0
             and metrics["symmetry_Fa"] == metrics["repeat_Fa"] == 0):
         review.append("zero_force_controls")
@@ -1454,6 +1481,10 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                 _pair_scope(model, boundary, graph_radius), limits, translation,
             )
         report["sample"]["control_indices"] = control_indices
+        if "fusion_policy" in report and "mode" in policy.calibration_request:
+            report["fusion_policy"]["request_changes"] = _request_changes(
+                policy.calibration_request, report["sample"], stress
+            )
         if periodic:
             report["sample"]["first_periodic_molecular_graph"] = periodic[0]
         if splits:
@@ -1565,6 +1596,8 @@ def _paired_cost(baseline, candidate):
         payback = dict(reason="need the same model before installing this profile")
     elif policy.get("same_source") is not True:
         payback = dict(reason="missing or different calibration model options")
+    elif policy.get("request_changes") != []:
+        payback = dict(reason="missing or different calibration workload or training loss")
     elif ("fusion_policy_overlap" in candidate["review"] or candidate.get("fusion_inputs_unverified")
           or "fusion_calibration" not in candidate["sample"].get("policy_graph_matches", {})):
         payback = dict(reason="use fresh frames with recorded calibration inputs")
@@ -1613,18 +1646,6 @@ def compare_assessments(baseline, candidate):
         if baseline.get("embedding_inputs") != candidate.get("embedding_inputs"):
             raise ValueError("Use identical atom and graph scalar fields for paired measurements.")
 
-        def objective(sample):
-            loss = sample.get("training_loss")
-            # Older reports identify supervised objectives by training_loss alone.
-            kind = "supervised" if loss else "zero_target"
-            if sample.get("training_objective", kind) != kind:
-                raise ValueError("Inconsistent training_objective and training_loss.")
-            # A total-energy offset never enters a force or stress target.
-            if (isinstance(loss, dict) and isinstance(loss.get("mean_square"), dict)
-                    and not {"E", "E_per_atom"}.intersection(loss["mean_square"])):
-                return dict(loss, shift=0.)
-            return loss
-
         def controls(sample):
             # graphs_sha256 includes each frame ID in dataset order. An
             # explicit complete selection probes exactly the default stream.
@@ -1635,7 +1656,7 @@ def compare_assessments(baseline, candidate):
                 return None
             return chosen
 
-        if objective(a) != objective(b):
+        if _training_loss(a) != _training_loss(b):
             raise ValueError("Incompatible assessment samples (training_loss).")
 
         def shift(s):
@@ -1910,6 +1931,8 @@ def _summary(report):
             lines.append("  The model configuration differs from calibration. Repeat the numerical controls.")
         if fusion.get("same_tensors") is False:
             lines.append("  Model tensors differ from calibration. Check warmup selections and fresh timings.")
+        if changed := fusion.get("request_changes"):
+            lines.append(f"  Recalibrate for the changed {', '.join(changed)} before estimating payback.")
     if policy := report.get("precision_policy"):
         lines.append(f"Precision policy {policy['selected']}  {policy['policy_sha256'][:12]}  current assessment only")
     scale, shift = report["energy_scale"], report["energy_shift"]

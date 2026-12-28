@@ -761,7 +761,7 @@ def test_calibration_payback_uses_matched_step_means_and_fallbacks():
     weights = dict(options_sha256="source", tensors_sha256="weights", program_sha256="model")
     report = dict(model=weights, sample=dict(timing=dict(graphs=[dict(median_ms=t) for t in [20, 10, 10, 10]])))
     candidate = dict(model=weights, review=[], fusion_policy=dict(
-        same_tensors=True, same_source=True, expected_calls=400, calibration_seconds=1.,
+        same_tensors=True, same_source=True, request_changes=[], expected_calls=400, calibration_seconds=1.,
         before_install=dict(options_sha256="source", dispatch_sha256=None)))
     rows = [dict(median_ms=t, fusion_warmup=dict(selected=[])) for t in (5, 10, 11, 10)]
     candidate["sample"] = dict(timing=dict(graphs=rows), policy_graph_matches={"fusion_calibration": 0})
@@ -785,6 +785,10 @@ def test_calibration_payback_uses_matched_step_means_and_fallbacks():
         policy["same_source"] = previous
         assert "calibration model options" in payback()["reason"]
     policy["same_source"] = True
+    for changes in (["training_loss"], ["stress"], ["mode"], ["train_batch_size"], None):
+        policy["request_changes"] = changes
+        assert "calibration workload" in payback()["reason"]
+    policy["request_changes"] = []
     report["model"] = dict(weights, options_sha256="other")
     assert "same model" in payback()["reason"]
 
