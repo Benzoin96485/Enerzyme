@@ -6,18 +6,13 @@
 # full list see the documentation:
 # http://www.sphinx-doc.org/en/stable/config
 
-# -- Path setup --------------------------------------------------------------
-
-# If extensions (or modules to document with autodoc) are in another directory,
-# add these directories to sys.path here. If the directory is relative to the
-# documentation root, use os.path.abspath to make it absolute, like shown here.
-
-# Incase the project was not installed
+# Use this checkout when autodoc imports Enerzyme.
 import os
+import posixpath
+import re
 import sys
-sys.path.insert(0, os.path.abspath('..'))
 
-import enerzyme
+sys.path.insert(0, os.path.abspath('..'))
 
 
 # -- Project information -----------------------------------------------------
@@ -182,3 +177,41 @@ texinfo_documents = [
 
 
 # -- Extension configuration -------------------------------------------------
+
+
+def setup(app):
+    # viewcode uses a single import path for an entire source file. A public
+    # re-export can have a different prefix on each API page. Match the full
+    # local name (including the class) only on the linked page.
+    targets = {}
+    backlink = re.compile(
+        r'(<div class="viewcode-block" id="([\w.]+)">\s*'
+        r'<a class="viewcode-back" href="([^"#]+)#)([\w.]+)"'
+    )
+
+    def index_api(app, env):
+        targets.clear()
+        if app.builder.format != 'html':
+            return
+        for _, _, _, doc, anchor, _ in env.get_domain('py').get_objects():
+            uri = posixpath.normpath(app.builder.get_target_uri(doc))
+            targets.setdefault(uri, set()).add(anchor)
+
+    def link_api(app, page, template, context, doctree):
+        if not page.startswith('_modules/') or not context.get('body'):
+            return
+        base = posixpath.dirname(app.builder.get_target_uri(page))
+
+        def correct(match):
+            prefix, local, url, fragment = match.groups()
+            anchors = targets.get(posixpath.normpath(posixpath.join(base, url)), ())
+            if fragment not in anchors:
+                names = [name for name in anchors if name.endswith('.' + local)]
+                if len(names) == 1:
+                    return prefix + names[0] + '"'
+            return match[0]
+
+        context['body'] = backlink.sub(correct, context['body'])
+
+    app.connect('env-updated', index_api)
+    app.connect('html-page-context', link_api)
