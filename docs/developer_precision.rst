@@ -7,8 +7,9 @@ Diagnosing numerical differences
 --------------------------------
 
 Use ``enerzyme diagnose`` to investigate a rejected rule without
-writing a profile. It selects the isolated candidate with the most sites
-for that rule within the search budget. A tie between different plans,
+writing a profile. Use ``--graph-id`` to select a complete recipe
+candidate, including any combination of rewrites. Use ``--operation``
+to isolate a rule at the largest number of sites in the search. A tie between different plans,
 a missing candidate or a fallback raises an error. The rest of the model
 uses the same calibration baseline on both sides. For example, run
 
@@ -31,14 +32,111 @@ batch, with autograd enabled and the model in its intended mode.
    from enerzyme.diagnostics.numerics import diagnose
 
    report = diagnose(model, batch, "project_uvu", repeats=4, fp64_anchor=True)
-   print(report["comparison"]["gradients"])
+   pair = report["comparison"]
+   print(pair.get("gradients", pair["errors"]))
+   print(report["float64_controls"]["verified"])
    print(report["against_fp64"]["reference"]["errors"])
+
+Reproduce the calibration input
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Keep the same frame, model, weights and execution mode. For a supervised
+force loss, repeat the training weights and units from calibration.
+For example, with a trained attention recipe and its normalization
+statistics stored in a checkpoint, compare the operation listed in
+``workload.operations`` at the same site.
+
+.. code-block:: bash
+
+   enerzyme calibrate --config model.yaml --checkpoint trained.pt \
+       --dataset heldout.npz --frame 0 --train-batch-size 8 \
+       --mode train --dtype float32 --algebra --max-variants 16 \
+       --loss E=0.2 --loss Fa=1 --energy-scale std --energy-shift mean \
+       --out fit.json
+   enerzyme diagnose --config model.yaml --checkpoint trained.pt \
+       --dataset heldout.npz --frame 0 --train-batch-size 8 \
+       --dtype float32 --operation parallel_linear --max-variants 16 \
+       --loss E=0.2 --loss Fa=1 --energy-scale std --energy-shift mean \
+       --fp64-anchor --out probe.json
+
+Use the same ``--ff`` for a Modelhub entry. For a named model set
+``--block-backend`` on both commands. Use ``--loss frozen`` in the
+diagnostic to match calibration with ``--mode frozen``. With a static
+``fuse_layers: true`` configuration, ``keep_recipe`` records whether
+both controls retain the installed recipe blocks. ``keep_projections``
+tracks whether these blocks can also reuse the static radial groups.
+Both settings apply to the promoted control, subject to its own dtype
+and byte limits. A previously deployed mapping is ignored.
+``--conditioning`` separately measures the unfused directional response.
+
+For one periodic cell, pass the same ``--graph-radius`` and ``--stress``.
+The diagnostic accepts ``--loss stress=0.3``. Use ``--loss stress`` for
+the original zero-target stress probe. With no weights the loss stays
+a zero-target probe even when the dataset contains labels. In Python,
+``diagnose(..., loss={"E": 0.2, "Fa": 1.}, keep_recipe=True)`` expects
+labels in model units. Labels never supply a missing prediction.
+External atom or graph scalars are held fixed under coordinate changes.
+
+Recheck a combination
+~~~~~~~~~~~~~~~~~~~~~
+
+A composition can change the order of sums and the input of a nonlinear
+operation. A bound on each separate change need not hold for their
+composition. In ``fit.json`` choose the record you want to investigate.
+For example, list every tried combination in a single-model profile.
+
+.. code-block:: python
+
+   import json
+   from pathlib import Path
+
+   fit = json.loads(Path("fit.json").read_text())
+   for row in fit["records"] + fit["skipped"]:
+       key = row["workload"]
+       if len(key.get("operations", [])) > 1:
+           print(key["graph_id"], key["operations"], key["sites"])
+
+Replace ``--operation parallel_linear`` in the diagnostic above with
+``--graph-id`` and one complete printed ID. The command uses the live
+candidate list. It refuses missing or ambiguous IDs and partial
+fallbacks. For Python, pass ``graph_id=key["graph_id"]`` to
+``diagnose(model, batch, ...)`` in place of the operation name.
+
+* Match the search budget, workspace, ``--search-strategy`` and
+  ``--tolerance`` when reproducing a calibration. The diagnostic searches
+  with algebra enabled. A schedule that requires two edge endpoints
+  to be built can be absent from this single-batch search.
+* Compare the full ``workload``, ``keep_recipe`` and ``keep_projections``
+  (absent means false).
+  The ID names the alternative. It does not identify the weights,
+  device, input batch or control graph. With static fusion on, replacing
+  the installed block with a single-operation candidate can also remove
+  a previous rewrite.
+* For ``--dataset`` compare ``batch_sha256``, including the ordered
+  edges, auxiliary fields and requested labels after conversion to
+  model units. For a second edge endpoint use
+  ``edge_controls.batch_sha256``. Two batches of identical shape can
+  have different targets. Also match checkpoint tensors, target and loss
+  settings. Use new frames separately to test transfer.
+
+On six fitted MD17 aspirin attention models we compared four individual
+operations at two static settings on two batches of eight structures
+each. The 576 comparisons passed the :math:`10^{-4}` budget against
+the calibrated control and FP64. In the 384 CPU and deterministic
+V100 cases the error summaries matched exactly across commands. In
+the other 192 V100 cases even the ordinary path varied on repetition.
+Exchanging static controls in 288 pairs left 192 main error summaries
+unchanged. Checking the control and workload caught all exchanges.
+
+Read a diagnostic
+~~~~~~~~~~~~~~~~~
 
 Read the results in this order.
 
 #. **Check the control.** Compare the original graph with itself and the
    candidate with itself. Each run resets the Torch RNG on a private model
-   copy. Two warmup pairs keep startup effects visible in ``first_to_warm``.
+   copy. ``first_to_warm`` and ``warm_repeat`` compare the first and second
+   warmup pairs, respectively, with the first measured pair.
    Check ``reference_repeats``, ``candidate_repeats`` and ``paired_repeats``
    for later variation. Stateful layers, stochastic forwards and different
    reduction schedules can complicate these comparisons.
@@ -51,14 +149,27 @@ Read the results in this order.
    the relative L2 difference over the concatenated section. A small L2
    difference alone cannot certify small components. It is undefined for
    a zero reference norm.
-#. **Check precision separately.** ``--fp64-anchor`` promotes the same FP32
-   inputs and weights and runs the original graph in double precision.
-   Compare both arms to this control. It still uses the model's cutoffs,
+#. **Check precision separately.** ``--fp64-anchor`` promotes the same
+   inputs, weights, stored tables and evaluation lookups. Inspect
+   ``float64_controls`` first. Each consecutive pair of the three FP64
+   runs must agree within ``1e-8``. An unstable control disqualifies both
+   ``against_fp64`` comparisons, even if their measured errors relative to
+   the final run meet the budget. Older reports leave reference stability
+   unknown. This control still uses the model's cutoffs,
    regularization and discretization. It cannot validate these modeling
    choices or recover information already lost when storing the inputs.
+   In Python, ``diagnose(..., fp64_anchor=True)`` also accepts explicit
+   mixed input policies. The model's FP64 coordinates remain unchanged
+   when its FP32 layers are promoted. Check ``input_policy`` and specify
+   the same ``tolerance`` used in calibration. By default both use
+   ``1e-8`` for FP64 coordinates, even with FP32 weights.
 #. **Separate loss terms.** For training use ``--loss energy``, ``forces``
    or, on the mesh, ``stress``. The joint loss adds mean squared energy,
    mean squared force and, where enabled, squared Frobenius stress.
+   Training comparisons require a finite loss and at least one parameter
+   gradient. A joint backward can reach just an energy bias. Check
+   ``--loss forces`` separately before drawing conclusions about force
+   training. A zero gradient may still need a different input.
    Frozen inference still computes forces. Compare several geometries
    with the same edge count, then exercise changed neighbor lists.
 
@@ -121,6 +232,13 @@ runs both sides in double precision. For example, run
 The probe rounds the input coordinates to FP32 once, moves each component
 to an adjacent FP32 number in a seeded random direction, then promotes
 both coordinate sets to FP64. Parameters and other inputs stay fixed.
+Both probes use the same stored tables and evaluation lookups.
+Conditioning needs FP64 measurements. A layer that downcasts the
+observed outputs or block states can round away the perturbation.
+The probe stops on those narrow observations. It cannot detect every
+cast inside an unobserved operation.
+Training mode checks the objective before reporting physical responses.
+Use ``--loss frozen`` to probe a model without parameter gradients.
 Block hooks compare sender and receiver indices where available and
 reject a changed observed neighbor list. ``blocks`` tracks scalar and
 equivariant node states in execution order. The response for a quantity

@@ -50,7 +50,7 @@ class _RadialStep(RadialAttentionBlock):
             return super().forward(state, ctx)
         options = {}
         if self.module.dk_proj is not None or self.module.dv_proj is not None:
-            options.update(rbf=basis, radial_cache=_radial_cache(ctx) if basis is ctx.rbf else None)
+            options = dict(rbf=basis, radial_cache=_radial_cache(ctx) if basis is ctx.rbf else None)
         scalar, vector = _fn(self, ctx)(
             self,
             x=state.scalar,
@@ -62,7 +62,7 @@ class _RadialStep(RadialAttentionBlock):
             unit=direction,
             **options,
         )
-        return state._replace(scalar=scalar, equi=vector)
+        return state.with_updates(scalar=scalar, equi=vector)
 
 
 class _EdgeStep(FnBlock):
@@ -75,7 +75,7 @@ class _EdgeStep(FnBlock):
         else:
             local = dict(v=state.equi, extra=(state.edge,), unit=direction)
         values = _fn(self, ctx)(self, x=state.scalar, window=window[:, None], i=i, j=j, n=ctx.num_nodes, **local)
-        return state._replace(scalar=values[0], equi=values[1], edge=values[2] if len(values) == 3 else state.edge)
+        return state.with_updates(scalar=values[0], equi=values[1], edge=values[2] if len(values) == 3 else state.edge)
 
 
 def bind(core, cutoff, name):

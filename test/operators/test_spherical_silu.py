@@ -7,7 +7,7 @@ import torch
 
 from enerzyme.models.mp.recipe import analyze_symmetry
 from example.compiler.verify_frames import build_variant
-from ..certification.test_model_symmetry import _model
+from ..certification.test_model_symmetry import _entry, _model
 
 pytest.importorskip("flint")
 
@@ -114,7 +114,23 @@ def test_grid_mlp_uses_the_reachable_live_weights():
     assert inspect()["jacobian_bound"] == 0
     assert inspect()["witness"]["status"] == "inconclusive"
     fn.op_g0.bias = torch.nn.Parameter(torch.ones(fn.op_g0.out_features))
-    assert inspect()["status"] == "unsupported"
+    # An added parameter changes the source binding, so the model-level
+    # check must now withhold every site, even those in other blocks.
+    report = analyze_symmetry(model, spherical_radius=.5)
+    assert not report.get("spherical_quadrature") and "module structure" in report["unsupported"]
+
+
+def test_declared_grid_bias_withholds_the_silu_bound():
+    # A channel bias declared at construction reaches the local rule.
+    recipe = _entry("e2former_v3")["build_params"]["recipe"]
+    ops = recipe["blocks"]["to_high"]["ops"]
+    first, = [line for group in ops if isinstance(group, dict)
+              for line in group.get("sequence", ()) if line[:2] == ["g0", "linear_no_bias"]]
+    first[1] = "linear"
+    model = _model("e2former_v3", recipe=recipe)
+    assert model.blocks[2].fn.op_g0.bias is not None
+    report = analyze_symmetry(model, spherical_radius=.5)
+    assert report["spherical_quadrature"]["2.to_high.coeff"]["silu_bound"]["status"] == "unsupported"
 
 
 def test_joint_inputs_and_split_gate_are_not_independent_silu_channels():

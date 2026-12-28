@@ -4,7 +4,7 @@ from typing import NamedTuple
 
 import torch
 from torch import Tensor
-from torch.fx.experimental.symbolic_shapes import statically_known_true
+from .nn.guards import statically_known_true
 
 from .graph import _OPPOSITE_TOL
 

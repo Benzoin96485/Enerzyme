@@ -18,7 +18,9 @@ Defined in :code:`enerzyme/data/datatype.py`:
 - :code:`M2` (global) — Dipole moment (3-vector)
 - :code:`M2mag` (global) — Dipole magnitude from :code:`EquivariantDipole(predict_magnitude=true)`
 - :code:`polarizability` (global) — Polarizability tensor, shape ``[3, 3]`` per molecule
-- :code:`S` (global) — Spin multiplicity (spin-aware models)
+- :code:`S` (global) — Spin multiplicity minus one, :math:`M-1`. A singlet uses
+  ``S=0``, a doublet ``S=1`` and a triplet ``S=2``. The ASE keys
+  ``spin`` and ``multiplicity`` store :math:`M` itself.
 
 Custom fields can be registered under :code:`Datahub.fields` with :code:`is_atomic: true` (see :doc:`/user_guide/data/datahub_reference`).
 

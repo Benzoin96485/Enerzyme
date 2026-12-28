@@ -2,6 +2,7 @@
 
 import torch
 
+from ..backend_precision import full_precision_matmul
 from ..nn.md_kernels import md_cuda_enabled, md_edge_limit, md_inference_kernels, plain_md_tree
 
 
@@ -12,7 +13,7 @@ _MIN_MESSAGE_BYTES = 512 << 20
 def angular_tile_size(layer, vector, receiver, classes, projected_width=0):
     """Choose a bound for one [edges, components, width] intermediate in frozen MD."""
     if (torch.compiler.is_compiling() or not md_cuda_enabled(vector)
-            or (vector.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")):
+            or (vector.dtype == torch.float32 and not full_precision_matmul())):
         return 0
     width = max(projected_width, vector.shape[-1])
     row_bytes = vector.shape[1] * width * vector.element_size()

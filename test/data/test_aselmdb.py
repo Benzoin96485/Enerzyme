@@ -24,6 +24,30 @@ def _write_toy_aselmdb(db_path, energy_ev=-1.0, forces_ev=None, dipole=None, cha
     return energy_ev, forces_ev
 
 
+def test_ase_database_and_xyz_agree_on_electronic_state(tmp_path):
+    from enerzyme.data.supplier import get_supplier
+    from enerzyme.certification.frames import frames
+
+    xyz = tmp_path / "dimer.extxyz"
+    xyz.write_text("2\ncharge=1 multiplicity=2\nH 0 0 0\nH 0 0 .7\n")
+    atoms = next(get_supplier(str(xyz), Q=-1, S=0).suppl())
+    frame = next(frames(xyz, None, False))[1]
+    assert (atoms.info["charge"], atoms.info["spin"] - 1) == (frame["Q"], frame["S"]) == (1, 1)
+
+    path = tmp_path / "electronic.db"
+    with connect(str(path)) as db:
+        db.write(atoms, data={"charge": 1, "multiplicity": 2})
+        db.write(atoms, data={"spin": 1, "multiplicity": 2})
+        db.write(atoms, data={"Q": -1, "S": 1})
+    dataset = ASELMDBDataset(str(path))
+    assert (dataset["Q"][0], dataset["S"][0]) == (1, 1)
+    assert "multiplicity" not in dataset
+    with pytest.raises(ValueError, match="Inconsistent"):
+        dataset["S"][1]
+    with pytest.raises(ValueError, match="charge"):
+        dataset["Q"][2]
+
+
 def test_get_single_aselmdb_data_path_file_and_glob(tmp_path):
     f1 = tmp_path / "a.aselmdb"
     f2 = tmp_path / "b.aselmdb"

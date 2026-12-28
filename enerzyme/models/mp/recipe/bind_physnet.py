@@ -109,4 +109,4 @@ def step(block, state, ctx):
         n=ctx.num_nodes,
         radial_cache=_radial_cache(ctx),
     )
-    return state._replace(scalar=updated)
+    return state.with_scalar(updated)

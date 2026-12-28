@@ -25,6 +25,37 @@ def _graph(n_nodes=6, seed=0, cutoff=2.2):
     return receiver[inside][perm], sender[inside][perm], vec[inside][perm], dist[inside][perm], n_nodes
 
 
+def test_radial_replacement_preserves_discrete_rows_but_rebuilds_derivatives():
+    from enerzyme.models.mp.graph import EdgeSelectionRequest, PreparedTopology
+
+    i = torch.tensor([0, 0, 1, 1])
+    j = torch.tensor([1, 1, 0, 0])
+    r = torch.tensor([1., 2., 1., 2.], requires_grad=True)
+    req = EdgeSelectionRequest(2.)
+    topology = PreparedTopology.build(GraphContext(i, j, 2, dist=r.detach()), [req])
+    ctx = GraphContext(i, j, 2, dist=r, rbf=r[:, None], key=())
+    topology.apply(ctx)
+    first = ctx.within(2.)
+    changed = ctx.with_rbf(r.square()[:, None])
+    assert changed.cache is not ctx.cache
+    assert changed.edge_indices(2., strict=True) is topology.root[req.force_cache_key]
+    assert changed.within(2.) is not first
+    torch.testing.assert_close(changed.edge_indices(2.), torch.arange(4))
+    grad, = torch.autograd.grad(changed.within(2.).rbf.sum(), r)
+    torch.testing.assert_close(grad, torch.tensor([2., 0., 2., 0.]))
+
+
+def test_block_updates_distinguish_omitted_and_cleared_fields():
+    from enerzyme.models.mp.block import BlockState
+
+    state = BlockState(torch.ones(2), (torch.ones(4),), edge="original", aux={"keep": 1})
+    other = state.with_updates(equi=None, edge=None)
+    assert other.scalar is state.scalar and other.aux is state.aux
+    assert other.equi is None and other.edge is None and state.edge == "original"
+    with pytest.raises(ValueError, match="edges"):
+        state.with_updates(edges=None)
+
+
 def test_capped_shells_and_reverse_union():
     # First two bonds have an exact tie at receiver 1. Receiver 3 alone
     # chooses the 1.5 bond. Include a second image and two self images.

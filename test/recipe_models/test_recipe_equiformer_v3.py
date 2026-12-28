@@ -164,10 +164,11 @@ def test_equiformer_v3_external_fields(models):
     ]
 
     def response(model, params, explicit):
-        # The explicit frame deliberately reverses the implicit direction.
+        # For swapped endpoints the source displacement is -vij. Give
+        # the explicit path a conflicting vector to check frame precedence.
         frame = init_edge_rot_mat(-vec) if explicit else None
         out = model.get_output(
-            **inputs, vij_sr=vec if explicit else -vec, edge_rot_mat=frame, edge_envelope_weight=window
+            **inputs, vij_sr=-vec if explicit else vec, edge_rot_mat=frame, edge_envelope_weight=window
         )
         high = out["atom_sphere_feature"][:, 1:]
         dv, dw = torch.autograd.grad(high.sum(), (vec, window), create_graph=True)

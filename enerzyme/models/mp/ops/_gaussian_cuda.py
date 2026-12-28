@@ -9,8 +9,8 @@ from torch.autograd.function import once_differentiable
 import triton
 import triton.language as tl
 
-
 from ._csr_cuda import reduce_rows
+from .triton_support import resolve_neg
 
 
 @triton.jit
@@ -356,7 +356,7 @@ class GaussianPairs(torch.autograd.Function):
         n = len(graph.i)
         if shape.shape != (graph.size, 3, 3) or delta.shape != (n, 3) or unit.shape != delta.shape:
             raise ValueError("expected one 3x3 covariance per node and two 3D fields per edge")
-        inputs = shape.contiguous(), delta.contiguous(), unit.contiguous()
+        inputs = resolve_neg(shape, delta, unit, contiguous=True)
         ctx.save_for_backward(*inputs)
         ctx.graph = graph
         outputs = (shape.new_empty((n, 3)), *(shape.new_empty(n) for _ in range(7)))
@@ -369,14 +369,14 @@ class GaussianPairs(torch.autograd.Function):
     @staticmethod
     @once_differentiable
     def backward(ctx, *grads):
-        shape, delta, unit = ctx.saved_tensors
+        shape, delta, unit = resolve_neg(*ctx.saved_tensors, contiguous=True)
         graph = ctx.graph
         n = len(graph.i)
         left, right = (shape.new_empty((n, 9)) for _ in range(2))
         dd, du = torch.empty_like(delta), torch.empty_like(unit)
         if n:
             _edge_spd_overlap_bwd1_kernel[triton.cdiv(n, 128),](
-                *(x.contiguous() for x in grads),
+                *resolve_neg(*grads, contiguous=True),
                 shape,
                 delta,
                 unit,
@@ -472,7 +472,7 @@ class GaussianShells(torch.autograd.Function):
             or any(x.shape != (n,) for x in (sa, sb, trace, r2, soft))
         ):
             raise ValueError("expected five moments per fixed Gaussian shell")
-        fields = tuple(x.contiguous() for x in (moments, sa, sb, trace, r2, soft, tau2))
+        fields = resolve_neg(moments, sa, sb, trace, r2, soft, tau2, contiguous=True)
         ctx.save_for_backward(*fields)
         ctx.opts = s, triton.next_power_of_2(s)
         out = moments.new_empty((n, 3 * s))
@@ -483,9 +483,12 @@ class GaussianShells(torch.autograd.Function):
     @staticmethod
     @once_differentiable
     def backward(ctx, grad):
-        x, sa, *_ = ctx.saved_tensors
+        inputs = resolve_neg(*ctx.saved_tensors, contiguous=True)
+        x, sa, *_ = inputs
         buffers = (torch.empty_like(x), *(torch.empty_like(sa) for _ in range(4)))
         if sa.numel():
-            _shells[sa.numel(),](*ctx.saved_tensors, grad.contiguous(), *buffers, *ctx.opts, True, num_warps=1)
+            _shells[sa.numel(),](
+                *inputs, grad.contiguous().resolve_neg(), *buffers, *ctx.opts, True, num_warps=1
+            )
         dm, dp, dtr, dr2, ds = buffers
         return dm, dp, dp, dtr, dr2, ds, None

@@ -62,6 +62,22 @@ recapture stop the check. Discrete labels held fixed for a comparison
 are identified in ``evidence.fixed_choices`` when present. Changing
 those labels is a separate source of error.
 
+Trace reuse distinguishes tensor strides, shapes and types. For example,
+two equal coordinate arrays can be contiguous and transposed. A layout
+branch may give the same FP32 result for both while losing different
+terms to cancellation. Checking the rounded outputs alone would miss
+this difference. Random rotations capture the identity through the
+same matrix multiplication used for each sampled pose, since that
+operation can also change the layout.
+
+Each check needs a complete energy and force prediction. A single
+graph with :math:`N` atoms and :math:`H` ensemble members uses
+``E[1, H]`` and ``Fa[N, 3, H]``. Without a member axis use one
+scalar energy and ``Fa[N, 3]``. A missing or empty force cannot
+establish a zero error. These checks establish the output dimensions.
+They cannot establish that the returned force equals the negative
+energy gradient.
+
 For a model that assigns fragments online, the fit runs again on every
 pose. The FP64 control uses that pose's integer labels. Check
 ``labels_sha256`` under ``fixed_choices`` to see if the labels changed

@@ -65,6 +65,30 @@ def make_batch(mols, dtype=torch.float64) -> Dict:
     return features
 
 
+def pack_graphs(graphs, *, scalars=None):
+    """Collate normalized single-molecule CPU graphs with local indices."""
+    if any(graph.keys() != graphs[0].keys() for graph in graphs):
+        raise ValueError("Provide the same optional inputs for each molecule in a batch.")
+
+    extra = scalars or {}
+
+    def sample(graph):
+        # The collator expects scalar molecule metadata and local edge
+        # indices. It owns the atom offsets and batch_seg construction.
+        data = {k: v.numpy() for k, v in graph.items() if k not in ("N", "batch_seg") and k not in extra}
+        for key in ("Q", "S"):
+            if key in data:
+                data[key] = data[key].item()
+        return dict(data, N=len(graph["Za"]))
+
+    batch = make_batch([sample(g) for g in graphs])
+    # Each additional scalar column has shape [atoms] or [1]. Avoid
+    # changing the process-wide Datahub field registry for a single model.
+    for key in extra:
+        batch[key] = torch.cat([g[key] for g in graphs])
+    return batch
+
+
 def role_probe_inputs(model, batch):
     """Give each preset a private mapping for its optional probe fields."""
     if "hoh_o_mask" not in model._input_fields or "hoh_o_mask" in batch:
@@ -88,15 +112,12 @@ def clone_batch(batch: Dict, dtype: torch.dtype) -> Dict:
 
 def recipe_pipeline(path):
     """Resolve the layer list and build parameters for either recipe file format."""
-    from enerzyme.models.mp.recipe.ir import check_recipe, load_recipe, modelhub_entry
+    from enerzyme.models.presets.recipe import resolve_pipeline
 
-    spec = load_recipe(path)
-    ff = modelhub_entry(spec)
-    if ff is not None:
-        return ff.get("layers"), ff["build_params"]
-    check_recipe(spec)
-    return None, dict(recipe=spec, dim_embedding=spec["channels"], num_rbf=spec["num_rbf"],
-                      cutoff_sr=spec["cutoff"], max_Za=94)
+    name, layers, params = resolve_pipeline(path)
+    if name != "recipe" or params is None:
+        raise ValueError("Expected a standalone recipe or a Modelhub recipe at FF01.")
+    return layers, params
 
 
 def with_core_params(architecture, layers, overrides):
@@ -156,35 +177,49 @@ def measure_energy_forces(model, batch, training, repeats):
     return measure_steps(lambda: force_step(model, batch), batch["Ra"].device, repeats)
 
 
-def force_step(model, batch):
+def force_step(model, batch, *, consume=None):
+    from ..models.layers.gradient import observed_force_output
+
     model.zero_grad(set_to_none=True)
-    out = model({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
+    fields = {**batch, "Ra": batch["Ra"].detach().requires_grad_()}
+    out = observed_force_output(model, fields, consume=consume)
     if model.training:
         (out["E"].square().mean() + out["Fa"].square().mean()).backward()
     return out["E"].detach(), out["Fa"].detach()
 
 
-def measure_steps(run, device, repeats, *, warmup=3, samples=None):
-    """Time identical warmed-up steps, synchronizing every GPU sample."""
+def measure_steps(run, device, repeats, *, warmup=3, samples=None, memory_stats=None, after_step=None,
+                  last_warmup=None):
+    """Check warmup and timed outputs outside the timer, synchronizing every GPU sample."""
     import statistics
     import time
 
     if type(repeats) is not int or repeats < 1 or type(warmup) is not int or warmup < 1:
         raise ValueError("Use at least one warmup and one timed repetition.")
     cuda = device.type == "cuda"
-    for _ in range(warmup):
-        run()
+    for index in range(warmup):
+        outputs = last_warmup() if last_warmup is not None and index == warmup - 1 else run()
+        if after_step is not None:
+            after_step(outputs, index)
+        del outputs
     if cuda:
         torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
+        baseline = torch.cuda.memory_allocated(device) / 2**20
     times = []
-    for _ in range(repeats):
+    for index in range(repeats):
+        # A retained output can otherwise dominate the next step's measured peak.
+        outputs = None
         start = time.perf_counter()
         outputs = run()
         if cuda:
             torch.cuda.synchronize(device)
         times.append((time.perf_counter() - start) * 1000)
+        if after_step is not None:
+            after_step(outputs, warmup + index)
     memory = torch.cuda.max_memory_allocated(device) / 2**20 if cuda else None
+    if memory_stats is not None:
+        memory_stats["incremental_peak_mib"] = memory - baseline if cuda else None
     if samples is not None:
         samples.extend(times)
     return statistics.median(times), memory, outputs

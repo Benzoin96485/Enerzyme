@@ -1,6 +1,14 @@
 Check a potential before deployment
 ===================================
 
+For a new architecture, start with :doc:`recipe_assessment`. Come here
+for a particular obligation or for statistical evidence on one checkpoint.
+
+Run ``enerzyme certify --help`` to see the default source checks.
+Use ``enerzyme certify --method risk --help`` to see the controls
+for a rotation risk experiment. The help screen shows options for
+the selected method.
+
 Use this walkthrough to check a named model, a training configuration or a
 recipe. You can start with an installed copy of Enerzyme and an empty
 directory. The commands use three toy water geometries and untrained
@@ -71,7 +79,11 @@ and a separate switch when the last edge leaves. See
    enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
      --method sampled --pairs 8 --symmetry 'E(3)' --permutation
 
-The CLI reads the first frame by default. It rotates the molecule twice
+For a model that returns only energy, use ``--method static --observables E``.
+Both ``sampled`` and ``risk`` require the model to return ``E`` and ``Fa``,
+even when you select only energy checks with ``--observables E``.
+
+The sampled method reads the first frame by default. It rotates the molecule twice
 per trial, predicts on each pose, and rotates the force vectors back
 before comparing them. For row vectors, write :math:`X` for the
 coordinates, :math:`R,S` for the rotations and :math:`F` for the force.
@@ -167,8 +179,11 @@ Use your own model and data
   :math:`2^{32}-1`. Larger CPU seeds can repeat a rotation stream. A
   second run with the same seed is a replay, so counting both runs
   would overstate the amount of independent evidence.
-* **Frames.** Provide a nonperiodic XYZ or extended XYZ file. The reader
-  accepts ``charge`` and ``multiplicity`` (alias ``spin`` for multiplicity)
+* **Frames.** Reuse a nonperiodic :ref:`assessment dataset <assessment-inputs>`
+  in MD17 NPZ, XYZ, extended XYZ or graph JSON format. Energy and force
+  labels in a file stay out of the graph and the rotation check.
+  The extended XYZ reader accepts ``charge`` and ``multiplicity``
+  (alias ``spin`` for multiplicity)
   and maps positive integer multiplicity to ``S = multiplicity - 1``.
   Both fields must agree if present. Specify
   ``--frames 0 2`` or ``--all-frames`` to change the selection. Inputs
@@ -222,8 +237,10 @@ gives no new confidence statement across frames.
 Each completed frame is flushed as a JSON record. ``--resume`` checks the
 request and completed prefix, then appends only missing rows. Checks
 include model tensors, numerical options, device settings, key library
-versions and input graphs. Keep the same code and dataset order. Use a new
-file if they change. A truncated last line is rejected. Keep a copy of
+versions and input graphs. Start a new file for ``roundoff`` or ``vjp``
+if an older run predates the stored-operand checks. The request now
+includes that rule. Keep the same code and dataset order within a
+file. A truncated last line is rejected. Keep a copy of
 the file and recover only complete records before resuming. A joint risk
 test loads the selected graphs together and produces a single record.
 
@@ -311,8 +328,10 @@ Start with one small graph. A rigorous check can take minutes per frame.
      --method roundoff --bits 192 --elementary-units 4 \
      --adjoint-block-size 32
 
-The orbit interpreter supports specific V2, V3 and EFA programs with
-verified geometry, embedding, interactions and energy heads. A named
+The interpreter checks the operations of a supported recipe, including
+geometry, embedding, interactions and the energy head. New schedules
+can reuse the rules, as in :ref:`verified-control`. Named adapters
+cover EquiformerV2, EquiformerV3 and EFA. A named
 adapter also relies on the registered mapping to the source. The report
 includes its identity-pose numerical control. ``bounded`` gives an
 interval without a budget. ``undetermined`` means the interval or rules
@@ -325,6 +344,16 @@ completes a right-handed frame. These rows specify an exact rotation
 even when the supplied numbers were rounded. The third row only keeps
 the conventional matrix shape. The replay computes fresh intervals.
 ``unsupported`` means a required rule, branch or layout is unavailable.
+
+If a measured rotation already appears to break a budget, add
+``--witness-only`` to either of these two requests. The interpreter
+encloses the selected poses and skips propagation over all rotations.
+A verified violation is decisive on this graph. The other possible
+outcomes are ``undetermined`` and ``unsupported``. No upper bound on
+the diameter was computed, so ``checks.Fa.upper`` is null. Even a
+very small difference cannot earn a pass. Omit ``--witness-only``
+to ask the more expensive question. See :ref:`verified-control`
+for a complete example starting with the observed rotation.
 
 Try a new rotation budget without another proof run.
 
@@ -393,10 +422,10 @@ Reading arithmetic comparisons
 The roundoff example assumes a budget of four elementary-function units.
 It separates the observed gap, a conditional bound on the complete
 calculation and a backward bound given the saved forward values. The
-last one tracks directions within groups of up to 32 channels. Use
-``--adjoint-caps`` only to investigate the effect of additional assumptions
-on internal magnitudes measured in this run. Inspect the assumptions
-before using a number. These methods leave compiled CUDA arithmetic and
+last one tracks directions within groups of up to 32 channels. It
+assumes the exact values saved in this run. The optional bound cannot
+decide whether those values are sufficiently accurate in a different
+run. These methods leave compiled CUDA arithmetic and
 continuity through neighbor switches open.
 
 To measure the effect of changing devices, keep the reference on CPU.
@@ -412,3 +441,30 @@ Read the maximum gap against the real CPU trace first. Compare the gap
 against the actual CPU output and the change since the first repeat.
 For example, identical repeats can still have a large error against the
 real trace. These numbers describe the recorded executions only.
+
+Detailed methods
+----------------
+
+Use the first group to locate a cause and the second to study a
+particular numerical assumption. A local bound, a rotation sample and a
+head-to-head comparison on held-out labels answer different questions.
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Source and execution diagnostics
+
+   recipe_symmetry
+   recipe_preservation
+   recipe_trace
+   recipe_precision_report
+   recipe_rotation_selection
+   recipe_checkpoint_audit
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Numerical assumptions and bounds
+
+   recipe_numerics
+   recipe_spherical_bounds
+   recipe_wigner_bounds
+   recipe_nonpolynomial

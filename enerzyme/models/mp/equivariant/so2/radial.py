@@ -4,6 +4,7 @@ from functools import lru_cache
 
 import torch
 
+from ...backend_precision import full_precision_matmul
 from ...nn.md_kernels import allow_eager_kernels
 
 
@@ -44,17 +45,19 @@ def gather_degree_rotate(x, gates, wigner, degree, first, second=None, *, optimi
         and allow_eager_kernels()
         and x.dtype == gates.dtype == wigner.dtype == torch.float32
         and x.device == gates.device == wigner.device
-        and 0 < local <= full <= 16
-        and 1 <= gates.shape[1] <= 4
+        and x.layout == gates.layout == wigner.layout == torch.strided
+        and 0 < local <= full <= 32
+        and 1 <= gates.shape[1] <= 5
         and x.shape[0]
         and 0 < channels <= 4096
-        and edges >= 512
+        and 512 <= edges < 2**31
         and edges * full * gates.shape[-1] >= 65536
         and all(
             idx.device == x.device and idx.dtype == torch.long and idx.is_contiguous() for idx in (degree, *ids)
         )
         and not torch.is_autocast_enabled()
         and not torch.are_deterministic_algorithms_enabled()
+        and full_precision_matmul()
         and not torch._C._are_functorch_transforms_active()
         and getattr(torch.autograd.forward_ad, "_current_level", 0) < 0
     ):

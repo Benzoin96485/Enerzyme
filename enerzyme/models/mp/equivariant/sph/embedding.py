@@ -101,17 +101,37 @@ class SO3_Embedding(torch.nn.Module):
         to_m = mapping.to_m.to(dtype=self.embedding.dtype, device=self.embedding.device)
         self.embedding = torch.einsum("nac,ab->nbc", self.embedding, to_m)
 
+    def _single_rotation(self, rotation, width):
+        # A native bmm produces fresh storage. A custom rotation may return
+        # its input, and cat with the empty seed can promote the result.
+        if (torch.compiler.is_compiling() or torch.jit.is_tracing()
+                or self.num_resolutions != 1 or type(width) is not int
+                or type(self.embedding) is not torch.Tensor or self.embedding.layout != torch.strided
+                or self.embedding.device.type != "cpu" or self.embedding.device != self.device
+                or self.embedding.ndim != 3 or self.embedding.shape[1] != width
+                or self.embedding.dtype != self.dtype or self.dtype not in (torch.float32, torch.float64)
+                or torch.is_autocast_enabled("cpu")):
+            return False
+        from ..rotation.so3_rotation import DegreeRotation, SO3_Rotation
+
+        return (type(rotation) in (DegreeRotation, SO3_Rotation)
+                and "rotate" not in vars(rotation) and "rotate_inv" not in vars(rotation))
+
     def _rotate(self, SO3_rotation, lmax_list: list[int], mmax_list: list[int]) -> None:
         embedding_rotate = torch.tensor([], device=self.device, dtype=self.dtype)
 
         offset = 0
         for i in range(self.num_resolutions):
             num_coefficients = int((self.lmax_list[i] + 1) ** 2)
+            rotation = SO3_rotation[i]
+            if self._single_rotation(rotation, num_coefficients):
+                embedding_rotate = rotation.rotate(self.embedding, lmax_list[i], mmax_list[i])
+                break
             embedding_i = self.embedding[:, offset : offset + num_coefficients]
             embedding_rotate = torch.cat(
                 [
                     embedding_rotate,
-                    SO3_rotation[i].rotate(embedding_i, lmax_list[i], mmax_list[i]),
+                    rotation.rotate(embedding_i, lmax_list[i], mmax_list[i]),
                 ],
                 dim=1,
             )
@@ -126,11 +146,15 @@ class SO3_Embedding(torch.nn.Module):
         offset = 0
         for i in range(self.num_resolutions):
             num_coefficients = mappingReduced.resolution_sizes[i]
+            rotation = SO3_rotation[i]
+            if self._single_rotation(rotation, num_coefficients):
+                embedding_rotate = rotation.rotate_inv(self.embedding, self.lmax_list[i], self.mmax_list[i])
+                break
             embedding_i = self.embedding[:, offset : offset + num_coefficients]
             embedding_rotate = torch.cat(
                 [
                     embedding_rotate,
-                    SO3_rotation[i].rotate_inv(
+                    rotation.rotate_inv(
                         embedding_i, self.lmax_list[i], self.mmax_list[i]
                     ),
                 ],

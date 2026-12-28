@@ -457,7 +457,7 @@ class _ConvolutionBlock(FnBlock):
             window = state.aux["envelope"]
             options = {} if window is None else {"window": window.reshape(-1, 1)}
             hidden, value = _run(self, ctx, (state.equi, state.scalar), state.edge, **options)
-            return state._replace(scalar=value, equi=hidden)
+            return state.with_updates(scalar=value, equi=hidden)
         if self.architecture == "equflash":
             if (
                 _instrumented(layer, layer.conv, layer.conv.tp)
@@ -471,7 +471,7 @@ class _ConvolutionBlock(FnBlock):
         elif _instrumented(layer, layer.tp):
             return super().forward(state, ctx)
         (out,) = _run(self, ctx, (state.equi,), state.edge)
-        return state._replace(equi=out)
+        return state.with_equi(out)
 
 
 class _BodyBlock(FnBlock):
@@ -487,7 +487,7 @@ def mace_step(block, state, ctx, attrs, angular):
         return None
     species = None if torch.compiler.is_compiling() else ctx.inputs["Za"]
     (out,) = _run(block, ctx, (attrs, species, state.equi), angular)
-    return state._replace(equi=out)
+    return state.with_equi(out)
 
 
 def nequip_step(block, state, ctx):

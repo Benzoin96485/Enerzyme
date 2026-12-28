@@ -37,8 +37,11 @@ Shared Simulation keys
   the cell or periodic axes rebuild the periodic candidates. A positive skin
   reuses candidate pairs until an atom moves at least half the skin. The
   default of zero rebuilds a radius graph each frame when one is in use.
-- :code:`fused_kernels` — enables supported CUDA inference operators in the ASE
-  calculator (default ``true``). Set it to ``false`` for the native PyTorch path.
+- :code:`fused_kernels` — enables supported inference operators in the ASE
+  calculator (default ``true``). This includes measured CPU contractions
+  when a compatible profile is installed. Set it to ``false`` to disable
+  the MD kernels. For the ordinary control also omit ``fuse_layers``
+  and explicit layer-specific optimizations.
 - :code:`idx_start_from` — 1 (1-based) or 0 (0-based) for constraints and scans
 - :code:`Hartree_in_E` — optional override for one Hartree in the energy unit
   after inverse transforms (1 for Hartree, about 27.211386 for eV).
@@ -66,8 +69,21 @@ Without a bond list, ``water_oxygen_mask(atoms)`` estimates connectivity
 using ASE van der Waals radii and the periodic cell. Inspect the assignment
 once and keep it fixed throughout MD. Recomputing it at every step can
 introduce energy jumps. Use a cutoff list covering at least 5 Å for Flash
-or 6 Å for Standard with the default presets. Set ``atoms.info["spin"]``
-to the multiplicity when calling the ASE calculator directly.
+or 6 Å for Standard with the default presets.
+
+When calling ``ASECalculator`` directly, set ``atoms.info["spin"]`` or
+``atoms.info["multiplicity"]`` to the positive integer multiplicity
+:math:`M`. If both are present, their values must agree. The default
+is 1. A triplet therefore uses ``atoms.info["multiplicity"] = 3`` and
+the internal graph has ``S=2``. Earlier versions used ``S=-1`` when
+``spin`` was absent. Recheck spin-sensitive results obtained with
+that default. The simulation configuration supplies the multiplicity
+and charge of the starting structures.
+
+With one internal calculator, a force request also caches the energy
+for the same pose. Changing the charge or multiplicity invalidates
+the cached prediction even when no atom moved. For a measured policy,
+see :ref:`calibrate-ase`.
 
 For ViSNet-LSRM or E2Former-LSR trained with ``fragment_mode: precomputed``,
 supply one integer fragment label per atom in the ASE array ``cluster_ids``
@@ -218,7 +234,7 @@ cutoff on every call. Set the skin to zero to search at each step.
 :code:`attention_mode: auto` retains activations when CUDA memory permits
 and retries by recomputing them on allocation failure. Choose :code:`store`
 for retained activations or :code:`recompute` for the lower-memory path.
-Tauri-S/M CUDA inference with frozen FP32 or mixed-precision weights uses cubic Hermite
+CUDA inference with frozen FP32 or mixed-precision Tauri-S, M or L weights uses cubic Hermite
 tables for at least 256 atoms and at most 16 species. The first layer stores
 attention by element pair. The remaining layers tabulate their radial networks
 and evaluate their environment-dependent angular filters from the current
@@ -228,10 +244,36 @@ atom ordering, molecular charge, spin or checkpoint invalidates the table.
 Set :code:`attention_tables: false` to evaluate the radial networks directly.
 With tables and retained activations, :code:`paired_attention` shares the
 later layers' radial and angular filters between the two directions of each
-neighbor pair on large graphs (at least 190,000 directed edges). Distances
+neighbor pair with 190,000 to :math:`2^{24}-1` directed edges and fewer
+than :math:`2^{23}` atoms. Distances
 and repulsion are evaluated once per pair. Reversing a spherical harmonic
 uses its degree parity. Queries, keys and messages keep their direction. GPU kernels sum messages and their first derivatives by atom.
 Set :code:`paired_attention: false` to use the directed tabulated path.
+
+The tables approximate a smooth radial function :math:`f` on 1,024 intervals
+with spacing :math:`h`. At radius :math:`r=r_i+th` the value and slope are
+
+.. math::
+
+   H(t) &= (2t^3-3t^2+1)f_i + (t^3-2t^2+t)h f'_i\\
+        &\quad+(-2t^3+3t^2)f_{i+1}+(t^3-t^2)h f'_{i+1},\\
+   \frac{dH}{dr}&=\frac{1}{h}\frac{dH}{dt}.
+
+The knots and slopes use the checkpoint's stored Bernstein coefficients.
+Sharing a pair uses :math:`Y_{\ell m}(-\hat r)=(-1)^\ell Y_{\ell m}(\hat r)`.
+For each :math:`\ell=1,\dots,4`, Tauri-L keeps two independent scores and
+Tauri-S and M keep one. Sharing leaves those scores separate.
+For a numerical control, compare the same coordinates with both options
+off, then with tables alone and finally with both options on.
+
+On a V100 with a 23,558-atom nonperiodic DHFR water box, the medians over
+24 moving frames with Tauri-L were 1,243, 676 and 182 ms respectively
+on PyTorch 2.13, and 1,197, 644 and 189 ms on 2.5. The latter two stages
+measure different changes. The first adds interpolation and the second
+also changes the activation storage decision. These are warm calculator
+calls in mixed precision with a **12 Å long-range cutoff** and a 0.4 Å skin.
+Keep the cutoff fixed when comparing results. The short run does not
+establish long-term energy conservation or performance at 100 Å.
 
 The Tauri long-range cutoff is in Å. Mixed precision forms displacements from
 double-precision coordinates. GPU inference tiles the long-range pair sum
@@ -244,7 +286,6 @@ MACE-M/L use directional tensor products and four Gaussian sites per nucleus
 by default. For an isotropic field set :code:`electrostatics_backend: analytic`
 under :code:`Simulation.pretrained`. This changes checkpoint predictions and
 uses the direct pair kernel. See :ref:`polar-rotation-control`.
-Tauri-L uses its eight-head short-range filters and the shared GPU long-range kernel.
 
 The same presets can be attached to ASE directly::
 
@@ -299,7 +340,7 @@ Use ``upstream`` for the CPU comparison. The publisher's
 .. code-block:: bash
 
    name=so3lr-tauri-m-2606
-   args=(--model "$name" --precision float64 --device cpu --steps 0 sample.extxyz)
+   args=(--model "$name" --precision float64 --device cpu --cutoff 100 --steps 0 sample.extxyz)
    JAX_PLATFORMS=cpu enerzyme pretrained --reader .tauri-reader/bin/python record \
      --backend upstream --checkpoint "$name" --output tauri-publisher "${args[@]}"
    enerzyme pretrained record --backend enerzyme --checkpoint weights/tauri.npz \
@@ -330,8 +371,383 @@ budgets here are for small double precision controls. Each case lists
 the two backends, precisions and field choices. When upgrading from the
 older comparison script, record both sides again to capture this metadata.
 
+.. _tauri-cutoff:
+
+Match the Tauri potential before comparing kernels
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``--cutoff`` on both sides. Enerzyme defaults to 100 Å. The
+`Flash calculator <https://github.com/general-molecular-simulations/so3lr/blob/fde6adb21e596b213fa5cd6f0a67216d4ccb164b/so3lr/flash/calculator.py>`_
+at this revision defaults to 12 Å when called directly. The two
+calculations can use exactly the same pairs and produce different
+forces. For :math:`r < r_c` the electrostatic kernel is
+
+.. math::
+
+   v(r) &= \operatorname{erf}(r/\sigma)/r,\qquad \sigma=4\,\mathrm{Å},\\
+   \phi(r) &= v(r)-v(r_c)
+     -[1-S(r;0.45r_c,r_c)]\,v'(r_c)(r-r_c).
+
+The switch :math:`S` falls smoothly from one to zero over the indicated
+interval. For :math:`r\ge r_c` the kernel is zero. The slope correction
+changes forces inside the cutoff. Even the constant shift can affect
+forces through the learned charges :math:`q_i(X)q_j(X)`. Dispersion
+has a separate switch over the last 2 Å.
+
+On the 16-atom anion below, every separation was at most 8.10 Å.
+We varied only :math:`r_c` in Enerzyme FP64 and measured the change in
+energy and in every Cartesian force component.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Tauri 2606
+     - Energy at 100 Å minus energy at 12 Å (eV)
+     - Maximum absolute component difference (eV/Å)
+   * - S
+     - -0.09496
+     - 0.26767
+   * - M
+     - -0.06508
+     - 0.33493
+   * - L
+     - -0.03499
+     - 0.32421
+
+**Check against the Flash equations.** We also ran the
+`publisher engine <https://github.com/general-molecular-simulations/so3lr/blob/fde6adb21e596b213fa5cd6f0a67216d4ccb164b/so3lr/flash/engine.py>`_
+on CPU with the three checked releases in float64 mode. This was an
+adapted numerical control. We interpreted Pallas with JAX 0.6.2,
+translated its memory operations and executed only active writes
+when compacting neighbors. The older interpreter could overwrite an
+active lane with a masked one. We checked the first neighbor list
+against direct distances. This comparison excludes periodic systems
+and provides no evidence about the compiled GPU kernels or their speed.
+
+* At 12 Å the two molecules below gave ten matched geometries per
+  release and molecule, including eight frames from the Enerzyme
+  trajectory. Five more rotations of the anion per release brought
+  the total to 75. Maximum absolute differences were
+  :math:`9.87\times10^{-11}` eV and :math:`3.68\times10^{-8}` eV/Å
+  per force component, rounded up. At 100 Å the initial anion alone
+  agreed within :math:`1.91\times10^{-8}` eV/Å across releases.
+* With both paths integrating independently at 12 Å, eight steps of
+  0.25 fs gave at most :math:`5.75\times10^{-11}` Å difference in any
+  coordinate. This checks a short trajectory only.
+* Within Enerzyme on CPU, compare ``mixed`` and ``float32`` separately
+  to ``float64``. For two fixed poses and those eight independent steps
+  we used 0.1 meV/atom, maximum and RMS force component limits of
+  :math:`10^{-4}` and :math:`10^{-5}` eV/Å, and a position limit of
+  :math:`10^{-5}` Å. Mixed precision passed all six cases. FP32 passed
+  five. On M the two fixed anion poses reached a maximum of
+  :math:`1.0234\times10^{-4}` and RMS of :math:`1.5363\times10^{-5}`
+  eV/Å, although the trajectory alone passed.
+
+.. _polar-md-pair:
+
+Check a converted field on a charged molecule
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 On converted MACE-POLAR M and L, use
 ``--electrostatics-backend analytic`` with the Enerzyme backend to
 measure the effect of changing the electrostatic field. This can
 move predictions relative to the release. The default keeps the
 published displaced-charge evaluation.
+
+We used the original MD17 aspirin frame 0 and the charge −1, spin
+doublet fixture in ``test/fixtures/pretrained_doublet.json``. In each
+case draw velocities from the 300 K Maxwell distribution
+(NumPy ``default_rng(8295)``, restarted for each system), subtract the
+center-of-mass velocity and save one extended XYZ file. Keep the same
+momenta for both implementations. The ``record`` command checks the
+input and one Gaussian displacement (seed 77, 0.003 Å standard deviation
+per coordinate), restores the input geometry, then integrates eight
+velocity Verlet steps with ``--dt 0.25 --steps 8``.
+
+All six default S, M and L comparisons passed on CPU in FP64. The
+largest Cartesian force differences were :math:`1.98\times 10^{-12}`
+eV/Å for the two fixed geometries per molecule and
+:math:`4.09\times 10^{-12}` eV/Å across the trajectories. With the
+analytic field all four M and L comparisons failed the same release
+limits. Individual fixed-geometry force components changed by up to
+:math:`6.11\times 10^{-3}` eV/Å. The :ref:`rotation control
+<polar-rotation-control>` improved at the same time. Test force quality
+against independent labels before selecting a different field. These
+short traces establish neither label accuracy nor long-time stability.
+
+.. _polar-shared-coefficients:
+
+Time the same field on CPU
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A second test holds the displaced-charge evaluation fixed. Load the
+published **MACE-POLAR-1-S, M and L** checkpoints and check the converted
+state before timing. Selecting FP64 for execution is insufficient if the
+constructor first rounded an offset or a Wigner tensor to FP32. Changing
+the default dtype during loading exposed exactly this problem. Restoring
+the stored values reduced the largest difference in Cartesian force
+components from :math:`3.14\times10^{-8}` to
+:math:`1.62\times10^{-12}` eV/Å on the rotated water dimer, the charged
+doublet and the two MD molecules below. This check compares implementations
+at **each** pose. Forces rotated back to the starting pose may still differ
+within the released model.
+
+Keep the checkpoint's coupling tables together with the fitted
+weights. For an output :math:`d`, a cubic term takes the form
+
+.. math::
+
+   f_d(x)=\sum_{pijk} w_p U_{dijkp} x_i x_j x_k .
+
+Changing the sign convention of path :math:`p` must also change the
+sign of :math:`w_p`. In a check of the first product of the L release,
+regenerating the FP32 tables with e3nn 0.5.6 changed the signs of 6 of
+51 vector paths and 7 of 65 degree-two paths relative to the stored
+tables. A state can therefore have the right shapes and still give
+different forces. During construction Enerzyme skips unrequested final
+outputs while preserving the intermediate angular momenta, the order
+of the paths and the stored tables on load.
+
+The same :ref:`symmetric contraction <eq-ir-symmetric>` used in a custom
+recipe can form each lower-order coefficient once and apply the scalar
+attribute at the point of use. To isolate its contribution we also ran
+the converted potential with the original contractions. The first two
+ratios divide each comparator's time by the optimized time. A value
+above one favors the optimized path.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Model
+     - Molecule
+     - Original contractions
+     - Publisher
+     - Peak MiB, publisher / optimized
+   * - S
+     - Aspirin (21)
+     - 1.300
+     - 1.031
+     - 1081 / 1086
+   * - M
+     - Aspirin
+     - 1.547
+     - 0.989
+     - 1615 / 1361
+   * - L
+     - Aspirin
+     - 1.778
+     - 1.081
+     - 2673 / 1778
+   * - S
+     - Buckyball catcher (148)
+     - 1.186
+     - 1.045
+     - 2496 / 1644
+   * - M
+     - Buckyball catcher
+     - 1.572
+     - 1.074
+     - 4366 / 2019
+   * - L
+     - Buckyball catcher
+     - 1.700
+     - 1.111
+     - 9678 / 3015
+
+Use ASE ``calculate`` directly with energy and forces, real-space
+electrostatics, no stress, FP64, one thread and a fresh process per
+model, path and molecule. After a probe call, time two passes over
+frames 0–2 of MD17 aspirin or MD22 buckyball catcher. Each ratio is the
+geometric mean of the two median-time ratios from opposite launch
+orders. Memory is the larger process high-water mark including imports,
+loading and an identical conversion step for every path. Timings exclude
+setup. This short test used a Xeon Platinum 8260, PyTorch
+2.13.0, e3nn 0.4.4 and MACE revision ``1f44a4b3``. M on aspirin lost
+to the publisher in both orders. Retest close results at the intended
+thread count and batch size.
+
+Measure an ASE calculator on the target device
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the same timing entry point for a converted model and a publisher's
+ASE calculator. It requires a CPU or CUDA ``device`` on the calculator.
+This example uses a converted L checkpoint and a file of neutral singlet
+geometries. Run the two calculators in separate processes when comparing
+peak device allocations.
+
+.. code-block:: python
+
+   from ase.io import read
+   from enerzyme.diagnostics import benchmark_ase
+   from enerzyme.tasks.pretrained import pretrained_calculator
+
+   frames = read("poses.extxyz", index=":")
+   for atoms in frames:
+       atoms.info.update(charge=0, multiplicity=1)
+   calc = pretrained_calculator(
+       "mace-polar-1-l", "weights/mace-polar-1-l.pt",
+       device="cuda", default_dtype="float64", grouped_interaction=False,
+   )
+   result = benchmark_ase(calc, frames, rounds=7)
+   print(result["median_ms_per_frame"], result["peak_allocated_GiB"])
+
+Each timed round calls ``calculate`` on every frame. It includes the
+neighbor construction and result transfer. The first frame and the
+checks for finite energies and forces are outside these rounds. A missing
+calculator setting is reported as ``None``. Check energy, forces and any
+charge observables against the publisher on the same frames before
+interpreting the times. Finite values alone can hide a conversion error.
+
+For repeated evaluations, try the :ref:`frozen symmetric product
+<recipe-symmetric-cubic>` on the same converted FP64 calculator.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.recipe import prepare_frozen_products
+
+   tables = prepare_frozen_products(calc.model)
+   print(sum(tables.values()) / 2**20, "MiB in product tables")
+   prepared = benchmark_ase(calc, frames, rounds=7)
+
+Changing atom counts or neighbor lists does not require rebuilding
+these tables. Compare the paired frames with the unprepared run and
+include the one-time preparation cost in short trajectories.
+
+We ran each calculator in a fresh process on a V100, then repeated the
+three runs in reverse order. The publisher used MACE 0.3.18. All arms
+used PyTorch 2.13.0, ASE 3.27.0, e3nn 0.4.4, FP64 and real-space
+electrostatics. For each system, warm up on the three consecutive
+geometries and take the median over seven rounds. The ratios divide
+the reference time by the time with shared lower-order coefficients,
+then take the geometric mean over the two process orders. These runs
+used the ordinary converted calculator without the optional frozen tables.
+
+.. list-table:: Energy and force time ratios for the public MACE-POLAR-1 releases
+   :header-rows: 1
+
+   * - System
+     - Atoms
+     - Publisher / shared (S / M / L)
+     - Sharing disabled / shared (S / M / L)
+     - L peak MiB, publisher / shared
+   * - Aspirin
+     - 21
+     - 1.521 / 1.046 / 0.935
+     - 1.003 / 1.068 / 1.062
+     - 1,633 / 748
+   * - Ala
+     - 42
+     - 1.469 / 1.078 / 1.089
+     - 0.993 / 1.135 / 1.351
+     - 2,691 / 1,078
+   * - Buckyball catcher
+     - 148
+     - 1.118 / 1.086 / 1.162
+     - 1.048 / 1.401 / 1.637
+     - 8,122 / 1,502
+   * - Double-walled nanotube
+     - 370
+     - 1.340 / 1.200 / 1.195
+     - 1.116 / 1.472 / 1.672
+     - 20,673 / 2,342
+   * - HcgC
+     - 545
+     - 1.615 / 1.315 / OOM
+     - 1.125 / 1.507 / 1.698
+     - OOM / 2,216
+
+The L model was slower on aspirin in both orders. At 545 atoms the
+publisher ran out of memory twice for L, so only the within-port
+comparison has a ratio. Peaks include all live PyTorch allocations
+in the calculator process. On the matched frames, including two small
+rotation controls, the maximum absolute differences were below
+:math:`2.28\times10^{-13}` eV/atom, :math:`2.48\times10^{-11}` eV/Å
+per force component and :math:`2.13\times10^{-13}` elementary charges.
+These timings cover a single GPU family. Measure on the target device
+and include setup when comparing short trajectories.
+
+Combine frozen products with receiver sums
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On the same frozen calculator, also try summing the contributions of
+adjacent edges that have the same receiver. Keep the context active
+during the whole measurement.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
+
+   with channel_product_kernels("segmented") as counts:
+       combined = benchmark_ase(calc, frames, rounds=7)
+   print(counts["executed"], "of", counts["attempts"], "products ran")
+   print(combined["median_ms_per_frame"])
+
+Compare four paths on the same frames. Measure ordinary execution and
+receiver sums alone before calling ``prepare_frozen_products``. Then time
+the prepared model with and without receiver sums. For peak memory and
+startup use a fresh process per path.
+
+Can a short trajectory recover setup?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Measure every call in a new process. Multiplying a warm median by the
+number of frames can miss a later compilation when an edge count crosses
+a size boundary. In the 148-atom catcher the first such events occurred
+at frames 5 and 12 (zero based). In the nanotube one occurred at frame 1.
+
+Each entry below uses 24 consecutive geometries, the public weights
+evaluated in FP64 on V100 and two opposite launch orders. Each process
+serves one system, one model size and one implementation with separate
+CUDA, Triton, Inductor and extension caches. Both calculate energies, forces and
+charges and include ASE neighbor construction and transfers. The
+combined path uses 64-receiver tiles, segmented sums and prepared
+frozen products. Each ratio divides publisher time by combined time
+and takes the lower of the two orders. The first ratio column compares
+medians of calls 2–24. The total includes measured calculator loading,
+preparation and all 24 calls. Both exclude imports, weight conversion
+and the integrator. Peak allocated memory includes resident tensors.
+
+.. list-table:: Public MACE-POLAR-1 on three molecular systems
+   :header-rows: 1
+
+   * - System
+     - Calls 2–24, S / M / L
+     - Total, S / M / L
+     - L peak MiB, publisher / combined
+   * - Aspirin
+     - 1.485 / 1.152 / 1.106
+     - 0.563 / 0.601 / 0.601
+     - 1,633 / 375
+   * - Buckyball catcher
+     - 1.047 / 1.198 / 1.806
+     - 0.552 / 0.540 / 0.726
+     - 8,147 / 654
+   * - Double-walled nanotube
+     - 1.442 / 1.632 / 2.599
+     - 0.661 / 0.730 / 1.188
+     - 20,726 / 1,050
+
+Only L on the nanotube recovered setup within these 24 calls in both
+orders. Across 36 processes and 864 observations the largest component
+differences between implementations were below
+:math:`3.47\times10^{-13}` eV/atom, :math:`9.87\times10^{-12}` eV/Å
+and :math:`1.40\times10^{-13}` elementary charges.
+
+In the segmented kernel, edge and atom counts only bound loops and
+index checks. Reusing code across those sizes reduced total time on
+catcher and tube by factors of 1.13–1.43 relative to the earlier
+combined implementation in two separate runs. The change had no
+clear effect on aspirin. It did not consistently improve warm timing.
+A separate warm ablation with three geometries per system gave
+publisher / combined ratios up to 2.544 (geometric mean across orders).
+Adding frozen products to segmented sums alone beat repeat variation
+in four of nine cases in both orders. For L the tables retained
+35.55 MiB but preparation used up to 84.52 additional MiB. A table
+size limit only bounds stored tables.
+
+One construction can reuse repeated e3nn programs while giving each
+layer independent parameters, buffers and initialization draws. In two
+separate runs, median calculator load times for S, M and L went from
+2.18, 4.07 and 6.08 seconds to 1.41, 2.55 and 3.91 seconds. These
+measurements used e3nn 0.4.4. Other code generation settings can disable
+reuse. Check the actual startup cost on each installation.

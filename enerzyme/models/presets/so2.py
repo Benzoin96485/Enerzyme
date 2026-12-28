@@ -391,6 +391,7 @@ def equiformer_v3(
     use_fused_grid: bool = False,
     use_cartesian: bool = False,
     use_fused_edges: bool = False,
+    edge_sign: int = 1,
 ) -> ComposableCore:
     """Optionally fuse attention grid products and local-frame edge operations."""
     from ..equiformer_v3.defaults import _as_resolution_list
@@ -476,7 +477,7 @@ def equiformer_v3(
             )
         )
 
-    if use_fused_grid and attn_activation == "sep-merge_gates2_swiglu":
+    if use_fused_grid and attn_activation in ("sep-merge_gates2_swiglu", "sep-merge_gates2_swiglu_mem"):
         for block in blocks:
             block.ga.act.optimize_grid = True
             block.ga.act.packed_orders = bool(use_fused_edges)
@@ -490,10 +491,12 @@ def equiformer_v3(
     norm = get_normalization_layer(
         norm_type, lmax=lmax, num_channels=sphere_channels
     )
+    embed = FusedChannelEmbed(sphere_proj, lmax, so3_rotation, edge_degree_embedding, envelope_func,
+                              edge_sign=edge_sign)
     return ComposableCore(
-        FusedChannelEmbed(sphere_proj, lmax, so3_rotation, edge_degree_embedding, envelope_func),
+        embed,
         [FnBlock(block, fused_attention) for block in blocks], SphereHead(norm),
-        GraphRequires(rotations=(RotationRequest(lmax, so3_rotation, mmax, -1, "edge_rot_mat"),),
+        GraphRequires(rotations=(embed.frame,),
                       distances=False, optional_cutoff_values=False, fields=("Za",),
                       optional_fields=("edge_rot_mat", "batch_seg", "edge_envelope_weight")
                       + (("N",) if drop_path_rate > 0 else ()),

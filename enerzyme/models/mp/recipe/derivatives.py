@@ -6,8 +6,9 @@ grid nodes. A derivative audit must visit the actual operands of those nodes.
 """
 
 from fractions import Fraction
-from math import inf, nextafter
+from math import inf
 
+from ....certification._dyadic import upper_float
 from .contracts import grid_operand, node_contract
 from .dependencies import dependencies, paths, trace
 from .symmetry import ACTIONS
@@ -26,9 +27,7 @@ def softmax_shift_bound(epsilon, *, mass_lower):
         return 0.0  # On the defined branch the shift cancels.
     eps = Fraction(epsilon)
     mass = max(eps, Fraction(mass_lower))
-    bound = eps*mass / (eps + mass)**2
-    value = float(bound)
-    return nextafter(value, inf) if value < bound else value
+    return upper_float(eps*mass / (eps + mass)**2)
 
 
 def maximum_response(node):
@@ -102,6 +101,21 @@ def _live(values, roots):
     return sorted(paths(values, roots))
 
 
+def _scalar_cusp(key, node, values):
+    """Find absolute values in the packed input, before any output offset."""
+    options = node.get("literal") or {}
+    if node["operation"] != "irreps_norm" or options.get("smoothing"):
+        return
+    from e3nn import o3
+
+    source, = node["inputs"]
+    layout = o3.Irreps(values[source]["port"]["irrep"].removeprefix("irreps:"))
+    spans = [[s.start, s.stop] for (m, ir), s in zip(layout, layout.slices(), strict=True) if m and ir.l == 0]
+    if spans:
+        return dict(value=key, location=node["location"], source=source, operation=node["operation"],
+                    input_slices=spans, threshold=-options.get("component_shift", 0.0))
+
+
 def analyze_derivatives(report):
     """Separate final wiring, source reverse-mode covariance and true gradients."""
     outputs = report["outputs"]
@@ -131,6 +145,12 @@ def analyze_derivatives(report):
     result["force_binding"] = "certified"
     successor = paths(values, [energy])
     live = sorted(successor)
+    fixed = sorted(k for k in report.get("embedding_inputs", {}) if f"input.{k}" in live)
+    if fixed:
+        result["assumptions"].append(
+            f"Partial derivatives at fixed {', '.join(fixed)}. If these inputs depend on coordinates or strain, "
+            "their chain-rule terms are outside this contract."
+        )
     result["energy_inputs_checked"] = len(live)
     flow = dependencies(values, successor)
     pullback = paths(flow, [energy], through="data")
@@ -145,7 +165,10 @@ def analyze_derivatives(report):
             result["fp32_reductions"].append(key)
         if "axial" in flow[key]["branch_conditions"]:
             result["continuity"].setdefault("axial_cusps", []).append(key)
-        if flow[key]["branch_conditions"] or flow[key]["domain_conditions"]:
+        cusp = result["coordinate_activity"][key] == "tracked" and _scalar_cusp(key, node, values)
+        if cusp:
+            result["continuity"].setdefault("scalar_cusps", []).append(cusp)
+        if cusp or flow[key]["branch_conditions"] or flow[key]["domain_conditions"]:
             result["continuity"]["sites"].append(key)
         issue = _contract(node, live_spin=live_spin)
         # A detached response used only to choose a branch cannot enter
@@ -162,6 +185,11 @@ def analyze_derivatives(report):
         result["assumptions"].append(
             "Exclude zero axial projections at unsmoothed absolute values unless the composite "
             "derivative there exists and agrees with the selected pullback. Check planar geometries."
+        )
+    if result["continuity"].get("scalar_cusps"):
+        result["assumptions"].append(
+            "Check unsmoothed scalar lengths where the shifted input crosses zero. "
+            "A sign change can alter forces even on a fixed graph unless the composite cancels it."
         )
     kinds = {issue["kind"] for issue in problems}
     if not kinds:

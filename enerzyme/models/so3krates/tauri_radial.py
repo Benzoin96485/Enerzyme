@@ -4,11 +4,15 @@ import triton
 import triton.language as tl
 from torch.autograd.function import once_differentiable
 
+from ..mp.ops.triton_support import resolve_neg
+
 
 @triton.jit
 def _hermite(R, C, OTHER, OUT, N, SPACING: tl.constexpr, K: tl.constexpr, D: tl.constexpr,
              S0: tl.constexpr, S1: tl.constexpr, BACKWARD: tl.constexpr, ROWS: tl.constexpr):
-    rows = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+    # Two width-256 filters can span over 2**31 elements. Gradients
+    # may have a larger leading stride than the contiguous output.
+    rows = (tl.program_id(0) * ROWS + tl.arange(0, ROWS)).to(tl.int64)
     channels = tl.arange(0, D)
     valid = rows < N
     u = tl.load(R + rows, valid, 0.0) / SPACING
@@ -19,7 +23,7 @@ def _hermite(R, C, OTHER, OUT, N, SPACING: tl.constexpr, K: tl.constexpr, D: tl.
     c2 = tl.load(base + 2 * D)
     c3 = tl.load(base + 3 * D)
     if BACKWARD:
-        grad = tl.load(OTHER + rows[:, None] * S0 + channels[None, :] * S1, valid[:, None], 0.)
+        grad = tl.load(OTHER + rows[:, None] * S0 + channels[None, :].to(tl.int64) * S1, valid[:, None], 0.)
         derivative = (c1 + t * (2 * c2 + t * (3 * c3))) / SPACING
         tl.store(OUT + rows, tl.sum(grad * derivative, axis=1), valid)
     else:
@@ -30,7 +34,7 @@ def _hermite(R, C, OTHER, OUT, N, SPACING: tl.constexpr, K: tl.constexpr, D: tl.
 class RadialFilters(torch.autograd.Function):
     @staticmethod
     def forward(ctx, radius, table, spacing):
-        radius = radius.contiguous()
+        radius, table = resolve_neg(radius, table, contiguous=True)
         n = radius.numel()
         grid, _, channels = table.shape
         out = radius.new_empty((n, channels))
@@ -44,11 +48,12 @@ class RadialFilters(torch.autograd.Function):
     @staticmethod
     @once_differentiable
     def backward(ctx, grad):
-        radius, table = ctx.saved_tensors
+        radius, table = resolve_neg(*ctx.saved_tensors, contiguous=True)
         n = radius.numel()
         out = torch.empty_like(radius)
         grid, _, channels = table.shape
         if n:
+            grad = grad.resolve_neg()
             _hermite[(triton.cdiv(n, 16),)](radius, table, grad, out, n, ctx.spacing, grid, channels,
                                             grad.stride(0), grad.stride(1), True, 16)
         return out, None, None

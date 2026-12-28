@@ -3,6 +3,8 @@ import torch
 import triton
 import triton.language as tl
 
+from ..mp.ops.triton_support import resolve_neg
+
 
 @triton.jit
 def _degree(w, env, dst, dist, pair, table, node, dw, de, dr, intervals: tl.constexpr,
@@ -54,6 +56,7 @@ def _degree(w, env, dst, dist, pair, table, node, dw, de, dr, intervals: tl.cons
 class DegreeScatter(torch.autograd.Function):
     @staticmethod
     def forward(ctx, w, env, dst, distance, pair, table, nodes):
+        w, env, dst, distance, pair, table = resolve_neg(w, env, dst, distance, pair, table, contiguous=True)
         out = w.new_zeros(nodes, 9, 128)
         with torch.cuda.device(w.device):
             _degree[(triton.cdiv(len(dst), 4),)](w, env, dst, distance, pair, table, out, w, env, distance,
@@ -64,10 +67,10 @@ class DegreeScatter(torch.autograd.Function):
     @staticmethod
     @torch.autograd.function.once_differentiable
     def backward(ctx, grad):
-        w, env, dst, distance, pair, table = ctx.saved_tensors
+        w, env, dst, distance, pair, table = resolve_neg(*ctx.saved_tensors, contiguous=True)
         dw = torch.zeros_like(w)
         de, dr = (torch.empty_like(v) for v in (env, distance))
         with torch.cuda.device(w.device):
-            _degree[(triton.cdiv(len(dst), 4),)](w, env, dst, distance, pair, table, grad.contiguous(),
+            _degree[(triton.cdiv(len(dst), 4),)](w, env, dst, distance, pair, table, grad.resolve_neg().contiguous(),
                                                 dw, de, dr, table.shape[1], True, len(dst), 4)
         return dw, de, None, dr, None, None, None

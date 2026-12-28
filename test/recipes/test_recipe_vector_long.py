@@ -159,6 +159,9 @@ def test_bound_fragment_inference_prepares_discrete_contacts():
     # Only the bound preset requests a joint coordinate VJP at inference.
     assert _prepare_radius_graph(native.eval(), batch)[1] is None
     _, topology = _prepare_radius_graph(model.eval(), batch)
+    if hasattr(topology, "root"):
+        assert topology.root["lsrm_fragment_count"] == int(topology.root[FragmentTopology.force_cache_key].ids.max()) + 1
+        topology = topology.root[FragmentTopology.force_cache_key]
     assert isinstance(topology, FragmentTopology)
     assert topology.ids.numel() == len(batch["Za"]) and topology.edges.numel()
 

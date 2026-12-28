@@ -336,6 +336,8 @@ def rotations(args):
         ref = json.loads(args.reference.read_text())
         if not isinstance(ref, dict) or ref.get("model") != args.model:
             raise ValueError("Compare the same public model on both paths.")
+        if args.model.startswith("so3lr") and ref.get("lr_cutoff") != args.cutoff:
+            raise ValueError("Compare Tauri rotations at the same long-range cutoff (--cutoff).")
     result = measure_ase_rotations(calculator(args), atoms, args.rotations, seed=args.seed, reference=ref)
     result.update(model=args.model, backend=args.backend, precision=args.precision, device=args.device,
                   field=args.electrostatics_backend or "default", frame=args.frame,
@@ -371,7 +373,8 @@ def _model_options(p, releases, *, sample=False):
     p.add_argument("--electrostatics-backend", choices=("analytic", "displaced"))
     p.add_argument("--device", default="cpu" if sample else "cuda")
     p.add_argument("--precision", required=not sample, choices=("float32", "float64", "mixed"), default="float64")
-    p.add_argument("--cutoff", type=float, default=100.0)
+    p.add_argument("--cutoff", type=float, default=100.0,
+                   help="Tauri long-range cutoff in angstrom. Use the same value on both paths (default 100).")
     p.add_argument("--block", type=int, default=128)
     p.add_argument("--frame", type=int, default=0, help="zero-based input frame (default 0)")
     p.add_argument("--output", type=Path, required=True)

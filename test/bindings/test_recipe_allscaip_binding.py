@@ -90,6 +90,29 @@ def test_bound_and_standalone_slots(options):
             assert torch.equal(final, torch.get_rng_state())
 
 
+def _invariant_cuda_backend():
+    from torch._functorch import config as autograd_config
+    from torch._inductor import config
+
+    if hasattr(config, "force_pointwise_cat") and hasattr(autograd_config, "force_non_lazy_backward_lowering"):
+        return "inductor"
+    return "aot_eager"
+
+
+def test_invariant_slots_only_override_joint_cuda_fp32_inference():
+    from enerzyme.models.layers.compiled_grad import force_backend_for
+
+    native, bound = _pair(num_layers=1, equivariant_mode=True)
+    expected = None if _invariant_cuda_backend() == "inductor" else "aot_eager"
+    assert force_backend_for(bound, "cuda", torch.float32, training=False) == expected
+    assert force_backend_for(bound, "cpu", torch.float32, training=False) is None
+    assert force_backend_for(bound, "cuda", torch.float64, training=False) is None
+    assert force_backend_for(bound, "cuda", torch.float32, training=True) is None
+    assert force_backend_for(native, "cuda", torch.float32, training=False) is None
+    bound._joint_cuda_force_inference = False
+    assert force_backend_for(bound, "cuda", torch.float32, training=False) is None
+
+
 def test_slot_projection_replay_and_hooks():
     native, bound = _pair(num_layers=2)
     data = _batch([6, 2, 1])
@@ -131,7 +154,7 @@ def test_prepared_graph_and_isolated_atom(equivariant):
         torch.compiler.reset()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA Inductor coordinate derivatives")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA compiled coordinate derivatives")
 def test_invariant_slots_return_the_energy_gradient_on_cuda():
     # The joint VJP can differ from a subsequent backward through the same
     # energy. Exercise the electronic branches and compare both with eager.
@@ -144,6 +167,7 @@ def test_invariant_slots_return_the_energy_gradient_on_cuda():
             block_backend="recipe", activate_zero_matrices=0.04, probe_charge_spin=True,
             core_params=dict(num_layers=1, equivariant_mode=True, equivariant_tp_hidden=5, equivariant_tp_mul=3),
         )
+        assert actual["backend"] == _invariant_cuda_backend()
         assert actual["projection_graphs"]
         assert not actual["changed_gradient_participation"]
         assert not actual["outside_tolerance"], actual["errors"]

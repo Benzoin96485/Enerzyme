@@ -14,24 +14,57 @@ PAIR = dict(Za=[1, 1], Ra=[[0., 0., 0.], [.76, .04, 0.]])
 SETTINGS = dict(method="sampled", pairs=1, init_seed=105, dtype=torch.double)
 
 
+def test_fixed_graph_files_separate_labels_but_do_not_relax_python_inputs(tmp_path):
+    import numpy as np
+
+    from enerzyme.certification.frames import frames
+    from enerzyme.certification.inputs import molecular_graph
+
+    sample = dict(PAIR, E=1., Fa=[[1., 0., 0.], [-1., 0., 0.]])
+    path = tmp_path / "poses.jsonl"
+    path.write_text(json.dumps(sample) + "\n")
+    array = path.with_suffix(".npz")
+    np.savez(array, z=PAIR["Za"], R=[PAIR["Ra"]], E=[[1.]], F=[sample["Fa"]])
+    model = load_model("schnet", init_seed=105, dtype=torch.double)
+    expected = certify(model, PAIR, method="sampled", pairs=1)
+    for dataset in (path, array):
+        report, = certify_frames(model, dataset, method="sampled", pairs=1)
+        assert report.metadata["graph_sha256"] == expected.metadata["graph_sha256"]
+    with pytest.raises(ValueError, match="unsupported input"):
+        list(certify_frames(model, [sample], method="sampled", pairs=1))
+    for field, changed, match in (("E", [1., 2.], "E label"), ("Fa", [[1., 0., 0.]], "Fa label"),
+                                  ("Fa", [[float("nan")]*3]*2, "finite"), ("Dij", [1., 1.], "unsupported input")):
+        path.write_text(json.dumps({**sample, field: changed}))
+        with pytest.raises(ValueError, match=match):
+            molecular_graph(next(frames(path, [0], False))[1])
+    np.savez(array, z=PAIR["Za"], R=[PAIR["Ra"]], cell=np.eye(3))
+    with pytest.raises(ValueError, match="graph_radius"):
+        next(frames(array, [0], False))
+
+
 def test_one_build_reuse_and_report_recovery(tmp_path, monkeypatch):
-    from enerzyme.certification import frames
+    from enerzyme.certification import api, frames
 
     path = tmp_path / "trace.jsonl"
     model = load_model("schnet", init_seed=105)
     settings = dict(model=model, method="sampled", pairs=2, output=path)
     first, = certify_frames(dataset=[WATER], **settings)
     assert first.metadata["frame"] == 0
+    digest = api.model_digest(model)
+    assert first.metadata["tensors_sha256"] == digest
     prefix = path.read_bytes()
     calls = []
+    evaluate = frames._evaluate
 
-    def counted(model, data, **options):
+    def counted(model, data, *args, **options):
         calls.append(data)
-        return certify(model, data, **options)
+        return evaluate(model, data, *args, **options)
 
-    monkeypatch.setattr(frames, "certify", counted)
+    monkeypatch.setattr(frames, "_evaluate", counted)
+    monkeypatch.setattr(api, "model_digest", lambda _: pytest.fail("metadata rehashed the checked model"))
     reports = list(certify_frames(dataset=iter([WATER, PAIR]), resume=True, **settings))
     assert calls == [PAIR] and first.to_json() == reports[0].to_json()
+    assert reports[1].metadata["tensors_sha256"] == digest
     assert [r.metadata["frame"] for r in reports] == [0, 1]
     assert path.read_bytes().startswith(prefix)
     complete = path.read_bytes()
@@ -74,6 +107,26 @@ def test_checkpoint_edits_between_frames_do_not_enter_an_earlier_run(tmp_path, r
     assert len(path.read_text().splitlines()) == 1
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_journal_rechecks_the_model_after_graph_conversion(tmp_path, resume):
+    model = load_model("schnet", init_seed=105)
+    path = tmp_path / "frames.jsonl"
+    settings = dict(method="sampled", pairs=1, output=path)
+    if resume:
+        list(certify_frames(model, [PAIR], **settings))
+
+    class Edited(dict):
+        def __getitem__(self, key):
+            if key == "Ra":
+                next(model.parameters()).detach().add_(1.)
+            return super().__getitem__(key)
+
+    prefix = path.read_bytes() if resume else b""
+    with pytest.raises(ValueError, match="changed during"):
+        list(certify_frames(model, [Edited(PAIR)], resume=resume, **settings))
+    assert path.read_bytes() == prefix
+
+
 def test_interrupted_run_and_incomplete_or_edited_record(tmp_path):
     path = tmp_path / "report.jsonl"
 
@@ -106,8 +159,10 @@ def test_options_checked_before_journal_creation_and_runtime_checked_on_resume(t
         list(certify_frames("schnet", [PAIR], output=path, resume=True, **SETTINGS))
 
 
-@pytest.mark.parametrize("metadata", ["spin=0", "spin=2.5", "spin=T", "spin=2 multiplicity=1"])
-def test_extxyz_spin_is_a_unique_positive_multiplicity(tmp_path, metadata):
+@pytest.mark.parametrize("metadata", [
+    "spin=0", "spin=2.5", "spin=T", "spin=2 multiplicity=1", "Q=1", "S=1", "charge=0 Q=1",
+])
+def test_extxyz_rejects_ambiguous_electronic_state(tmp_path, metadata):
     from enerzyme.certification.frames import frames
 
     path = tmp_path / "trimer.extxyz"
@@ -116,9 +171,33 @@ def test_extxyz_spin_is_a_unique_positive_multiplicity(tmp_path, metadata):
         path.write_text(f"2\n{info}\nH 0 0 0\nH 0.7 0 0\n")
         return next(frames(path, None, False))[1]
 
-    assert read("spin=3 multiplicity=3")["S"] == 2
+    state = read("charge=1 spin=3 multiplicity=3")
+    assert (state["Q"], state["S"]) == (1, 2)
     with pytest.raises(ValueError, match="multiplicity"):
         read(metadata)
+
+
+def test_extxyz_preserves_voigt_and_full_stress_on_each_frame(tmp_path):
+    import numpy as np
+    from ase import Atoms
+    from ase.calculators.singlepoint import SinglePointCalculator
+    from ase.io import write
+    from enerzyme.certification.frames import frames
+
+    path = tmp_path / "cells.extxyz"
+    atoms = Atoms("H2", positions=PAIR["Ra"], cell=[16] * 3, pbc=True)
+    atoms.calc = SinglePointCalculator(atoms, energy=2., stress=np.arange(6.))
+    write(path, atoms)
+    # Extended XYZ writes matrices in column-major order. Stress can be the only label.
+    cell = 'Lattice="16 0 0 0 16 0 0 0 16"'
+    with path.open("a") as stream:
+        stream.write(f'2\n{cell} stress="1 4 7 2 5 8 3 6 9"\nH 0 0 0\nH 1 0 0\n')
+        stream.write(f'2\n{cell}\nH 0 0 0\nH 1 0 0\n')
+    first, second, third = (g for _, g in frames(path, None, True, with_labels=True, graph_radius=5., stress=True))
+    assert first["E"] == 2.
+    np.testing.assert_array_equal(first["stress"], [[0, 5, 4], [5, 1, 3], [4, 3, 2]])
+    np.testing.assert_array_equal(second["stress"], np.arange(1, 10).reshape(3, 3))
+    assert "stress" not in third
 
 
 def test_frame_selection_is_streaming_and_follows_input_order():
@@ -176,8 +255,11 @@ def test_cli_risk_exit_and_resume(tmp_path, monkeypatch, capsys):
     assert result["evidence"]["frame_pairs"] == 5 and "mean risk" in result["scope"]
     assert run(*test, "--pairs", "1") == 1
     sampled = ["--method", "sampled", "--pairs", "1", "--output", str(output)]
+    capsys.readouterr()
     assert run(*sampled) == 0
-    assert run(*sampled, "--resume", "--all-frames") == 0
+    assert not capsys.readouterr().out
+    assert run(*sampled, "--resume", "--all-frames", "--json") == 0
+    assert capsys.readouterr().out == output.read_text()
     assert len(output.read_text().splitlines()) == 2
     for invalid in ([*test, "--require-pass"], [*test, "--resume"], [*sampled, "--joint-frames"],
                     [*sampled, "--require-statistical-pass"], [*test[:5], "--frame-sampling", "uniform"]):

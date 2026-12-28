@@ -14,11 +14,12 @@ import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
 from ..mp.basis.envelope import polynomial_envelope
-from ..mp.ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ..mp.nn.guards import recompute_grad
+from ..mp.ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, toolchain_unavailable
 from ._zbl import _native
 
 
-@triton.jit
+@triton.jit(debug=True)
 def _screened_pair(Z, P, D, E, RECEIVER, SENDER, S, C, B, G, Y, DP, DD, DE, PARTIAL,
                    PP, PD, PE, PS, PC, PB, n, edges, kehalf, fixed_scale, exponent,
                    COVALENT: tl.constexpr, ORDER: tl.constexpr, BLOCK: tl.constexpr):
@@ -171,6 +172,7 @@ def _screened_pair(Z, P, D, E, RECEIVER, SENDER, S, C, B, G, Y, DP, DD, DE, PART
 
 
 def _evaluate(inputs, settings, order, probes=None):
+    inputs = resolve_neg(*inputs, contiguous=True)
     z, p, d, env, i, j, s, c, b, grad = inputs
     half, fixed_scale, exponent = settings
     covalent = exponent is not None
@@ -188,11 +190,11 @@ def _evaluate(inputs, settings, order, probes=None):
     if probes is None:
         probes = (None,) * 6
     else:
-        probes = tuple(t.contiguous() if t is not None else None for t in probes)
+        probes = resolve_neg(*probes, contiguous=True)
     with torch.cuda.device(z.device):
         _screened_pair[(groups,)](
             *inputs, y, dp, dd, de, partial, *probes, z.numel(), d.numel(),
-            half, fixed_scale, float(exponent or 0), covalent, order, block, debug=True, enable_fp_fusion=False,
+            half, fixed_scale, float(exponent or 0), covalent, order, block, enable_fp_fusion=False,
         )
     if partial is not None:
         # Avoid contended global atomics on the nine shared scalar parameters.
@@ -201,25 +203,34 @@ def _evaluate(inputs, settings, order, probes=None):
     return y, (dp, dd, de, ds, dc, db)
 
 
-def _higher_derivatives(inputs, settings, probes):
-    """Replay only the local expression when a derivative beyond two is requested."""
+def _higher_derivatives(inputs, settings, probes=None):
+    """Replay the same local expression for tensor-only VJPs and higher derivatives."""
     half, fixed_scale, exponent = settings
-    # Independent copies separate D from an external cutoff that depends on D,
-    # while clone keeps both connected to the original computation graph.
+    keep = torch.is_grad_enabled()
     fields = list(inputs)
-    slots = [k for k, probe in zip((1, 2, 3, 6, 7, 8), probes) if probe is not None]
-    for k in (*slots, 9):
-        fields[k] = fields[k].clone().requires_grad_(True)
-    z, p, d, env, i, j, scale, c, b, grad = fields
-    if exponent is not None:
-        env = polynomial_envelope(d, (env[i] + env[j]).clamp_min(1e-6), exponent)
-    y = _native(z, p, d, env, i, j, fixed_scale if scale is None else scale, c, b, half, exponent is not None)
-    leaves = [fields[k] for k in slots]
-    first = torch.autograd.grad(y, leaves, grad, create_graph=True)
-    active = [probe for probe in probes if probe is not None]
-    second = torch.autograd.grad(first, [*leaves, grad], active, create_graph=True, allow_unused=True)
+    positions = (1, 2, 3, 6, 7, 8)
+    if probes is None:
+        slots = [k for k in positions if fields[k] is not None and fields[k].requires_grad]
+    else:
+        slots = [k for k, probe in zip(positions, probes) if probe is not None]
+    with recompute_grad():
+        # Keep distance and an external envelope separate even if one depends
+        # on the other. The incoming seed is a derivative target only at order 2.
+        for k in (slots if probes is None else [*slots, 9]):
+            fields[k] = fields[k].view_as(fields[k]).requires_grad_(True)
+        z, p, d, env, i, j, scale, c, b, grad = fields
+        i, j = resolve_neg(i, j)
+        if exponent is not None:
+            env = polynomial_envelope(d, (env[i] + env[j]).clamp_min(1e-6), exponent)
+        y = _native(z, p, d, env, i, j, fixed_scale if scale is None else scale, c, b, half, exponent is not None)
+        leaves = [fields[k] for k in slots]
+        values = torch.autograd.grad(y, leaves, grad, create_graph=keep or probes is not None)
+        if probes is not None:
+            active = [probe for probe in probes if probe is not None]
+            values = torch.autograd.grad(values, [*leaves, grad], active, create_graph=keep, allow_unused=True)
+            slots.append(9)
     result = [None] * len(inputs)
-    for k, value in zip((*slots, 9), second):
+    for k, value in zip(slots, values):
         result[k] = value
     return (None, *result)
 
@@ -233,9 +244,10 @@ class _Pullback(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, *probes):
-        if torch.is_grad_enabled():
-            return _higher_derivatives(ctx.saved_tensors, ctx.settings, probes)
-        dg, (dp, dd, de, ds, dc, db) = _evaluate(ctx.saved_tensors, ctx.settings, 2, probes)
+        saved = ctx.saved_tensors
+        if torch.is_grad_enabled() or requires_tensor_path(*saved, *probes):
+            return _higher_derivatives(saved, ctx.settings, probes)
+        dg, (dp, dd, de, ds, dc, db) = _evaluate(saved, ctx.settings, 2, probes)
         return None, None, dp, dd, de, None, None, ds, dc, db, dg
 
 
@@ -248,7 +260,10 @@ class _ZBL(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
-        dp, dd, de, ds, dc, db = _Pullback.apply(ctx.settings, *ctx.saved_tensors, grad.contiguous())
+        saved = ctx.saved_tensors
+        if requires_tensor_path(*saved, grad):
+            return _higher_derivatives((*saved, grad), ctx.settings)[:-1]
+        dp, dd, de, ds, dc, db = _Pullback.apply(ctx.settings, *saved, grad)
         return None, None, dp, dd, de, None, None, ds, dc, db
 
 
@@ -259,12 +274,12 @@ def fused(z, p, d, env, i, j, scale, c, b, kehalf, exponent):
     covalent = exponent is not None
     if (torch.version.cuda is None or torch.is_autocast_enabled()
             or not isinstance(env, torch.Tensor) or not isinstance(kehalf, (float, int))
-            or torch.are_deterministic_algorithms_enabled() or torch._C._are_functorch_transforms_active()
+            or torch.are_deterministic_algorithms_enabled()
             or getattr(torch.autograd.forward_ad, "_current_level", 0) >= 0):
         return None
     fixed = not isinstance(scale, torch.Tensor)
     floating = (z, p, d, env, c, b) if fixed else (z, p, d, env, c, b, scale)
-    if (z.requires_grad or z.ndim != 1 or p.shape != z.shape or not z.numel()
+    if (requires_tensor_path(*floating, i, j) or z.requires_grad or z.ndim != 1 or p.shape != z.shape or not z.numel()
             or d.ndim != 1 or not d.numel() or env.shape != (z.shape if covalent else d.shape)
             or (covalent and (env.requires_grad or exponent not in (5, 6)))
             or c.shape != (4,) or b.shape != (4,)

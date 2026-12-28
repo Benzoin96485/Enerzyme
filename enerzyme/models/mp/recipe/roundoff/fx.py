@@ -13,7 +13,7 @@ from .groups import (cosine_guard, empty_maximum, maximum_comparisons, maximum_m
 from .layout import Layout, _argmin, _extremum, _fresh_storage, sorted_padding
 from .scales import RowScales
 from .spatial import convolution, global_average, group_norm
-from .trace import _node_format
+from .trace import _node_format, _stored_attribute
 
 
 def _masked_log_sums(nodes, mutated):
@@ -56,7 +56,9 @@ def _periodic_uses(angle, mutated):
         for user in value.users:
             if user.target in (aten.cos.default, aten.sin.default, aten.new_zeros.default):
                 continue
-            if user.target == aten.unsqueeze.default:
+            # Packing does not combine angles. Check every consumer of
+            # the entire result, including other uses of the same stack.
+            if user.target in (aten.unsqueeze.default, aten.stack.default, aten.cat.default):
                 pending.append(user)
                 continue
             if user.target == aten.mul.Tensor:
@@ -274,6 +276,8 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
         for node in graph.graph.nodes:
             op = node.target
             base = node
+            if node.op == "get_attr":
+                _stored_attribute(graph, node)
             if node.op == "call_function":
                 if op is operator.getitem or (hasattr(op, "_schema") and
                         any(r.alias_info is not None for r in op._schema.returns)):

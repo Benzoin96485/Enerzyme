@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 
 from ._smooth_cuda import derivatives, smooth, supported
-from .triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, row_input, toolchain_unavailable
 
 
 @triton.jit
@@ -51,6 +51,8 @@ _failed = set()
 
 
 def _launch(mode, x, w, slope, g=None, a=None, b=None):
+    if requires_tensor_path(x, w, g, a, b):
+        return None
     n, heads, dim = x.shape
     key = x.device, x.dtype, heads, dim, slope
     if key in _failed:
@@ -61,6 +63,8 @@ def _launch(mode, x, w, slope, g=None, a=None, b=None):
     y = x.new_empty(n, heads) if mode != 1 else None
     dx = x.new_empty(x.shape) if mode else None
     dw = w.new_empty(tiles, heads, dim) if mode and w.requires_grad else None
+    x = row_input(x)
+    w, g, a, b = resolve_neg(w, g, a, b, contiguous=True)
     try:
         with torch.cuda.device(x.device):
             _score[(tiles, heads)](
@@ -91,7 +95,7 @@ class _Pullback(torch.autograd.Function):
     def backward(ctx, a, b):
         x, w, g = ctx.saved_tensors
         if not torch.is_grad_enabled():
-            result = _launch(2, x, w, ctx.slope, g, a.contiguous(), None if b is None else b.contiguous())
+            result = _launch(2, x, w, ctx.slope, g, a, b)
             if result is not None:
                 dg, dx, dw = result
                 return dx, dw, None, dg
@@ -116,7 +120,7 @@ class _HeadScore(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
-        return (*_Pullback.apply(*ctx.saved_tensors, ctx.slope, grad.contiguous()), None)
+        return (*_Pullback.apply(*ctx.saved_tensors, ctx.slope, grad), None)
 
 
 def fused_score(x, w, slope):

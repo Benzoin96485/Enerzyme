@@ -7,6 +7,7 @@ import torch
 from torch import nn
 from torch_geometric.data import Data
 
+from ..mp.backend_precision import full_precision_matmul
 from ..layers.gradient import ForceLayer
 from ..layers.xpainn_embedding import XPaiNNEmbeddingLayer, _md_basis
 from ..mp.radial_stack import build_radial_stack, producer, register_radial_inputs
@@ -79,7 +80,10 @@ class XPaiNNEmbed(Embed):
     def forward(self, inputs, ctx):
         scalar, harmonics = inputs["atom_embedding"], inputs["edge_harmonics"]
         equi = scalar.new_zeros((ctx.num_nodes, harmonics.shape[-1]))
-        edge_index = torch.stack((ctx.receiver, ctx.sender))
+        # Tiled programs check identity against the graph that was partitioned.
+        edge_index = ctx.cache.get("tile_edges")
+        if edge_index is None:
+            edge_index = torch.stack((ctx.receiver, ctx.sender))
         edge = (inputs["rbf"], inputs["edge_envelope_weight"], harmonics, edge_index)
         return BlockState(scalar=scalar, equi=equi, edge=edge)
 
@@ -268,7 +272,7 @@ class XPaiNNCore(ComposableCore):
         dense = (inputs.get("_md_complete_molecule", False) and len(pos) >= 128
                  and len(self.blocks) > 0 and inputs.get("offsets") is None and md_cuda_enabled(pos)
                  and inputs["idx_i"].numel() == len(pos) * (len(pos) - 1)
-                 and (pos.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest")
+                 and (pos.dtype != torch.float32 or full_precision_matmul())
                  and all(type(b.message.rsh_conv) is ElementwiseTensorProduct
                          and type(b.message.rbf_lin) is nn.Linear and b.message.rbf_lin.bias is not None
                          for b in self.blocks))

@@ -256,6 +256,29 @@ def _batch(n=5, device="cpu"):
     )
 
 
+def test_local_cutoffs_prepare_only_discrete_rows_per_geometry(monkeypatch):
+    from enerzyme.models.layers import compiled_grad
+    from enerzyme.models.mp.graph import EdgeSelectionRequest
+
+    config = YamlHandler(HERE.parent / "recipe_layers_example.yaml").read_yaml()
+    params = config.Modelhub.internal_FFs.FF01.build_params
+    params.recipe.blocks.far.cutoff = 4.0  # Two near calls share the 3.0 selection.
+    model = build_model("recipe", build_params=params, verbose=0).double().train()
+    monkeypatch.setattr(compiled_grad, "_SEPARATE_NONZERO", True)
+    requests = compiled_grad._vjp_requests(model)
+    assert requests == (EdgeSelectionRequest(3.), EdgeSelectionRequest(4.))
+    data = _batch(3)
+    for end in (4., 2.5, 6.):
+        with torch.no_grad():
+            data["Ra"].zero_()
+            data["Ra"][:, 0] = torch.tensor([0., 1., end])
+        edges, topology = compiled_grad._prepare_radius_graph(model, data)
+        distance = (data["Ra"][data["idx_i"]] - data["Ra"][data["idx_j"]]).norm(dim=-1)[edges]
+        for r in requests:
+            rows = topology.root[r.force_cache_key]
+            torch.testing.assert_close(rows, torch.where(distance < r.cutoff)[0])
+
+
 def test_modelhub_roundtrip_and_subgraphs(tmp_path):
     config = YamlHandler(HERE.parent / "recipe_layers_example.yaml").read_yaml()
     ff = config.Modelhub.internal_FFs.FF01

@@ -214,7 +214,7 @@ def test_equal_world_tables_cancel_across_different_modules():
 
 
 def test_tolerance_uses_the_whole_orbit_upper_and_only_a_verified_lower():
-    from scripts.rotation_orbit.report import _force_budget
+    from enerzyme.certification.report import budget as _force_budget
 
     assert _force_budget(1., 1.)["status"] == "certified"
     assert _force_budget(1., .1)["status"] == "undetermined"
@@ -225,62 +225,63 @@ def test_tolerance_uses_the_whole_orbit_upper_and_only_a_verified_lower():
         _force_budget(.01, 1., [.1, .2])
 
 
-def test_command_replays_only_the_pose_seeds(tmp_path, monkeypatch, capsys):
+def test_assessment_replays_a_real_rotation_on_the_same_live_program():
     import json
-    import sys
 
-    from scripts.rotation_orbit import report
-    from enerzyme.certification._witness import rotations
+    from enerzyme import assess, certify
 
     model = build(V2)
-    monkeypatch.setattr(report, "build_recipe_model", lambda path: model)
-    pair = tmp_path / "poses.json"
-    poses = torch.stack(list(rotations(2))).tolist()
-    pair.write_text(json.dumps({"force_search": {"poses": poses, "interval": {"force": [123., 124.]}}}))
-    argv = ["report", "v2", "--orbit", "--witness", str(pair), "--pairs", "0", "--force-threshold", "0"]
-    monkeypatch.setattr(sys, "argv", argv)
-    report.main()
-    row = json.loads(capsys.readouterr().out)
-    assert "execution" not in row
-    orbit = row["real_orbit"]
-    assert orbit["witness"]["poses"] == poses
-    assert 0 < orbit["force_budget"]["lower"] < 1.
-    assert orbit["force_budget"]["status"] == "violated"
-    assert "violated" in report._summary(row)
-    pair.write_text('{"force_search":{"poses":[]}}')
-    with pytest.raises(SystemExit):
-        report.main()
-    monkeypatch.setattr(sys, "argv", [s for s in argv if s != "--orbit"])
-    with pytest.raises(SystemExit):
-        report.main()
+    graph = dict(Za=[8, 1, 1], Ra=[[.1, .1, .2], [.2, 1., .4], [.3, .55, 1.12]])
+    screening = assess(model, dataset=graph, limits={"rotation_Fa": 0.})
+    row = screening["sample"]["control_maxima"]["rotation"]["Fa"]
+    assert screening["exceeded"] == ["rotation_Fa"]
+    assert screening["metrics"]["rotation_Fa"] == row["value"] > 0.
+    seeds = json.loads(json.dumps(row["poses"]))
+    # A replay uses the two matrices only, never a prior estimate of the error.
+    observed = row["value"]
+    row["value"] = 123.
+    report = certify(model, graph, method="rigorous", witness=seeds, bits=192,
+                     observables="Fa", tolerance={"Fa": 0.})
+    assert report.evidence["witness"]["Fa"]["poses"] == seeds
+    assert report.status == report.checks["Fa"]["status"] == "violated"
+    assert report.checks["Fa"]["lower"] == pytest.approx(observed, abs=2.e-11)
+    with pytest.raises(ValueError, match="witness"):
+        certify(model, graph, method="rigorous", witness=row)
 
 
-def test_pose_search_and_replay_bind_the_validation_offset(tmp_path, monkeypatch, capsys):
+def test_pair_only_can_disprove_a_limit_but_never_certify_it(tmp_path, monkeypatch):
     import json
-    import sys
+    from enerzyme import certify
+    from enerzyme.certification._orbit import proof
+    from enerzyme.certification._witness import rotations
+    from enerzyme.certification.frames import certify_frames
+    from enerzyme.certification.journal import summarize_reports
 
-    from scripts.rotation_orbit import orientation
+    model = build(V2)
+    graph = dict(Za=[8, 1, 1], Ra=[[.1, .1, .2], [.2, 1., .4], [.3, .55, 1.12]])
+    for invalid in ({}, dict(witness=[], max_response=True), dict(search_rotations=0)):
+        with pytest.raises(ValueError, match="witness_only"):
+            certify(model, graph, method="rigorous", witness_only=True, **invalid)
 
-    data, checkpoint = tmp_path / "data", tmp_path / "checkpoint"
-    data.write_bytes(b"data")
-    checkpoint.write_bytes(b"checkpoint")
-    monkeypatch.setattr(orientation, "load", lambda *_: ({"scale": 2.}, torch.nn.Identity()))
-    monkeypatch.setattr(orientation, "batch", lambda dataset, ids: (ids[0], None))
-    poses = torch.eye(3).repeat(2, 1, 1).tolist()
-    monkeypatch.setattr(orientation, "search", lambda model, frame, *_: dict(
-        frame=frame, energy_search=dict(poses=poses), force_search=dict(poses=poses)))
-    argv = ["orientation", "v3", "--ethanol", str(data), str(checkpoint)]
-    monkeypatch.setattr(sys, "argv", argv + ["--validation", "49"])
-    orientation.main()
-    record = json.loads(capsys.readouterr().out)
-    assert record["frame"] == orientation.TRAIN + 49
-    assert record["case"] == "validation-49"
-    saved = tmp_path / "record.json"
-    saved.write_text(json.dumps(record))
-    for args in (["--replay", str(saved)], ["--validation", "50"], ["--validation", "-1"]):
-        monkeypatch.setattr(sys, "argv", argv + args)
-        with pytest.raises(SystemExit):
-            orientation.main()
+    def forbidden(*args, **kwargs):
+        pytest.fail("A pair replay does not propagate an all-rotation upper bound.")
+
+    monkeypatch.setattr(proof, "compiled_reference", forbidden)
+    poses = torch.stack(list(rotations(2))).tolist()
+    file = tmp_path / "report.jsonl"
+    opts = dict(method="rigorous", witness=poses, witness_only=True, tolerance={"Fa": 0.},
+                observables=["E", "Fa"], bits=192)
+    row, = certify_frames(model, [graph, graph], indices=[1], output=file, **opts)
+    assert row.status == "violated" and row.metadata["frame"] == 1
+    assert row.checks["E"]["status"] == "undetermined" and row.checks["Fa"]["upper"] is None
+    assert "output" not in row.evidence and "lower bound" in row.summary()
+    assert row.compare_rotations({"Fa": 100.})["Fa"]["orbit"] == "undetermined"
+    assert row.compare_rotations({"Fa": 0.})["Fa"]["orbit"] == "violated"
+    report = summarize_reports(file, rotation_budget={"Fa": 0.}, change_budget={"Fa": 0.})
+    assert report["maxima"]["Fa.lower"]["frame"] == 1 and "Fa.upper" not in report["maxima"]
+    assert json.loads(file.read_text())["checks"]["Fa"]["upper"] is None
+    with pytest.raises(ValueError):
+        list(certify_frames(model, [graph, graph], indices=[0], output=file, resume=True, **opts))
 
 
 def test_reverse_only_path_charges_an_affine_boundary_and_handles_deep_schedules():

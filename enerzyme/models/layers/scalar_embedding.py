@@ -15,7 +15,10 @@ class ScalarEmbedding(BaseFFLayer):
         self.embedding = None
         
     def get_output(self, **relevant_input: Dict[str, Tensor]) -> Dict[str, Tensor]:
-        return {self.output_field: self.embedding(relevant_input[self.input_field].unsqueeze(-1))}
+        values = relevant_input.get(self.input_field)
+        if values is None:
+            raise ValueError(f"{type(self).__name__} needs one {self._name_mapping[self.input_field]} value per atom.")
+        return {self.output_field: self.embedding(values.unsqueeze(-1))}
 
 
 class ScalarDenseEmbedding(ScalarEmbedding):
@@ -107,9 +110,10 @@ class GraphScalarBroadcastEmbedding(BaseFFLayer):
 
     def get_output(self, **relevant_input: Dict[str, Tensor]) -> Dict[str, Tensor]:
         batch_seg = relevant_input["batch_seg"]
-        g = relevant_input[self.embed_field].to(
-            dtype=self.embedding.weight.dtype, device=self.embedding.weight.device
-        )
+        g = relevant_input.get(self.embed_field)
+        if g is None:
+            raise ValueError(f"GraphScalarBroadcastEmbedding needs one {self._name_mapping[self.embed_field]} per graph.")
+        g = g.to(dtype=self.embedding.weight.dtype, device=self.embedding.weight.device)
         if g.dim() == 0:
             g = g.unsqueeze(0)
         t_atom = g[batch_seg].reshape(-1, 1)

@@ -10,6 +10,143 @@ import pytest
 from scripts.benchmarks.compiler.bench_cores import _add_fixture_features, _build_fixture_model, _fixture_configuration, compare, run_all
 
 
+def test_replay_passes_check_late_force_errors_and_charge_misses():
+    import torch
+    from scripts.benchmarks.architectures.bench_replay import measure_passes
+
+    # Both routes reuse a buffer. The discrepancy appears only on the second pass.
+    shared = torch.zeros(2, 3)
+    calls = []
+    misses = 0
+
+    def run(k, candidate=False):
+        nonlocal misses
+        trial = len(calls) // 4
+        calls.append((candidate, k))
+        if candidate and trial and not k:
+            misses += 1
+            return torch.zeros(1), shared.fill_(0.5)
+        return torch.zeros(1), shared.zero_()
+
+    stats = measure_passes(
+        {"recipe": run, "fixed": lambda k: run(k, True)}, 2, 2, 2, torch.device("cpu"),
+        missed={"fixed": lambda previous: misses > previous},
+    )["fixed"]
+    assert [flag for flag, _ in calls] == [False, True, True, False, True, False, False, True]
+    assert stats["fallback_frames"] == [[], [0]] and stats["hits"] == 3 and stats["misses"] == 1
+    assert stats["pass_ms"] == [sum(stats["samples_ms"][i:i + 2]) for i in (0, 2)]
+    assert stats["vs_recipe"]["Fa"] == dict(trial=1, frame=0, max_abs=0.5,
+                                              scaled_trial=1, scaled_frame=0, max_scaled=0.5)
+
+
+def test_replay_checks_candidate_against_publisher_directly():
+    import torch
+    from scripts.benchmarks.architectures.bench_replay import measure_passes
+
+    # Both agree with the recipe separately. Their direct gap exceeds the limit.
+    routes = {name: lambda k, e=value: (torch.tensor(e), torch.zeros(1, 3))
+              for name, value in (("recipe", 0.), ("upstream", -9.e-5), ("replay", 9.e-5))}
+    with pytest.raises(ValueError, match="replay disagrees with upstream in E"):
+        measure_passes(routes, 1, 1, 1, torch.device("cpu"), tolerance=1.e-4)
+
+
+@pytest.mark.parametrize("bad", ["shape", "nan"])
+def test_replay_passes_reject_invalid_repeated_outputs(bad):
+    import torch
+    from scripts.benchmarks.architectures.bench_replay import measure_passes
+
+    good = torch.zeros(1), torch.ones(2, 3)
+    fail = torch.zeros(1), torch.ones(3, 2) if bad == "shape" else torch.full((2, 3), torch.nan)
+    results = iter([good, fail])
+    with pytest.raises(ValueError, match="pass 1, frame 0"):
+        measure_passes({"recipe": lambda k: good, "test": lambda k: next(results)},
+                       1, 2, 2, torch.device("cpu"))
+
+
+def test_molecular_trajectory_uses_selected_endpoint_and_rejects_cells(tmp_path):
+    import numpy as np
+    import torch
+    from scripts.benchmarks.architectures.bench_tucip import trajectory
+
+    path = tmp_path / "input.npz"
+    xyz = np.arange(18, dtype=float).reshape(3, 2, 3)
+    np.savez(path, z=[1, 8], r=xyz)
+    batch, x = trajectory(path, "cpu", True)
+    torch.testing.assert_close(x, torch.tensor(xyz).float().flip(0))
+    assert batch["Za"].tolist() == [1, 8] and batch["N"] == [2]
+    torch.testing.assert_close(batch["Ra"], x[0])
+    np.savez(path, z=[1, 8], R=xyz, cell=np.eye(3))
+    with pytest.raises(ValueError, match="nonperiodic"):
+        trajectory(path, "cpu", False)
+
+
+def test_radius_replay_checks_named_backend_and_distance_prefix():
+    from types import SimpleNamespace
+    from enerzyme.certification import load_model
+    from enerzyme.models.mp.recipe.receivers import MaskedReceivers
+    from scripts.benchmarks.architectures.bench_replay import _replay_cutoff
+
+    with pytest.raises(ValueError, match="Distance and RangeSeparation"):
+        _replay_cutoff(SimpleNamespace(pre_sequence=[]))
+    with pytest.raises(ValueError, match="--block-backend recipe"):
+        _replay_cutoff(load_model("painn", init_seed=43))
+    model = load_model("painn", init_seed=43, block_backend="recipe")
+    assert _replay_cutoff(model) == 5.0
+    assert MaskedReceivers(model).regions
+
+
+@pytest.mark.parametrize("script,options,message", [
+    ("bench_replay", ["input.npz", "--models", "painn", "--block-backend", "recipe"], "--source"),
+    ("bench_replay", ["input.npz", "--tolerance", "nan"], "--tolerance"),
+    ("bench_tucip", ["--k", "0", "--live", "compact"], "--live full"),
+    ("bench_tucip", ["--replay"], "--device cuda"),
+])
+def test_replay_cli_rejects_incompatible_options(script, options, message, monkeypatch, capsys):
+    from importlib import import_module
+
+    monkeypatch.setattr(sys, "argv", [script, *options])
+    with pytest.raises(SystemExit) as exc:
+        import_module("scripts.benchmarks.architectures." + script).main()
+    assert exc.value.code == 2 and message in capsys.readouterr().err
+
+
+def test_tucip_compares_separate_replay_layouts_and_fallbacks(monkeypatch):
+    from types import SimpleNamespace
+    import torch
+    from enerzyme.models.mp import fusion
+    from enerzyme.models.tucip import inference
+    from scripts.benchmarks.architectures.bench_tucip import compare_inference
+
+    class Model(torch.nn.Module):
+        blocks = range(2)
+
+        def forward(self, inputs):
+            return dict(E=inputs["Ra"].sum(), Fa=-torch.ones_like(inputs["Ra"]))
+
+    class Replay:
+        def __init__(self, model, data, *, kernels, **kwargs):
+            self.topology = None, SimpleNamespace(i=range(5 if kernels else 6))
+            self.plans = [SimpleNamespace(graph=SimpleNamespace(i=range(n))) for n in (4, 3)] if kernels else []
+
+        def __call__(self, x):
+            self.expired = bool(self.plans) and bool(x[0, 0])
+            return x.sum(), -torch.ones_like(x)
+
+    monkeypatch.setattr(fusion, "compile_layers", lambda model: model)
+    monkeypatch.setattr(inference, "MolecularReplay", Replay)
+    args = SimpleNamespace(upstream=False, live=None, replay=True, kernels=True, compare_portable=True,
+                           pair_skin=None, skin=0.4, k=1, repeats=2, reverse=False)
+    frames = torch.stack([torch.zeros(3, 3), torch.ones(3, 3)])
+    data = dict(Ra=frames[0], Za=torch.ones(3, dtype=torch.long))
+    result = compare_inference(Model(), data, args, frames)
+    setup = result["setup"]
+    assert (setup["replay_candidates"], setup["replay_edges"]) == (5, [4, 3])
+    assert (setup["portable_candidates"], setup["portable_edges"]) == (6, [6, 6])
+    assert setup["replay_kernels_requested"] and not setup["portable_kernels_requested"]
+    assert result["routes"]["replay"]["fallback_frames"] == [[1], [1]]
+    assert result["routes"]["portable"]["hits"] == 4
+
+
 def _timings():
     return {"device": "cpu", "mol_batch": {"infer_ms": 10.0, "train_ms": 20.0}}
 

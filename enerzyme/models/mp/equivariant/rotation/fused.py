@@ -38,12 +38,12 @@ class CoefficientMappingModule(torch.nn.Module):
         l_harmonic = []
         m_harmonic = []
         m_complex = []
-        for l in range(0, self.lmax + 1):
-            mmax_l = min(self.mmax, l)
+        for degree in range(0, self.lmax + 1):
+            mmax_l = min(self.mmax, degree)
             m = torch.arange(-mmax_l, mmax_l + 1).long()
             m_complex.append(m)
             m_harmonic.append(torch.abs(m).long())
-            l_harmonic.append(torch.fill(m, l))
+            l_harmonic.append(torch.full_like(m, degree))
         m_complex = torch.cat(m_complex, dim=0)
         m_harmonic = torch.cat(m_harmonic, dim=0)
         l_harmonic = torch.cat(l_harmonic, dim=0)
@@ -83,19 +83,19 @@ class CoefficientMappingModule(torch.nn.Module):
         return mask_idx_r, mask_idx_i
 
     def pre_compute_coefficient_idx(self):
-        for l in range(self.lmax + 1):
+        for degree in range(self.lmax + 1):
             for m in range(self.lmax + 1):
-                mask = torch.bitwise_and(self.l_harmonic.le(l), self.m_harmonic.le(m))
+                mask = torch.bitwise_and(self.l_harmonic.le(degree), self.m_harmonic.le(m))
                 indices = torch.arange(len(mask))
                 mask_indices = torch.masked_select(indices, mask)
-                self.register_buffer(f"coefficient_idx_l{l}_m{m}", mask_indices)
+                self.register_buffer(f"coefficient_idx_l{degree}_m{m}", mask_indices)
 
     def prepare_coefficient_idx(self):
         coefficient_idx_list = []
-        for l in range(self.lmax + 1):
+        for degree in range(self.lmax + 1):
             l_list = []
             for m in range(self.lmax + 1):
-                l_list.append(getattr(self, f"coefficient_idx_l{l}_m{m}", None))
+                l_list.append(getattr(self, f"coefficient_idx_l{degree}_m{m}", None))
             coefficient_idx_list.append(l_list)
         return coefficient_idx_list
 
@@ -107,11 +107,11 @@ class CoefficientMappingModule(torch.nn.Module):
         return self.prepare_coefficient_idx()[lmax][mmax]
 
     def pre_compute_rotate_inv_rescale(self):
-        for l in range(self.lmax + 1):
+        for degree in range(self.lmax + 1):
             for m in range(self.lmax + 1):
-                mask_indices = self.coefficient_idx(l, m)
-                rotate_inv_rescale = torch.ones((1, int((l + 1) ** 2), int((l + 1) ** 2)))
-                for l_sub in range(l + 1):
+                mask_indices = self.coefficient_idx(degree, m)
+                rotate_inv_rescale = torch.ones((1, int((degree + 1) ** 2), int((degree + 1) ** 2)))
+                for l_sub in range(degree + 1):
                     if l_sub <= m:
                         continue
                     start_idx = l_sub ** 2
@@ -121,14 +121,14 @@ class CoefficientMappingModule(torch.nn.Module):
                         :, start_idx : (start_idx + length), start_idx : (start_idx + length)
                     ] = rescale_factor
                 rotate_inv_rescale = rotate_inv_rescale[:, :, mask_indices]
-                self.register_buffer(f"rotate_inv_rescale_l{l}_m{m}", rotate_inv_rescale)
+                self.register_buffer(f"rotate_inv_rescale_l{degree}_m{m}", rotate_inv_rescale)
 
     def prepare_rotate_inv_rescale(self):
         rotate_inv_rescale_list = []
-        for l in range(self.lmax + 1):
+        for degree in range(self.lmax + 1):
             l_list = []
             for m in range(self.lmax + 1):
-                l_list.append(getattr(self, f"rotate_inv_rescale_l{l}_m{m}", None))
+                l_list.append(getattr(self, f"rotate_inv_rescale_l{degree}_m{m}", None))
             rotate_inv_rescale_list.append(l_list)
         return rotate_inv_rescale_list
 

@@ -30,6 +30,54 @@ def test_default_static_check_and_standalone_recipe():
     assert torch.equal(state, torch.get_rng_state())
 
 
+@pytest.mark.parametrize("command", ["assess", "certify"])
+def test_cli_reports_each_blocking_action_without_upgrading_a_local_violation(command, tmp_path, monkeypatch, capsys):
+    from enerzyme.certification import read_reports
+    from enerzyme.cli import main
+    from enerzyme.diagnostics.assessment import _summary
+
+    source = CONFIG / "recipe_dpa4.yaml"
+    path = tmp_path / "report.jsonl"
+    args = ["enerzyme", command, str(source), "--symmetry", "E(3)"]
+    monkeypatch.setattr(sys, "argv", args)
+    assert main() == 0
+    text = capsys.readouterr().out
+    assert text.count("inversion violated at blocks.first.ops[6] (focus_so2_linear)") == 1
+    assert text.index("inversion violated") < text.index("rotation unknown")
+    assert "Local rule" in text and "[6 occurrences]" in text and " Path:" not in text
+
+    monkeypatch.setattr(sys, "argv", [*args, "--require-pass", "--json", "--output", str(path)])
+    assert main() == 1
+    record = json.loads(path.read_text())
+    assert json.loads(capsys.readouterr().out) == record
+    if command == "assess":
+        assert record["status"] == "review" and record["review"] == ["E", "Fa"]
+        assert text.strip() == _summary(record)
+        checks = record["contracts"]
+    else:
+        saved, = read_reports(path)
+        assert saved.status == "undetermined" and text.strip() == saved.summary()
+        checks = record["checks"]
+    issue, = [i for i in checks["Fa"]["issues"] if i["status"] == "violated"]
+    assert issue["occurrences"] == 6 and issue["trace"] and " Path:" in checks["Fa"]["reason"]
+
+
+def test_standalone_export_matches_assessment_and_calibration(tmp_path, monkeypatch, capsys):
+    from enerzyme.certification.inputs import model_digest
+    from enerzyme.diagnostics.harness import recipe_pipeline
+    from enerzyme.models.mp.recipe.__main__ import main
+
+    src = CONFIG / "recipes" / "vector.yaml"
+    monkeypatch.setattr(sys, "argv", ["recipe", str(src), "--modelhub"])
+    main()
+    exported = tmp_path / "pipeline.yaml"
+    exported.write_text(capsys.readouterr().out)
+    _, standalone = recipe_pipeline(src)
+    _, pipeline = recipe_pipeline(exported)
+    assert pipeline == dict(standalone, optimize=True, fuse_edges=True, use_cartesian=False)
+    assert model_digest(load_model(src, init_seed=42)) == model_digest(load_model(exported, init_seed=42))
+
+
 @pytest.mark.parametrize("backend", ["native", "recipe"])
 def test_direct_module_retains_its_preset_on_a_shared_core(backend):
     from enerzyme.models.ff import build_model
@@ -202,7 +250,8 @@ def test_method_options_agree_with_public_backends():
     (dict(group="O(3)"), "symmetry"),
     (dict(method="sampled", assume_spherical_activation=True), "assume_spherical_activation"),
     (dict(method="rigorous", pairs=8), "pairs"),
-    (dict(method="roundoff", adjoint_caps="no"), "boolean"),
+    (dict(method="roundoff", adjoint_transfer="no"), "boolean"),
+    (dict(method="vjp", adjoint_caps=True), "Unexpected options"),
     (dict(method="risk", seed=2**32), "32-bit"),
     (dict(verify_rewrites=1), "boolean"),
     (dict(bound_spherical_products=1), "boolean"),
@@ -477,6 +526,11 @@ def test_response_requires_a_known_cut_and_checks_slope_options():
     model = load_model("penne", init_seed=105)
     result = certify(model, molecule(), method="response", direction=molecule()["Ra"])
     assert result.status == "diagnostic" and result.evidence["slope"]["seed"] is None
+    slope = result.evidence["slope"]
+    assert "One-sided slopes" in result.summary()
+    assert (slope["left"] + slope["right"]) / 2 == pytest.approx(slope["finite_difference"])
+    small = certify(model, molecule(), method="response", step=1.e-100, direction=molecule()["Ra"])
+    assert small.status == "unsupported" and "distinct" in small.evidence["reason"]
     for options in (dict(step=-1), dict(direction=[[0., 1.]]), dict(seed=4),
                     dict(observables="E"), dict(direction=molecule()["Ra"], seed=1)):
         with pytest.raises(ValueError):

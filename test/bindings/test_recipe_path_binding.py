@@ -156,7 +156,10 @@ def test_path_force_training_with_default_compiler(name, dtype, monkeypatch):
             assert not changed and not failed
         # A cached non-strict trace can otherwise be reused across modes.
         torch.compiler.reset()
-        with pytest.raises((AssertionError, TorchRuntimeError), match="backend='aot_eager'"):
+        old_cpu = name == "dimenet" and dtype == torch.float32 and torch.__version__ < (2, 6)
+        backend = "eager" if old_cpu else "aot_eager"
+        assert bound._force_training_backends["cpu", dtype] == backend
+        with pytest.raises((AssertionError, TorchRuntimeError), match=f"backend='{backend}'"):
             step(bound, torch.compile(bound, fullgraph=True), batch, dtype)
     finally:
         torch.compiler.reset()

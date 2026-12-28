@@ -1,6 +1,5 @@
-# Two channelwise convolutions with explicit bilinear gates. Both splits use
-# copy_major: true so vectors and quadrupoles keep their irrep order under
-# rotations and reflections. Switch to false only for legacy preset weights.
+# Compact GGNN-style EquFlashV2. Keep independent CG paths up to the
+# subsequent linear maps. The gate receives two complete copies.
 Modelhub:
   internal_FFs:
     FF01:
@@ -31,20 +30,16 @@ Modelhub:
                 - [norm, irreps_rms_norm, x]
                 - [mix, irreps_linear, norm, Cx0e]
                 - &sender [src, sender, mix]
-                - &r1 [r1, linear, rbf, {width: 32, init: torch}]
-                - &a1 [a1, silu, r1]
-                - &r2 [r2, linear, a1, {width: 32, init: torch}]
-                - &a2 [a2, silu, r2]
-                - &weights [weights, linear, a2, {width: 3C, init: torch}]
-                - [message, irreps_channelwise, src, sh, weights, {out: &hidden Cx0e + Cx1o + Cx2e, mode: uvu}]
+                - &weights [weights, radial_mlp, rbf, {widths: [32, 32, 3C], style: e3nn}]
+                - [message, irreps_channelwise, src, sh, weights, {out: &hidden Cx0e + Cx1o + Cx2e, mode: uvu, merge: false}]
                 - &sum [pooled, sum_receiver, message]
                 - &denom [conv, divide, pooled, 1.0]
-                # Five uuu paths per channel plus C scalar activations.
-                - [mid, irreps_linear, conv, &expanded 6Cx0e + Cx1o + Cx2e + Cx1o + Cx2e]
+                # Seven gate paths include scalar outputs. The scalar activation adds one more channel group.
+                - [mid, irreps_linear, conv, &expanded 8Cx0e + Cx1o + Cx2e + Cx1o + Cx2e]
                 - [[raw, gates, left, right], irreps_bilinear_split, mid, &split {out: *hidden, copy_major: true}]
                 - [act, silu, raw]
                 - [coeff, silu, gates]
-                - [higher, irreps_channelwise, left, right, coeff, &product {out: Cx1o + Cx2e, mode: uuu, min_dim: true}]
+                - [higher, irreps_channelwise, left, right, coeff, &product {out: *hidden, mode: uuu, min_dim: true, merge: false}]
                 - [joint, irreps_pack, act, higher]
                 - [project, irreps_linear, joint, *hidden]
                 - [skip, irreps_embed, x, *hidden]
@@ -68,12 +63,8 @@ Modelhub:
                 - [norm, irreps_rms_norm, atoms]
                 - [mix, irreps_linear, norm, *hidden]
                 - *sender
-                - *r1
-                - *a1
-                - *r2
-                - *a2
                 - *weights
-                - [message, irreps_channelwise, src, sh, weights, {out: Cx0e, mode: uvu}]
+                - [message, irreps_channelwise, src, sh, weights, {out: Cx0e, mode: uvu, merge: false}]
                 - *sum
                 - *denom
                 # With only 0e output terms each gate reduces to a SiLU.

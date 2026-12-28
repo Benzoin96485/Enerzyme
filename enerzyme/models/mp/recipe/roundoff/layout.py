@@ -215,6 +215,13 @@ class Layout:
         x = args[0]
         a = args[1] if len(args) > 1 else None
         b = args[2] if len(args) > 2 else None
+        if op == "_assert_async":
+            # A live graph guard can be a precondition for later arithmetic,
+            # even though it returns no tensor. Never trust the tracing input.
+            condition = np.asarray(x)
+            if condition.dtype.kind != "b" or condition.size != 1 or not condition.item():
+                raise ValueError("Expected a proved true boolean assertion.")
+            return None
         if op in ("alias", "detach"):
             return x
         if op in ("clone", "lift_fresh_copy"):

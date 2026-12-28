@@ -16,7 +16,7 @@ def _gap(value):
 
 
 def _saved_bound(saved, field):
-    """Tightest bound given the saved operands, without posterior caps."""
+    """Tightest bound given only the saved operands."""
     parts = (saved.get(name, {}) for name in ("propagated", "transfer"))
     return min((_gap(part[field]["frobenius"]) for part in parts
                 if part.get("status") == "conditional_on_saved_forward" and part.get(field) is not None), default=None)
@@ -67,7 +67,7 @@ def _compare_error(row, key, threshold):
         result[scope] = _bound(bound["frobenius"] if bound is not None else None, threshold)
     if row.method == "roundoff" and saved and key in ("Fa", "reverse_Fa"):
         # A total conditional on a particular forward run also includes
-        # its measured forward contribution. Keep any extra caps separate.
+        # its measured forward contribution.
         field = "Fa" if key == "Fa" else "reverse"
         result["conditional_on_saved_forward"] = _bound(_saved_bound(saved, field), threshold)
     return result
@@ -80,12 +80,15 @@ def budget(upper, threshold, pair=None):
 
 
 def _orbit_budget(lower, upper, threshold):
-    if not 0 <= lower <= upper or not math.isfinite(upper):
-        raise ArithmeticError("The replayed lower bound contradicts the orbit enclosure.")
-    if threshold is None:
-        status = "bounded"
-    elif not math.isfinite(threshold) or threshold < 0:
+    if threshold is not None and (not math.isfinite(threshold) or threshold < 0):
         raise ValueError("A tolerance must be finite and nonnegative.")
+    if upper is None:
+        _gap(lower)
+        status = "violated" if threshold is not None and lower > threshold else "undetermined"
+    elif not 0 <= lower <= upper or not math.isfinite(upper):
+        raise ArithmeticError("The replayed lower bound contradicts the orbit enclosure.")
+    elif threshold is None:
+        status = "bounded"
     else:
         status = "certified" if upper <= threshold else "violated" if lower > threshold else "undetermined"
     return dict(status=status, threshold=threshold, lower=lower, upper=upper)
@@ -176,7 +179,8 @@ class CertificationReport:
                 outcome = "unavailable"
             elif key in self.checks:
                 item = self.checks[key]
-                lo, hi = _gap(item["lower"]), _gap(item["upper"])
+                lo = _gap(item["lower"])
+                hi = None if item["upper"] is None else _gap(item["upper"])
                 outcome = _orbit_budget(lo, hi, threshold)["status"]
             else:
                 raise ValueError(f"The report does not include {key}.")
@@ -199,8 +203,8 @@ class CertificationReport:
         if meta.get("weights"):
             lines.append(f"Weights  {meta['weights']}")
         if self.method == "static":
-            for key, item in self.checks.items():
-                lines.append(f"{key}  {item['status']}" + (f"  {item['reason']}" if item.get("reason") else ""))
+            lines.extend(f"{key}  {item['status']}" for key, item in self.checks.items())
+            lines.extend(_source_reasons(self.checks, self.evidence.get("reason")))
             if "gradient_consistency" in self.evidence and "gradient_consistency" not in self.checks:
                 lines.append(f"Energy gradient  {self.evidence['gradient_consistency']}")
             if "local_bounds" in self.evidence:
@@ -211,7 +215,9 @@ class CertificationReport:
                 # JSON carries the exact floating endpoints. Use round-trip decimals here too.
                 limit = item.get("threshold")
                 comparison = "" if limit is None else f"  tolerance {limit}"
-                lines.append(f"{key}  [{item['lower']}, {item['upper']}]  {item['status']}{comparison}")
+                interval = (f"lower bound {item['lower']}" if item["upper"] is None
+                            else f"[{item['lower']}, {item['upper']}]")
+                lines.append(f"{key}  {interval}  {item['status']}{comparison}")
             lines.extend(self.assumptions)
         elif self.method == "sampled" and self.checks:
             lines.append(f"{self.evidence['pairs']} independent pairs, "
@@ -300,6 +306,7 @@ class CertificationReport:
                                          + ("" if part["resolved"] else "  unresolved reference"))
                         else:
                             lines.append(f"{label}  gap <= {part['frobenius']}")
+                # Preserve the assumptions when displaying older reports.
                 for name in ("propagated", "transfer", "capped_transfer"):
                     if name in saved:
                         part = saved[name]
@@ -319,13 +326,41 @@ class CertificationReport:
                 slope = self.evidence["slope"]
                 lines.append(f"Energy slope  finite difference {slope['finite_difference']:.8g}  "
                              f"executed {slope['executed']:.8g}  restored {slope['restored']:.8g}")
+                if "left" in slope:
+                    lines.append(f"One-sided slopes  left {slope['left']:.8g}  right {slope['right']:.8g}")
         elif self.method == "sensitivity":
             for key, item in self.checks.items():
                 lines.append(f"{key}  max observed {item['observed']:.6g}  "
                              f"linearization residual {item['residual']:.6g}")
-        if self.evidence.get("reason"):
+        if self.method != "static" and self.evidence.get("reason"):
             lines.append(self.evidence["reason"])
         return "\n".join(lines)
+
+
+def _source_reasons(checks, unsupported):
+    """One live site for each requested action, with local counterexamples first."""
+    if unsupported:
+        yield f"  Unsupported source  {unsupported}"
+    notes = {}
+    for key, check in checks.items():
+        if "actions" not in check or not check.get("issues"):
+            if (reason := check.get("reason")) and reason != unsupported:
+                notes.setdefault((True, reason), []).append(key)
+            continue
+        pending = dict(check["actions"])
+        for issue in check["issues"]:
+            status = issue["status"]
+            actions = [a for a in issue["actions"] if pending.get(a) == status]
+            if actions:
+                for action in actions:
+                    del pending[action]
+                count = issue.get("occurrences", 1)
+                repeated = f" [{count} occurrences]" if count > 1 else ""
+                reason = (f"Local rule  {', '.join(actions)} {status} at {issue['location']} "
+                          f"({issue['operation']}){repeated} — {issue['reason']}")
+                notes.setdefault((status != "violated", reason), []).append(key)
+    for (_, reason), fields in sorted(notes.items(), key=lambda row: row[0][0]):
+        yield f"  {', '.join(fields)}  {reason}"
 
 
 def _local_summary(evidence):

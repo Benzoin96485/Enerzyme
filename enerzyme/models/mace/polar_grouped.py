@@ -4,6 +4,8 @@ import torch
 from torch.nn import functional as F
 from torch.autograd.function import once_differentiable
 
+from ..mp.ops import one_hot
+from ..mp.ops.triton_support import resolve_neg
 from .polar_product import ScalarProduct, product_tables
 
 import triton
@@ -50,7 +52,7 @@ class SpeciesMoments(torch.autograd.Function):
     @staticmethod
     def forward(ctx, hidden, harmonics, groups, offsets, species):
         """Accumulate species-resolved moments for the grouped polar interaction."""
-        hidden, harmonics = hidden.contiguous(), harmonics.contiguous()
+        hidden, harmonics, groups, offsets = resolve_neg(hidden, harmonics, groups, offsets, contiguous=True)
         n_groups = offsets.numel() - 1
         moments = hidden.new_empty(n_groups // species, 16, species * 65)
         if n_groups:
@@ -63,12 +65,12 @@ class SpeciesMoments(torch.autograd.Function):
     @staticmethod
     @once_differentiable
     def backward(ctx, grad):
-        hidden, harmonics, groups = ctx.saved_tensors
+        hidden, harmonics, groups = resolve_neg(*ctx.saved_tensors, contiguous=True)
         dh, dy = torch.empty_like(hidden), torch.empty_like(harmonics)
         if len(groups):
             with torch.cuda.device_of(hidden):
                 _pool_vjp[(triton.cdiv(len(groups), 4),)](
-                    hidden, harmonics, groups, grad.contiguous(), dh, dy, len(groups), ctx.species, 4)
+                    hidden, harmonics, groups, grad.resolve_neg().contiguous(), dh, dy, len(groups), ctx.species, 4)
         return dh, dy, None, None, None
 
 
@@ -100,7 +102,7 @@ def grouped_features(model, ids, send, recv, sh, radial, cutoff):
 
     species, types = torch.unique(ids, sorted=True, return_inverse=True)
     count = species.numel()
-    attrs = F.one_hot(species, model.atomic_numbers.numel()).to(radial)
+    attrs = one_hot(species, model.atomic_numbers.numel(), radial.dtype)
     x = model.embed(attrs)
     block = model.interaction
     readout = _product_readout(model)

@@ -30,15 +30,32 @@ For a supported model whose derivative contract is conditional, try
    for site in result["sites"]:
        print(site["kind"], site["force_term"], site["product_envelope"])
 
+The two high-level commands (``assess`` and ``certify --method response``)
+use vector–Jacobian products only. Use ``jacobians=False`` for the same
+fast path in Python. With the default ``jacobians=True`` the low-level
+function also forms the per-site norms for ``product_envelope``. These
+require additional coordinate sweeps and are optional for measuring
+the actual correction.
+
 The diagnostic checks that the instrumented energy and force equal the
 ordinary outputs. It also checks the partial derivative against the
 returned force. The force with the measured response restored is
 ``executed + correction``, in the model's force units. The optional
 slope compares both negative force projections along the unit direction
 :math:`u` to
-:math:`[E(R+hu)-E(R-hu)]/(2h)`. Vary :math:`h` to check truncation and
-cancellation. A small slope residual along one direction cannot certify
-all coordinates.
+:math:`[E(R+hu)-E(R-hu)]/(2h)`. Check the one-sided slopes too.
+
+.. math::
+
+   s_- = \frac{E(R)-E(R-hu)}{h},\qquad
+   s_+ = \frac{E(R+hu)-E(R)}{h}.
+
+The centered estimate is their mean. A common shift in both displaced
+energies cancels from that mean. It moves the two slopes in opposite
+directions. For smooth energies the difference :math:`s_+-s_-` usually
+shrinks linearly with :math:`h`. If it grows, compare several steps,
+check the precision of the energy subtraction and inspect changes of
+frame or neighbor list. A single direction cannot certify all coordinates.
 
 How several stopped derivatives compose
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -217,15 +234,34 @@ real data.
    enerzyme audit roundoff schnet --backend both --elementary-units 4 \
      --adjoint-block-size 32 > schnet.jsonl
 
-From a source checkout, the first command below compares the plain
-and optimized schedules in :doc:`recipe_tutorial`. The second includes
-a larger SchNet control and the pinned EquiformerV3 example, which can
-take several minutes on one CPU core.
+For a new recipe, start with the force-loss comparison in
+:doc:`recipe_inspection`. Then use the same ``certify`` command
+with your own coordinates. Here we select one pose, keep the weights
+fixed and ask how much the saved forward values and the subsequent
+backward calculation contribute to the force error.
 
 .. code-block:: bash
 
-   python -m scripts.audits.audit_recipe_roundoff --dtype float32
-   python -m scripts.audits.audit_recipe_roundoff --models first schnet v3 --elementary-units 4 --split-vjp
+   printf '%s\n' '{"Za":[8,1,1],"Ra":[[0,0,0],[0.96,0,0],[-0.24,0.93,0]]}' > water.json
+   enerzyme certify example/compiler/first_network.yaml --init-seed 105 \
+     --dtype float32 --dataset water.json --method roundoff --split-vjp \
+     --elementary-units 4 --json
+
+On a single CPU thread with PyTorch 2.13, the force error on these
+three atoms had Frobenius norm :math:`1.84\times10^{-8}`. The forward
+and backward gaps were :math:`1.45\times10^{-8}` and
+:math:`1.28\times10^{-8}`. The two error vectors can partly cancel.
+Adding their norms gives an upper bound. The complete conditional
+rounding bound, :math:`8.26\times10^{-6}`, is much looser. If that
+bound exceeds your budget, inspect the observed gap before rejecting
+the new recipe.
+
+For a trained model, replace ``--init-seed 105`` with
+``--checkpoint model.pt``. Check the two gaps under
+``evidence.saved_forward``. A small backward gap leaves the error in
+the saved values open. Try another pose or another dtype before
+changing the backward implementation. The script that used preset
+labels ``first``, ``schnet`` and ``v3`` has been retired.
 
 For your own model use an eager, deterministic evaluation with gradients
 enabled, all floating inputs and tensors in the same CPU FP32 or FP64
@@ -287,8 +323,10 @@ An interval for :math:`\operatorname{atan2}(y,x)` may straddle the
 :math:`\pm\pi` cut when :math:`x<0` and :math:`0\in Y`. Both passes
 can then use :math:`\pi+\arctan(y/x)` modulo :math:`2\pi`
 if **every** value consumer is periodic. The check follows singleton
-dimensions and multiplication by an unmodified integer range to sine
-and cosine. For integer :math:`m`, replacing :math:`\theta` by
+dimensions, stacking, concatenation and multiplication by an unmodified
+integer range to sine and cosine. This covers a batch of Euler factors
+in one Wigner rotation. A single nonperiodic reader of the packed angles
+blocks this rule for that input. For integer :math:`m`, replacing :math:`\theta` by
 :math:`\theta+2\pi k` preserves both :math:`\sin(m\theta)` and
 :math:`\cos(m\theta)`. An exposed angle or fractional frequency blocks
 the substitution. See ``real_reference.periodic_angles`` for eligible

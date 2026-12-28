@@ -95,4 +95,35 @@ def register_data_type(k, **type_info):
             DATA_TYPES[k] &= ~TYPE_ATTRS[type_attr]
         
 
+def ase_multiplicity(info):
+    """Return the spin multiplicity (2S + 1) encoded by ASE metadata."""
+    from numbers import Real
+
+    multiplicity = None
+    for key in ("multiplicity", "spin"):
+        if key not in info:
+            continue
+        value = info[key]
+        if (not isinstance(value, Real) or isinstance(value, bool)
+                or not float(value).is_integer() or value < 1):
+            raise ValueError(f"Expected a positive integer multiplicity in {key}.")
+        if multiplicity is not None and multiplicity != value:
+            raise ValueError("Inconsistent spin and multiplicity metadata.")
+        multiplicity = int(value)
+    return 1 if multiplicity is None else multiplicity
+
+
+def ase_electronic_inputs(info):
+    """Read only declared ASE fields. An absent charge can mean sum(Q_init_a)."""
+    if ambiguous := {"Q", "S"} & info.keys():
+        raise ValueError(f"Remove {sorted(ambiguous)} from ASE metadata. "
+                         "Use charge for Q and multiplicity for S + 1.")
+    state = {}
+    if "charge" in info:
+        state["Q"] = info["charge"]
+    if "spin" in info or "multiplicity" in info:
+        state["S"] = ase_multiplicity(info) - 1
+    return state
+
+
 __all__ = ["is_int", "is_rounded", "is_atomic", "requires_grad", "is_idx", "get_tensor_rank", "is_target", "is_target_uq", "register_data_type", "is_grad"]

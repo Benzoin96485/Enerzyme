@@ -109,6 +109,7 @@ def test_recipe_facto(transport):
                         torch.testing.assert_close(q.grad, p.grad, atol=1e-10, rtol=1e-10)
 
 
+@torch._dynamo.config.patch(capture_dynamic_output_shape_ops=True)
 def test_facto_recipe_compiles():
     _, variants = _models()
     model = variants[1][0]

@@ -62,7 +62,11 @@ class FrozenCSR:
             or j.max() >= size
         ):
             raise ValueError("expected valid node indices in receiver order")
-        self.i, self.j, self.size = i.long().contiguous(), j.long().contiguous(), size
+        # Both advanced indexing and raw pointers can miss the negative
+        # bit of an already contiguous integer view.
+        self.i = i.long().contiguous().resolve_neg()
+        self.j = j.long().contiguous().resolve_neg()
+        self.size = size
         self.perm = None
         if unsorted:
             _, self.offsets, self.perm = receiver_csr(self.i, size)
@@ -79,7 +83,7 @@ class FrozenCSR:
 
             self.backend = _csr_cuda
 
-    def use_triton(self, *values, atomic=False):
+    def use_triton(self, *values, atomic=False, tuples=False):
         """Check the execution mode at dispatch, even for a prebuilt layout."""
         if self.backend is None or not self.i.numel():
             return False
@@ -89,6 +93,8 @@ class FrozenCSR:
             if x is not None
         ):
             raise ValueError("expected FP32 inputs on the CSR device")
+        if tuples and not self.backend.DEVICE_TUPLES:
+            return False
         return not (atomic and torch.are_deterministic_algorithms_enabled())
 
     def left(self, x):

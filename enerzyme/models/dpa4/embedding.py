@@ -227,7 +227,7 @@ class FocusEmbed(Embed):
 
 def focus_update(layer, state, ctx):
     x = layer(state.equi, state.aux["edge_cache"], state.edge)
-    return state._replace(equi=x)
+    return state.with_equi(x)
 
 
 def focus_radial_stack(core, built_layers):

@@ -8,6 +8,7 @@ import torch.nn.functional as F
 from .. import BaseFFLayer
 from ...functional import softplus_inverse
 from ...mp.ops import scatter_sum
+from ...mp.fusion_cost import planned_kernel
 from ...mp.basis.envelope import smooth_transition
 from .interpolation import pair_coefficients, project_species, species_groups
 
@@ -18,7 +19,21 @@ HF      s6=1.00000000, s8=1.61679827, a1=0.44959224, a2=3.35743605
 """
 
 
+_SPECIES_TABLES = (
+    "refsys", "zeff", "refh", "gam", "ascale", "alphaiw", "hcount", "rcov",
+    "en", "ncount_mask", "ncount_weight", "cn", "fixgweights", "refq",
+    "sqrt_r4r2", "alpha",
+)
+
+
+def _table(name):
+    path = os.path.join(os.path.dirname(__file__), "grimme_d4_tables", name + ".pth")
+    return torch.load(path, weights_only=True)
+
+
 class GrimmeD4EnergyLayer(BaseFFLayer):
+    _version = 2
+
     def __init__(
         self,
         cutoff: Optional[float] = None,
@@ -34,13 +49,14 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
         k6: float = 254.5553148552,  # 2*11.28174**2
         kn: float = 7.5,
         wf: float = 6.0,
-        max_Za: int = 87,
+        max_Za: int = 86,
         Hartree_in_E: float=1, Bohr_in_R: float=0.5291772108
     ) -> None:
         """ Initializes the D4DispersionEnergy class. """
         super().__init__(output_fields={"E_disp_a"})
         # Grimme's D4 dispersion is only parametrized up to Rn (Z=86)
-        assert max_Za <= 87
+        if not 1 <= max_Za <= 87:
+            raise ValueError("D4 supports atomic numbers 1 through 86.")
         # trainable parameters
         self.register_parameter(
             "_s6", Parameter(softplus_inverse(s6), requires_grad=False)
@@ -57,8 +73,8 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
         self.register_parameter(
             "_scaleq", Parameter(softplus_inverse(1.0), requires_grad=True)
         )  # for scaling charges of reference systems
-        # D4 constants
-        self.Zmax = max_Za
+        # max_Za is inclusive. Accept the old table length 87 as an alias.
+        self.Zmax = min(max_Za + 1, 87)
         self.Hartree_in_E = Hartree_in_E
         self.Bohr_in_R = Bohr_in_R  # factor of 0.5 prevents double counting
         self.set_cutoff(cutoff)
@@ -70,81 +86,38 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
         self.k6 = k6
         self.kn = kn
         self.wf = wf
-        # load D4 data
-        directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grimme_d4_tables")
-        self.register_buffer(
-            "refsys",  # [Zmax,max_nref]
-            torch.load(os.path.join(directory, "refsys.pth"))[:max_Za],
-        )
-        self.register_buffer(
-            "zeff", torch.load(os.path.join(directory, "zeff.pth"))[:max_Za]  # [Zmax]
-        )
-        self.register_buffer(
-            "refh",  # [Zmax,max_nref]
-            torch.load(os.path.join(directory, "refh.pth"))[:max_Za],
-        )
-        self.register_buffer(
-            "sscale", torch.load(os.path.join(directory, "sscale.pth"))  # [18]
-        )
-        self.register_buffer(
-            "secaiw", torch.load(os.path.join(directory, "secaiw.pth"))  # [18,23]
-        )
-        self.register_buffer(
-            "gam", torch.load(os.path.join(directory, "gam.pth"))[:max_Za]  # [Zmax]
-        )
-        self.register_buffer(
-            "ascale",  # [Zmax,max_nref]
-            torch.load(os.path.join(directory, "ascale.pth"))[:max_Za],
-        )
-        self.register_buffer(
-            "alphaiw",  # [Zmax,max_nref,23]
-            torch.load(os.path.join(directory, "alphaiw.pth"))[:max_Za],
-        )
-        self.register_buffer(
-            "hcount",  # [Zmax,max_nref]
-            torch.load(os.path.join(directory, "hcount.pth"))[:max_Za],
-        )
-        self.register_buffer(
-            "casimir_polder_weights",  # [23]
-            torch.load(os.path.join(directory, "casimir_polder_weights.pth"))[:max_Za],
-        )
-        self.register_buffer(
-            "rcov", torch.load(os.path.join(directory, "rcov.pth"))[:max_Za]  # [Zmax]
-        )
-        self.register_buffer(
-            "en", torch.load(os.path.join(directory, "en.pth"))[:max_Za]  # [Zmax]
-        )
-        self.register_buffer(
-            "ncount_mask",  # [Zmax,max_nref,max_ncount]
-            torch.load(os.path.join(directory, "ncount_mask.pth"))[:max_Za],
-        )
-        self.register_buffer(
-            "ncount_weight",  # [Zmax,max_nref,max_ncount]
-            torch.load(os.path.join(directory, "ncount_weight.pth"))[:max_Za],
-        )
-        self.register_buffer(
-            "cn",  # [Zmax,max_nref,max_ncount]
-            torch.load(os.path.join(directory, "cn.pth"))[:max_Za],
-        )
-        self.register_buffer(
-            "fixgweights",  # [Zmax,max_nref]
-            torch.load(os.path.join(directory, "fixgweights.pth"))[:max_Za],
-        )
-        self.register_buffer(
-            "refq",  # [Zmax,max_nref]
-            torch.load(os.path.join(directory, "refq.pth"))[:max_Za],
-        )
-        self.register_buffer(
-            "sqrt_r4r2",  # [Zmax]
-            torch.load(os.path.join(directory, "sqrt_r4r2.pth"))[:max_Za],
-        )
-        self.register_buffer(
-            "alpha",  # [Zmax,max_nref,23]
-            torch.load(os.path.join(directory, "alpha.pth"))[:max_Za],
-        )
+        for name in ("sscale", "secaiw", "casimir_polder_weights"):
+            self.register_buffer(name, _table(name))
+        for name in _SPECIES_TABLES:
+            # The secondary reference systems index zeff and gam even for H/C/O.
+            count = max(self.Zmax, len(self.sscale)) if name in ("zeff", "gam") else self.Zmax
+            self.register_buffer(name, _table(name)[:count])
         self.max_nref = self.refsys.size(-1)
         self._compute_refc6()
         self.reset_parameters()
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, *args):
+        # Older layers omitted the last species. Extend only complete legacy
+        # tables with the original constant, preserving all checkpoint rows.
+        # Smaller legacy tables could not initialize the 23-point quadrature.
+        if local_metadata.get("version", 1) < 2 and self.Zmax > 23 and all(
+            prefix + name in state_dict
+            and state_dict[prefix + name].shape == getattr(self, name)[:-1].shape
+            for name in _SPECIES_TABLES
+        ):
+            for name in _SPECIES_TABLES:
+                saved = state_dict[prefix + name]
+                row = _table(name)[self.Zmax - 1:self.Zmax].to(saved)
+                state_dict[prefix + name] = torch.cat((saved, row))
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, *args)
+        # The table depends on both _scaleq and the checkpoint's reference data.
+        self._compute_refc6()
+
+    def train(self, mode: bool = True):
+        if not mode:
+            # An optimizer step may follow the last training forward.
+            self._refresh_refc6()
+        return super().train(mode)
 
     def reset_parameters(self) -> None:
         """ For compatibility with other modules. """
@@ -152,6 +125,9 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
 
     def set_cutoff(self, cutoff: Optional[float] = None) -> None:
         """ Can be used to change the cutoff. """
+        # Preserve the declared geometry radius. A round trip through Bohr
+        # can move it by one representable value when selecting a crossing.
+        self._cutoff_in_R = cutoff
         if cutoff is None:
             self.cutoff = None
             self.cuton = None
@@ -159,18 +135,41 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
             self.cutoff = cutoff / self.Bohr_in_R
             self.cuton = self.cutoff - self.Bohr_in_R
 
+    def _reference_key(self):
+        # Optimizers, dtype changes and edits to tabulated data all change
+        # this derived buffer. Avoid reading device scalars in a force loop.
+        inputs = (self._scaleq, self.refsys, self.zeff, self.refh, self.sscale,
+                  self.secaiw, self.gam, self.ascale, self.alphaiw, self.hcount,
+                  self.casimir_polder_weights)
+        if not any(t.is_inference() for t in inputs):
+            return self.g_a, self.g_c, tuple((id(t), t._version, t.dtype) for t in inputs)
+
     def _compute_refc6(self) -> None:
-        """
-        Function to compute the refc6 tensor. Important: If the charges of
-        reference systems are scaled and the scaleq parameter changes (e.g.
-        during training), then the refc6 tensor must be recomputed for correct
-        results.
-        """
+        self.register_buffer("refc6", self._reference_table(), persistent=False)
+        self._refc6_key = self._reference_key()
+
+    def _refresh_refc6(self) -> Tensor:
+        # A transformed call cannot use version counters or retain its tensors.
+        if (torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active()
+                or torch.jit.is_tracing()
+                or (self.training and self._scaleq.is_cuda and torch.cuda.is_current_stream_capturing())):
+            return self._reference_table()
+        key = self._reference_key()
+        if key is None:
+            return self._reference_table()
+        if key != self._refc6_key:
+            self._compute_refc6()
+        return self.refc6
+
+    def _reference_table(self) -> Tensor:
+        # SpookyNet treats the quadrature table as a constant for each step.
+        # Detach also blocks forward-mode duals. _charge_weights still
+        # differentiates the explicit charge scaling.
         with torch.no_grad():
-            allZ = torch.arange(self.Zmax)
-            is_ = self.refsys[allZ, :]
+            # Legacy Module.type(...) also casts integer index buffers.
+            is_ = self.refsys.long()
             iz = self.zeff[is_]
-            refh = self.refh[allZ, :] * F.softplus(self._scaleq)
+            refh = self.refh * F.softplus(self._scaleq.detach())
             qref = iz
             qmod = iz + refh
             ones_like_qmod = torch.ones_like(qmod)
@@ -188,26 +187,24 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
                 ).view(-1, self.max_nref, 1)
             )
             alpha = torch.max(
-                self.ascale[allZ, :].view(-1, self.max_nref, 1)
-                * (
-                    self.alphaiw[allZ, :, :]
-                    - self.hcount[allZ, :].view(-1, self.max_nref, 1) * alpha
-                ),
+                self.ascale[..., None] * (self.alphaiw - self.hcount[..., None] * alpha),
                 torch.zeros_like(alpha),
             )
-            alpha_expanded = alpha.view(
-                alpha.size(0), 1, alpha.size(1), 1, -1
-            ) * alpha.view(1, alpha.size(0), 1, alpha.size(1), -1)
-            self.register_buffer(
-                "refc6",
-                3.0
-                / math.pi
-                * torch.sum(
-                    alpha_expanded * self.casimir_polder_weights.view(1, 1, 1, 1, -1),
-                    -1,
-                ),
-                persistent=False,
-            )
+            # Contract the 23 frequencies as a weighted Gram matrix instead
+            # of allocating the species-pair x reference-pair x frequency grid.
+            # The narrow FP64 product also avoids AMP and reduced matmul modes.
+            if alpha.device.type in ("cpu", "cuda"):
+                n, m, _ = alpha.shape
+                a = alpha.flatten(0, 1).double()
+                gram = (a * self.casimir_polder_weights) @ a.T
+                gram = (1.5 / math.pi) * (gram + gram.T)
+                return gram.view(n, m, n, m).transpose(1, 2).to(self.refh.dtype)
+            # Individual products in the frequency sum can overflow FP16.
+            if alpha.dtype in (torch.float16, torch.bfloat16):
+                alpha = alpha.float()
+            weights = self.casimir_polder_weights
+            product = alpha[:, None, :, None, :] * alpha[None, :, None, :, :]
+            return (3.0 / math.pi * (product * weights).sum(-1)).to(self.refh.dtype)
 
     def _coordination(self, distance, rcov_i, rcov_j, en_i, en_j):
         # calculate coordination numbers
@@ -264,7 +261,7 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
         )
         return zeta
 
-    def _explicit_c6(self, zeta, Zi, Zj, idx_i, idx_j):
+    def _explicit_c6(self, zeta, Zi, Zj, idx_i, idx_j, refc6):
         if zeta.device.type == "cpu" and torch.compiler.is_compiling():
             # A single indexed read accumulates derivatives from both endpoints.
             # Inductor's CPU fusion can drop these derivatives when lowering
@@ -276,7 +273,7 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
         else:  # gathering is faster on GPUs
             zetai = torch.gather(zeta, 0, idx_i.view(-1, 1).expand(-1, zeta.size(1)))
             zetaj = torch.gather(zeta, 0, idx_j.view(-1, 1).expand(-1, zeta.size(1)))
-        refc6ij = self.refc6[Zi, Zj, :, :]
+        refc6ij = refc6[Zi, Zj, :, :]
         zetaij = zetai.view(zetai.size(0), zetai.size(1), 1) * zetaj.view(
             zetaj.size(0), 1, zetaj.size(1)
         )
@@ -322,18 +319,20 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
         weights = self._coordination_weights(Za, scatter_sum(cn, idx_i, len(Za)))
         radii = math.sqrt(3) * self.sqrt_r4r2[Zi] * self.sqrt_r4r2[Zj]
         damping = self._damping(distances, radii, parameters)
+        refc6 = self._refresh_refc6()
         groups = species_groups(Za, idx_i, weights)
         if groups is not None:
             elements, types = groups
-            tables = self.refc6[elements[:, None], elements]
+            tables = refc6[elements[:, None], elements]
 
         def per_member(charges):
             zeta = self._charge_weights(Za, charges, weights)
             if groups is None:
-                c6 = self._explicit_c6(zeta, Zi, Zj, idx_i, idx_j)
+                c6 = self._explicit_c6(zeta, Zi, Zj, idx_i, idx_j, refc6)
             else:
                 projected = project_species(zeta, tables, types)
-                c6 = pair_coefficients(zeta, projected, types, idx_i, idx_j)
+                trial = planned_kernel(self) if Qa.ndim == 1 else None
+                c6 = pair_coefficients(zeta, projected, types, idx_i, idx_j, trial=trial)
             return scatter_sum(-c6 * damping * self.Hartree_in_E / 2, idx_i, len(Za))
 
         if Qa.ndim == 2 and Qa.size(1) > 1:

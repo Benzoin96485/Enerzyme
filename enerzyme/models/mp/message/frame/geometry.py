@@ -172,13 +172,31 @@ def leftnet_edge_frame(
     return torch.stack((edge_unit, cross, vertical), dim=-1), edge_unit
 
 
+def _all_other_atoms(i, j, degree, batch, counts):
+    """Rows containing exactly one copy of every other atom in their graph."""
+    n = degree.numel()
+    groups = batch_size_from_counts(counts)
+    if batch is None or groups == 1:
+        size = n
+    else:
+        size = scatter_sum(torch.ones_like(batch), batch, groups)[batch]
+    # The degree alone is insufficient for periodic images. Sorting integer
+    # pairs also handles a shuffled list without a quadratic adjacency matrix.
+    keys, order = (i.long() * n + j).sort()
+    duplicate = torch.cat((torch.zeros_like(keys[:1], dtype=torch.bool), keys[1:] == keys[:-1]))
+    invalid = duplicate | (i == j)[order]
+    return (degree == size - 1) & (scatter_sum(invalid.long(), i[order], n) == 0)
+
+
 def leftnet_node_frame(
     pos: Tensor,
     idx_i: Tensor,
     idx_j: Tensor,
     eps: float,
+    batch: Tensor | None = None,
+    counts=None,
 ) -> Tensor:
-    """Per-atom frame from the neighbor centroid (Du et al., Eq. 10).
+    """Per-atom frame from the neighbor centroid on centered positions (Du et al., Eq. 10).
 
     The reference crosses ``pos × mean`` rather than ``mean × pos``, which
     flips the pseudovector axis relative to the printed formula. Degenerate
@@ -196,7 +214,8 @@ def leftnet_node_frame(
     scale = torch.linalg.vector_norm(pos, dim=-1, keepdim=True) * torch.linalg.vector_norm(mean, dim=-1, keepdim=True)
     noise = 32 * torch.finfo(pos.dtype).eps * scale
     collinear = torch.linalg.vector_norm(normal, dim=-1, keepdim=True) <= noise
-    normal = torch.where(collinear, torch.zeros_like(normal), normal)
+    complete = _all_other_atoms(idx_i, idx_j, count, batch, counts)
+    normal = torch.where(collinear | complete[:, None], torch.zeros_like(normal), normal)
     cross = unit_vector(normal, eps)
     vertical = torch.cross(diff, cross, dim=-1)
     frame = torch.stack((diff, cross, vertical), dim=-1)

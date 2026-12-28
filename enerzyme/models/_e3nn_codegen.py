@@ -20,9 +20,12 @@ def traceable_e3nn_kernels():
     import e3nn
 
     with construction_lock:
-        previous = e3nn.get_optimization_defaults()["jit_script_fx"]
+        previous = e3nn.get_optimization_defaults()
         try:
             e3nn.set_optimization_defaults(jit_script_fx=False)
             yield
         finally:
-            e3nn.set_optimization_defaults(jit_script_fx=previous)
+            # e3nn 0.6 maps the legacy flag to jit_mode. Restore that mode last.
+            e3nn.set_optimization_defaults(**{
+                key: previous[key] for key in ("jit_script_fx", "jit_mode") if key in previous
+            })

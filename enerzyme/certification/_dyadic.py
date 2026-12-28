@@ -7,6 +7,27 @@ from fractions import Fraction
 DISTANCE_RULE = "aligned_dyadic_ceiling_binary64"
 
 
+def upper_float(x, *, error=None):
+    """Round an exact rational or Arb endpoint outwards, including subnormals."""
+    try:
+        y = float(x)
+    except OverflowError as cause:
+        if error is None:
+            raise
+        raise ValueError(error) from cause
+    if y < x:
+        y = math.nextafter(y, math.inf)
+    if error is not None and not math.isfinite(y):
+        raise ValueError(error)
+    return y
+
+
+def lower_float(x):
+    """Round a nonnegative endpoint down toward zero."""
+    y = float(x)
+    return math.nextafter(y, 0.) if y > x else y
+
+
 def integers(values):
     """Express a nonempty sequence over its largest power-of-two denominator."""
     pairs = [float(x).as_integer_ratio() for x in values]

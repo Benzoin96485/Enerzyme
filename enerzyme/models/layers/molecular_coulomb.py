@@ -2,6 +2,7 @@
 import torch
 from torch.autograd.function import once_differentiable
 
+from ..mp.backend_precision import full_precision_matmul
 from .geometry import radial_distance
 from .molecular_blocks import molecular_block_rows
 
@@ -9,13 +10,13 @@ from .molecular_blocks import molecular_block_rows
 def _apply_kernel(kernel, charges):
     # In FP32 the CUDA matmul policy can allow TF32. Direct reductions keep
     # full precision without changing the caller's process-wide policy.
-    if charges.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest":
+    if charges.dtype == torch.float32 and not full_precision_matmul():
         return torch.stack([(kernel * q).sum(1) for q in charges.unbind(1)], dim=1)
     return kernel @ charges
 
 
 def _channel_products(left, right):
-    if left.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest":
+    if left.dtype == torch.float32 and not full_precision_matmul():
         result = left.new_zeros((len(left), len(right)))
         for a, b in zip(left.unbind(1), right.unbind(1)):
             result.addcmul_(a[:, None], b[None, :])

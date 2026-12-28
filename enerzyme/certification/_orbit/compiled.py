@@ -162,6 +162,9 @@ def _single(block, step, graph, inputs, max_response):
         return [total([rows[i] for i in ids]) for ids in graph.incoming]
     if rule == "graph_attention":
         attn = step.operands["attention"]
+        initial = None
+        if len(op.inputs) == 2:
+            *inputs, initial = inputs
         if attn.kind == "softmax_receiver":
             logits, messages = inputs
             one = constant(zeros((1,)) + 1, graph.dim)
@@ -170,8 +173,11 @@ def _single(block, step, graph, inputs, max_response):
             logits, windows, messages = inputs
         eps = arb(attn.literal.get("eps", 1e-16))
         world = [f.apply(x, inverse=True) for f, x in zip(graph.frames, messages, strict=True)]
-        return [graph_attention([logits[i] for i in ids], [windows[i] for i in ids], eps,
-                                [world[i] for i in ids], max_response=max_response) for ids in graph.incoming]
+        pooled = [graph_attention([logits[i] for i in ids], [windows[i] for i in ids], eps,
+                                  [world[i] for i in ids], max_response=max_response) for ids in graph.incoming]
+        if initial is not None:
+            return [base + update for base, update in zip(initial, pooled, strict=True)]
+        return pooled
     if rule == "normalized_scores":
         return _scores(block, step, graph, inputs)
     if rule == "gated_grid":

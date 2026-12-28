@@ -474,6 +474,7 @@ def _force_fixture(dipole=False, lmax=1):
 
 
 def test_fullgraph_energy_force_loss_keeps_unused_vector_weights_out_of_adamw():
+    import pytest
     from torch._dynamo import config
 
     model, batch = _force_fixture()
@@ -486,8 +487,12 @@ def test_fullgraph_energy_force_loss_keeps_unused_vector_weights_out_of_adamw():
         return out["E"], out["Fa"]
 
     with config.patch(capture_dynamic_output_shape_ops=True, capture_scalar_outputs=True):
-        energy, forces = torch.compile(energy_forces, fullgraph=True, backend="aot_eager")(batch)
+        compiled = torch.compile(energy_forces, fullgraph=True, backend="aot_eager")
+        energy, forces = compiled(batch)
         (energy.square().sum() + forces.square().sum()).backward()
+        # The range inserts three self pairs, but no species messages survive.
+        with pytest.raises(RuntimeError, match="self-only.*ordinary torch.compile"):
+            compiled(dict(batch, Ra=(10 * batch["Ra"]).detach().requires_grad_()))
     assert model.blocks[0].module.s_proj.weight.grad is not None
     assert weights.grad is None
     optimizer.step()
@@ -665,3 +670,19 @@ def test_compiled_vector_training_honors_internal_backward_hooks_and_wrapped_fin
         torch.testing.assert_close(compare(), baseline)
     finally:
         torch.compiler.reset()
+
+
+def test_legacy_nonself_rows_respect_live_neighbor_hooks(monkeypatch):
+    from enerzyme.models.layers import compiled_grad
+
+    monkeypatch.setattr(compiled_grad, "_SEPARATE_NONZERO", True)
+    model, batch = _force_fixture()
+    assert not model.requires.topology
+    _, topology = compiled_grad._prepare_radius_graph(model, batch)
+    rows = topology.root["nonself_rows"]
+    assert rows.numel() == (batch["idx_i"] != batch["idx_j"]).sum()
+    with model.embed.neighborhood.register_forward_pre_hook(lambda module, args: args):
+        assert compiled_grad._prepare_radius_graph(model, batch)[1] is None
+    assert compiled_grad._prepare_radius_graph(model, batch)[1] is not None
+    monkeypatch.setattr(compiled_grad, "_SEPARATE_NONZERO", False)
+    assert compiled_grad._prepare_radius_graph(model.eval(), batch)[1] is None

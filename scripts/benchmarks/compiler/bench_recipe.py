@@ -12,6 +12,7 @@ import torch
 from enerzyme.models.ff import build_model
 from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
 from enerzyme.models.mp.recipe import load_recipe
+from enerzyme.models.presets.recipe import _standalone_params
 
 
 def benchmark(args):
@@ -23,9 +24,7 @@ def benchmark(args):
     spec = load_recipe(args.recipe)
     if args.width:
         spec["channels"] = args.width
-    params = dict(
-        dim_embedding=spec["channels"], num_rbf=spec["num_rbf"], cutoff_sr=spec["cutoff"], max_Za=94, recipe=spec
-    )
+    params = _standalone_params(spec)
     native_v2 = getattr(args, "native_v2", False)
     native_v3 = getattr(args, "native_v3", False)
     native_ops = getattr(args, "native_ops", False)

@@ -4,6 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ..backend_precision import full_precision_matmul
 from ..ops import gather_sender
 from .guards import can_inline
 from .md_kernels import allow_eager_kernels
@@ -22,7 +23,7 @@ def _can_project(layer, columns):
         and allow_eager_kernels() and not torch.are_deterministic_algorithms_enabled()
         and first.device.type in ("cpu", "cuda") and first.dtype in (torch.float32, torch.float64)
         and all(t.dtype == layer.weight.dtype for t in columns) and not torch.is_autocast_enabled(first.device.type)
-        and (first.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest")
+        and (first.dtype != torch.float32 or full_precision_matmul())
     )
 
 

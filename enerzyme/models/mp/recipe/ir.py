@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -28,7 +28,10 @@ class Port:
     @property
     def degree(self):
         # Single-degree harmonics include the rank-six FACTO tower.
-        _require(re.fullmatch("[0-6][eo]", self.irrep), "expected a single irrep, got packed coefficients")
+        # Port.shape also runs when constructing empty state inside a
+        # coordinate VJP. A Python regexp can force a graph break there.
+        _require(len(self.irrep) == 2 and self.irrep[0] in "0123456" and self.irrep[1] in "eo",
+                 "expected a single irrep, got packed coefficients")
         return int(self.irrep[0])
 
     @property
@@ -73,6 +76,13 @@ class Program:
     # the operator must prove that it still represents a plain affine map.
     affine_paths: dict[str, tuple[str, str]] | None = None
 
+    def describe(self):
+        """Keep earlier calibration signatures for programs without fixed inputs."""
+        result = asdict(self)
+        if not self.fixed_inputs:
+            result.pop("fixed_inputs")
+        return result
+
 
 def _require(valid, message):
     if not valid:
@@ -80,13 +90,20 @@ def _require(valid, message):
 
 
 class _Loader(yaml.SafeLoader):
-    def construct_mapping(self, node, deep=False):
+    modelhub = False
+
+    def compose_mapping_node(self, anchor):
+        # Check each literal mapping once, before SafeLoader flattens <<
+        # defaults. This also checks unanchored maps used only in a merge.
+        node = super().compose_mapping_node(anchor)
         keys = set()
         for key, _ in node.value:
-            name = self.construct_object(key, deep=deep)
-            _require(isinstance(name, str) and name not in keys, f"non-string or duplicate key {name!r}")
+            merge = self.modelhub and key.tag == "tag:yaml.org,2002:merge"
+            name = "<<" if merge else self.construct_object(key)
+            valid = isinstance(name, str) or self.modelhub and type(name) in (int, float)
+            _require(valid and name not in keys, f"non-string or duplicate key {name!r}")
             keys.add(name)
-        return super().construct_mapping(node, deep=deep)
+        return node
 
 
 # PyYAML normally requires a decimal point and a signed exponent. JSON
@@ -97,9 +114,37 @@ _Loader.add_implicit_resolver(
 )
 
 
+class _ModelhubLoader(_Loader):
+    # Accept numeric configuration keys and YAML merge defaults as in training.
+    modelhub = True
+
+
+class _TrainingLoader(_ModelhubLoader):
+    # Match training YAML for both named and inline models, including scalars like 1e-6.
+    yaml_implicit_resolvers = yaml.SafeLoader.yaml_implicit_resolvers
+
+
 def load_recipe(path):
     """Load a YAML or JSON recipe document without evaluating Python."""
     return yaml.load(Path(path).read_text(encoding="utf8"), Loader=_Loader)
+
+
+def check_recipe_placement(entry, ff_id="recipe", *, named=False):
+    """Catch an ignored program before the default Core can be selected."""
+    scopes = [(entry, "build_params")]
+    if isinstance(entry.get("layers"), (list, tuple)):
+        scopes.extend((layer, "params") for layer in entry["layers"]
+                      if isinstance(layer, dict) and layer.get("name") == "Core")
+    for owner, key in scopes:
+        options = owner.get(key)
+        fields = owner.keys() | (options.keys() if isinstance(options, dict) else set())
+        if named:
+            _require("recipe" not in fields and not {"blocks", "schedule"} <= fields,
+                     f"Use architecture: recipe for an inline program at {ff_id}. "
+                     "block_backend: recipe runs the named Core's own template.")
+            continue
+        _require("recipe" not in owner and not {"schema", "blocks", "schedule"}.intersection(fields),
+                 f"Place the inline program under build_params.recipe or Core.params.recipe at {ff_id}.")
 
 
 def modelhub_entry(config, ff_id="FF01", *, allow_named=False):
@@ -108,20 +153,19 @@ def modelhub_entry(config, ff_id="FF01", *, allow_named=False):
     Recipe template consumers require an inline recipe. Inspection and
     calibration also accept ordinary presets, including omitted defaults.
     """
-    if (allow_named and isinstance(config, dict) and "architecture" in config
-            and set(config) <= {"architecture", "layers", "build_params", "active", "suffix", "loss"}):
+    if (isinstance(config, dict) and "architecture" in config
+            and set(config) <= {"architecture", "layers", "build_params", "active", "suffix", "loss",
+                                "recipe", "schema", "blocks", "schedule"}):
         # A single, self-contained layer stack has no other IDs.
         config = {"Modelhub": {"internal_FFs": {"FF01": config}}}
     if not isinstance(config, dict) or "Modelhub" not in config:
+        _require(not allow_named or ff_id == "FF01", "--ff requires a Modelhub document")
         return None
     hub = config["Modelhub"]
     _require(isinstance(hub, dict), "Modelhub must be a mapping")
     try:
-        fields = hub.get("internal_FFs", {})
-        if allow_named:
-            # Match ModelHub._init_models, including older configurations
-            # listing built-in presets under external_FFs.
-            fields = {**fields, **hub.get("external_FFs", {})}
+        # Source-only proofs must inspect the same ID as ModelHub._init_models.
+        fields = {**hub.get("internal_FFs", {}), **hub.get("external_FFs", {})}
         entry = fields[ff_id]
     except (KeyError, TypeError) as error:
         raise ValueError(f"expected Modelhub force field {ff_id!r} (select an ID with --ff)") from error
@@ -129,12 +173,27 @@ def modelhub_entry(config, ff_id="FF01", *, allow_named=False):
         isinstance(entry, dict) and isinstance(entry.get("architecture"), str),
         f"expected a Modelhub architecture at {ff_id}",
     )
-    if entry["architecture"] == "recipe" or not allow_named:
-        _require(
-            entry["architecture"] == "recipe" and isinstance(entry.get("build_params"), dict),
-            f"expected a Modelhub recipe pipeline with build_params at {ff_id}",
-        )
-    return entry
+    # The preset registry is case-insensitive. Match it before deciding
+    # which scalar resolver and required fields apply to this entry.
+    from ...presets import get_architecture
+
+    try:
+        recipe = get_architecture(entry["architecture"]).name == "recipe"
+    except NotImplementedError:
+        if allow_named:  # A third-party entry can be read before its factory is registered.
+            return entry
+        recipe = False
+    _require(recipe or allow_named, f"expected a Modelhub recipe pipeline at {ff_id}")
+    check_recipe_placement(entry, ff_id, named=not recipe)
+    if not recipe:
+        return entry
+    params = entry.get("build_params")
+    if params is None:
+        from ...presets.recipe import DEFAULT_BUILD_PARAMS
+
+        params = DEFAULT_BUILD_PARAMS.copy()
+    _require(isinstance(params, dict), f"expected Modelhub build_params at {ff_id}")
+    return dict(entry, architecture="recipe", build_params=params)
 
 
 def load_model_document(path, ff_id="FF01"):
@@ -142,15 +201,17 @@ def load_model_document(path, ff_id="FF01"):
 
     Named configurations follow the YAML conventions used for training,
     including merge keys and numeric keys in unrelated data settings.
-    Standalone and inline recipes retain their stricter symbol checks.
+    All files reject duplicate keys. Standalone recipes require string keys.
     """
     text = Path(path).read_text(encoding="utf8")
-    document = yaml.safe_load(text)
+    document = yaml.load(text, Loader=_TrainingLoader)
     entry = modelhub_entry(document, ff_id, allow_named=True)
-    if entry is not None and entry["architecture"] != "recipe":
-        return document, entry
-    document = yaml.load(text, Loader=_Loader)
-    return document, modelhub_entry(document, ff_id, allow_named=True)
+    if entry is None:
+        return yaml.load(text, Loader=_Loader), None
+    if entry["architecture"] == "recipe" and Path(path).suffix.lower() == ".json":
+        document = yaml.load(text, Loader=_ModelhubLoader)
+        entry = modelhub_entry(document, ff_id, allow_named=True)
+    return document, entry
 
 
 def _name(value):

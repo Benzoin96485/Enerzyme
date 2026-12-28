@@ -80,6 +80,26 @@ def test_fixed_branch_measurements_are_reproducible(name):
         assert r["force_gap"] < 1.e-13
 
 
+def test_slope_steps_share_one_envelope_per_pose(monkeypatch):
+    poses = []
+
+    def measure(model, data, **options):
+        result = measure_force_response(model, data, **options)
+        if "product_envelope" in result:
+            poses.append(data["Ra"].tolist())
+        return result
+
+    monkeypatch.setattr("enerzyme.diagnostics.audit.response.measure_force_response", measure)
+    steps = [1.e-5, 2.e-5, 5.e-6]
+    rows = list(records("spinconv", steps=steps))
+    assert [row["backend"] for row in rows] == ["native", "recipe"]
+    assert len(poses) == 4 and poses[:2] == poses[2:] and poses[0] != poses[1]
+    for row in rows:
+        assert [s["step"] for s in row["controls"]] == steps
+        assert row["slope"] == row["controls"][0]
+        assert row["force_gap"] <= row["product_envelope"]
+
+
 def test_table_check_does_not_depend_on_default_dtype():
     dtype = torch.get_default_dtype()
     try:

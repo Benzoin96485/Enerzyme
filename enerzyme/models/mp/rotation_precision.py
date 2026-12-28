@@ -7,12 +7,13 @@ from time import perf_counter_ns
 import torch
 
 from ...certification._dyadic import DISTANCE_RULE
+from ...certification.inputs import _embedding_graph, _fixed_scope, embedding_inputs
 from .calibration import _copy_model
 from .fusion import compile_layers
 from .fusion_cost import program_signature
 from .precision import _choices, _install, _plans
 from .precision_core import core_regions
-from .precision_identity import numerical_target, options_digest, policy_digest, runtime
+from .precision_identity import dispatch_digest, numerical_target, options_digest, policy_digest, runtime
 from .precision_tables import _fp64_reductions, _restore_tables, _stored_double, rebuild_precision_tables
 from .recipe.precision_report import (
     MIXED_CAST_RULE, _check_seed, _control, _distance, _dtypes, _first_pose, _fixed_execution, _format,
@@ -23,7 +24,8 @@ from .recipe.rotation_risk import (
 )
 
 
-_FORMAT = "enerzyme.rotation_precision.v2"
+_FORMAT = "enerzyme.rotation_precision.v4"
+_GRAPH_DIGESTS = ("graph_sha256", "edge_multiset_sha256", "input_multiset_sha256")
 
 
 def _identity(model):
@@ -37,10 +39,36 @@ def _identity(model):
     if any(not can_inline(m) for m in model.modules()):
         raise ValueError("Use a model without hooks or overridden forwards for precision replay.")
     return dict(program=program_signature(model), options_sha256=options_digest(model), **_dtypes(model, fmt),
+                dispatch_sha256=dispatch_digest(model),
                 test_mode=getattr(model, "test_mode", None),
+                # Identical weights can switch the forward and force VJP from MM
+                # to BMM when frozen. Program order already binds these bits to names.
+                parameter_grad=[p.requires_grad for p in model.parameters()],
                 tensors_sha256=model_digest(model),
                 config_sha256=getattr(model, "_certification_source", {}).get("config_sha256"),
                 target=numerical_target(device), runtime=runtime())
+
+
+def _prior_policies(model):
+    return [p["policy_sha256"] for p in getattr(model, "_certification_policies", ())]
+
+
+def _bind_selected_weights(net, report):
+    """Transfer provenance only across a verified source-to-policy conversion."""
+    if hasattr(net, "_certification_tensors_sha256"):
+        matched = net._certification_tensors_sha256 == report["source"]["tensors_sha256"]
+        net._certification_tensors_sha256 = report["selected_model"]["tensors_sha256"] if matched else None
+    # Keep only the selection inputs and their provenance. Passing a
+    # returned model to assess must not turn calibration data into a test
+    # set. Do not attach candidate timings or a historical pass.
+    design = report["design"]
+    evidence = dict(
+        format=report["format"], policy_sha256=report["policy_sha256"], selected=report["selected"],
+        input_dtype=_format(net)[1], calibration=design.get("calibration_frames", 0),
+        holdout=design.get("holdout_frames", 0), hashes={k: tuple(design[k]) for k in _GRAPH_DIGESTS},
+    )
+    net._certification_policies = (*getattr(net, "_certification_policies", ()), evidence)
+    return net
 
 
 def _local_plans(net):
@@ -54,7 +82,7 @@ def _local_plans(net):
         yield from (plan for plan in pair if plan is not None)
 
 
-def _input_policies(low):
+def _input_policies(low, *, selected=None):
     """Preserve graph inputs, optionally ending the wide path after geometry."""
     from ..layers._base_layer import BaseFFCore
     from .precision_regions import geometry_boundary
@@ -63,12 +91,13 @@ def _input_policies(low):
         return
     # Some pipelines cannot consume double inputs with single weights. Their
     # pilot records the incompatibility and the remaining search continues.
-    mixed = _copy_model(low)
-    mixed.precision_input_dtype = torch.float64
-    yield "fp32_fp64_inputs", mixed, dict(input_dtype="torch.float64")
-    del mixed
+    if selected in (None, "fp32_fp64_inputs"):
+        mixed = _copy_model(low)
+        mixed.precision_input_dtype = torch.float64
+        yield "fp32_fp64_inputs", mixed, dict(input_dtype="torch.float64")
+        del mixed
 
-    if not geometry_boundary(low):
+    if selected not in (None, "fp32_fp64_geometry") or not geometry_boundary(low):
         return
     mixed = _copy_model(low)
     mixed.precision_input_dtype = torch.float64
@@ -84,41 +113,45 @@ def _input_policies(low):
     )
 
 
-def _candidates(model, max_local, allow_downcast, try_fp64_inputs=False):
-    yield "original", _copy_model(model), {}
+def _candidates(model, max_local, allow_downcast, try_fp64_inputs=False, *, selected=None):
+    """Replay uses the pilot's eligibility rules and order, building only the selected model."""
+    if selected in (None, "original"):
+        yield "original", _copy_model(model), {}
     _, input_dtype = _format(model)
-    if input_dtype == torch.float32 or allow_downcast:
+    if (input_dtype == torch.float32 or allow_downcast) and (
+            selected is None or selected.startswith(("fp32", "local_"))):
         low = compile_layers(_copy_model(model).float(), enabled=False)
         if hasattr(low, "precision_input_dtype"):
             del low.precision_input_dtype
             if hasattr(low, "_precision_after_geometry"):
                 del low._precision_after_geometry
-        if input_dtype == torch.float64:
+        if input_dtype == torch.float64 and selected in (None, "fp32"):
             yield "fp32", low, {}
         if try_fp64_inputs:
-            yield from _input_policies(low)
+            yield from _input_policies(low, selected=selected)
         for index, plan in enumerate(islice(_local_plans(low), max_local)):
+            name = f"local_{index}"
+            if selected not in (None, name):
+                continue
             description = [r.describe(low) for r in plan]
-            yield f"local_{index}", _install(_copy_model(low), plan), dict(regions=description)
+            yield name, _install(_copy_model(low), plan), dict(regions=description)
         del low
     # Some modules rebuild canonical coefficients on .double(). A pure
     # promotion and a table rebuild are separate, auditable policies.
     # Deployment policies evaluate learned embedding projections in
     # their new format. Only measurements pin the effective lookup.
-    high = compile_layers(_stored_double(model)[0], enabled=False)
-    if _parameter_format(model)[1] != torch.float64:
-        yield "fp64", high, {}
+    if selected in (None, "fp64") and _parameter_format(model)[1] != torch.float64:
+        yield "fp64", compile_layers(_stored_double(model)[0], enabled=False), {}
+    if selected in (None, "fp64_tables"):
         # A prior execution may have mutated buffers. Do not let the
         # table policy inherit any state from the preceding pilot.
-        del high
         high = compile_layers(_stored_double(model)[0], enabled=False)
-    # The candidate is regenerated for validation, never mutated after
-    # selection. A pilot does not retain several full models on the GPU.
-    tables = _restore_tables(high)
-    if tables["changes"]:
-        yield "fp64_tables", high, dict(tables=tables)
-    del high
-    yield from _wide_reductions(model)
+        tables = _restore_tables(high)
+        if tables["changes"]:
+            yield "fp64_tables", high, dict(tables=tables)
+        del high
+    if selected in (None, "fp64_compute"):
+        yield from _wide_reductions(model)
 
 
 def _wide_reductions(model, order=None):
@@ -157,12 +190,14 @@ def _refinements(model, orders):
 
 
 def _retrieve(model, design, entry):
+    if not isinstance(entry["name"], str):
+        raise ValueError("Invalid precision policy name.")
     order = entry["policy"].get("quadrature_order")
     if order in design.get("quadrature_orders", ()):
         candidates = _refinements(model, [order])
     else:
         candidates = _candidates(model, design["max_local"], design["allow_downcast"],
-                                 design.get("try_fp64_inputs", False))
+                                 design.get("try_fp64_inputs", False), selected=entry["name"])
     for name, net, detail in candidates:
         if name == entry["name"] and detail == entry["policy"]:
             return net
@@ -208,10 +243,9 @@ def _validation_order(rows, min_latency_gain):
     return eligible
 
 
-def _graphs(data):
-    from ...certification.inputs import molecular_graph
-
-    return tuple(map(molecular_graph, [data] if isinstance(data, dict) else data))
+def _graphs(data, scalars):
+    rows = [data] if isinstance(data, dict) else data
+    return tuple(_embedding_graph(row, scalars, index=i) for i, row in enumerate(rows))
 
 
 def _identity_drift(candidate, reference, graphs, limits, fp64, fp64_mode):
@@ -282,11 +316,12 @@ def check_rotation_budgets(model, data, *, tolerance, change_tolerance=None, pai
     plan = (*check_at, pairs)
     limits, _ = _joint_limits(tolerance, change_tolerance)
     _validate_limits(limits, model, "model")
-    graphs = _graphs(data)
+    scalars = embedding_inputs(model)
+    graphs = _graphs(data, scalars)
     if not graphs:
         raise ValueError("Provide at least one graph.")
     for graph in graphs:
-        _validate_graph(graph)
+        _validate_graph(graph, scalars)
     source = _identity(model)
     hashes = [tensor_digest((k, t) for k, t in g.items() if torch.is_tensor(t)) for g in graphs]
     result = _conflicts(_copy_model(model), graphs, limits, plan=plan, seed=seed, confidence=confidence,
@@ -299,7 +334,8 @@ def check_rotation_budgets(model, data, *, tolerance, change_tolerance=None, pai
                 method="clopper_pearson_source_separation", force_norm="frobenius",
                 assumption="Independent Haar pairs, predeclared thresholds and fixed graphs and predictions. "
                            "Exact distances on stored aligned outputs. Change at the first pose. "
-                           "Uniform sampling averages over frames. Otherwise the event covers all frames.",
+                           "Uniform sampling averages over frames. Otherwise the event covers all frames."
+                           + _fixed_scope(scalars),
                 **result)
 
 
@@ -347,7 +383,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     graph to FP32. Construct inputs in selected_model.input_dtype if
     present, otherwise in selected_model.dtype, on the selected device.
     """
-    from ...certification.inputs import tensor_digest
+    from ...certification.inputs import edge_multiset_digest, tensor_digest
 
     _check_seed(seed)
     _check_frame_sampling(frame_sampling)
@@ -372,7 +408,8 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     _fp64_mode(fp64_mode, fp64)
     limits.update(fp64)
     _validate_limits(limits, model, fp64_mode)
-    graphs, extra = _graphs(data), _graphs(holdouts)
+    scalars = embedding_inputs(model)
+    graphs, extra = _graphs(data, scalars), _graphs(holdouts, scalars)
     if not graphs:
         raise ValueError("Provide at least one calibration graph.")
     source = _identity(model)
@@ -388,12 +425,18 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
                   frame_sampling=frame_sampling, fp64_mode=fp64_mode, quadrature_orders=quadrature_orders,
                   calibration_frames=len(graphs), holdout_frames=len(extra),
                   graph_sha256=[tensor_digest((k, t) for k, t in g.items() if torch.is_tensor(t))
-                                for g in (*graphs, *extra)])
+                                for g in (*graphs, *extra)],
+                  edge_multiset_sha256=[edge_multiset_digest(g) for g in (*graphs, *extra)])
+    # A parent can select the original weights and still use frames that
+    # must count as overlaps when the child is replayed in another process.
+    if prior := _prior_policies(model):
+        design["prior_policies"] = prior
     rows = []
     scope = ("Mean risk under uniform sampling of the supplied graphs."
              if frame_sampling == "uniform" else "Joint risk over all supplied graphs.")
     result = dict(format=_FORMAT, status="unresolved", source=source, design=design, candidates=rows,
-                  selected=None, scope=f"Fixed-graph inference. {scope} Statistical evidence only.")
+                  selected=None, scope=f"Fixed-graph inference. {scope} Statistical evidence only."
+                  + _fixed_scope(scalars))
     reference = _copy_model(model)
     candidates = chain(_candidates(model, max_local, allow_downcast, try_fp64_inputs),
                        _refinements(model, quadrature_orders))
@@ -455,24 +498,47 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
             row["validation"] = validation
             if validation["accepted"]:
                 result.update(status="statistical_pass", selected=row["name"], selected_model=_identity(candidate))
+                dtype = _format(candidate)[1]
+                design["input_multiset_sha256"] = [
+                    edge_multiset_digest(g, input_dtype=dtype) for g in (*graphs, *extra)
+                ]
                 result["policy_sha256"] = policy_digest(result)
-                return candidate, result
+                return _bind_selected_weights(candidate, result), result
         finally:
             del candidate
     result["reason"] = "No policy passed independent validation."
     return _copy_model(model), result
 
 
+def _validate_graph_digests(design):
+    """Replays need the inputs, edge order and rounding controls for every frame."""
+    import re
+
+    counts = ("calibration_frames", "holdout_frames")
+    if (not isinstance(design, dict) or any(type(design.get(k)) is not int for k in counts)
+            or design["calibration_frames"] < 1 or design["holdout_frames"] < 0):
+        raise ValueError("Invalid precision report frame counts.")
+    total = sum(design[k] for k in counts)
+    for field in _GRAPH_DIGESTS:
+        values = design.get(field)
+        if (not isinstance(values, list) or len(values) != total
+                or any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v) for v in values)):
+            raise ValueError(f"Invalid precision report graph digests in {field}.")
+
+
 def apply_rotation_precision(model, report):
     """Replay a successful policy on the same source weights and target.
 
-    The fingerprint detects changes in tensors, structure, device and runtime
-    settings. Use trusted reports. These checks catch accidental edits and
+    The fingerprint binds weights, parameter gradient flags, structure, device
+    and runtime settings. Use trusted reports. These checks catch accidental edits and
     do not authenticate reports or inspect arbitrary Python code. Revalidate
     after changing source code, custom operators or input distribution.
     """
     if isinstance(report, dict) and report.get("format") == "enerzyme.rotation_precision.v1":
         raise ValueError("Re-run precision selection. The older policy could round an exceedance down to a tie.")
+    if isinstance(report, dict) and report.get("format") in ("enerzyme.rotation_precision.v2",
+                                                              "enerzyme.rotation_precision.v3"):
+        raise ValueError("Re-run precision selection. Older policies lack the parameter gradient mask.")
     valid = (isinstance(report, dict) and report.get("format") == _FORMAT
              and report.get("status") == "statistical_pass" and isinstance(report.get("source"), dict))
     current = _identity(model) if valid else None
@@ -484,6 +550,10 @@ def apply_rotation_precision(model, report):
                          + detail)
     if report.get("policy_sha256") != policy_digest(report):
         raise ValueError("The precision report was edited or is incomplete. Re-run calibration.")
+    _validate_graph_digests(report.get("design"))
+    prior = report["design"].get("prior_policies")
+    if prior is not None and prior != _prior_policies(model):
+        raise ValueError("Replay the preceding precision policies in order before applying this policy.")
     selected = [row for row in report["candidates"] if row["name"] == report["selected"]]
     if (len(selected) != 1 or not selected[0].get("validation", {}).get("accepted")
             or not selected[0].get("identity_drift", {}).get("accepted")):
@@ -496,4 +566,4 @@ def apply_rotation_precision(model, report):
             control = selected[0][key].get("fp64_control") or {}
             if control.get("cast_rule") != MIXED_CAST_RULE:
                 raise ValueError("Re-run precision selection with the current mixed-input table cast rule.")
-    return net
+    return _bind_selected_weights(net, report)

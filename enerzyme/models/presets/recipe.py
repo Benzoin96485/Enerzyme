@@ -9,7 +9,8 @@ from ..physnet import LOSS_REGISTER as PHYSNET_LOSSES
 
 
 LOSS_REGISTER = {**PHYSNET_LOSSES, **NEWTONNET_LOSSES}
-DEFAULT_BUILD_PARAMS = {"dim_embedding": 32, "num_rbf": 16, "max_Za": 94, "cutoff_sr": 5.0}
+_DEFAULT_MAX_ZA = 94
+DEFAULT_BUILD_PARAMS = {"dim_embedding": 32, "num_rbf": 16, "max_Za": _DEFAULT_MAX_ZA, "cutoff_sr": 5.0}
 DEFAULT_LAYER_PARAMS = [
     {"name": "RangeSeparation"},
     {"name": "GaussianRBF", "params": {"flavor": "SchNet", "apply_cutoff_fn": False}},
@@ -26,6 +27,43 @@ DEFAULT_LAYER_PARAMS = [
     {"name": "EnergyReduce"},
     {"name": "Force"},
 ]
+
+
+def resolve_pipeline(source, ff_id="FF01"):
+    """Return the selected architecture, layers and build options for inspection or calibration."""
+    from ..mp.recipe.ir import check_recipe, load_model_document, modelhub_entry
+    from . import get_architecture
+
+    if isinstance(source, dict):
+        spec = deepcopy(source)
+        entry = modelhub_entry(spec, ff_id, allow_named=True)
+    else:
+        path = Path(source)
+        if not path.is_file():
+            if path.suffix or path.parent != Path("."):
+                raise FileNotFoundError(path)
+            if ff_id != "FF01":
+                raise ValueError("--ff requires a Modelhub document.")
+            return get_architecture(str(source)).name, None, None
+        spec, entry = load_model_document(path, ff_id)
+    if entry is not None:
+        return get_architecture(entry["architecture"]).name, entry.get("layers"), entry.get("build_params")
+    check_recipe(spec)
+    return "recipe", None, _standalone_params(spec)
+
+
+def _standalone_params(spec, **options):
+    """Use the same standalone dimensions for Modelhub export, checks and timing."""
+    return dict(dim_embedding=spec["channels"], num_rbf=spec["num_rbf"], max_Za=_DEFAULT_MAX_ZA,
+                cutoff_sr=spec["cutoff"], **options, recipe=spec)
+
+
+def pipeline_layers(params):
+    """Expand a potentially dimensionless inline recipe as the model builder does."""
+    return default_layers({
+        "channels": params["dim_embedding"], "num_rbf": params["num_rbf"],
+        "cutoff": params["cutoff_sr"], **params["recipe"],
+    })
 
 
 def default_layers(spec):
@@ -52,12 +90,17 @@ def default_layers(spec):
         ]
     pos = next(i for i, layer in enumerate(layers) if layer["name"] == "GaussianRBF")
     basis = spec.get("triplets", {}).get("basis", {})
-    if basis.get("kind") == "zonal":
+    if basis.get("radial"):
+        layers[pos] = {"name": "SmoothBesselRBF"}
+    elif basis.get("kind") == "zonal":
         layers[pos] = {"name": "SphericalBesselRBF", "params": {"max_l": basis["degrees"]}}
     elif spec["num_rbf"] == 1:
         # SchNet derives the width from the spacing between two centers.
         layers[pos]["params"]["flavor"] = "PhysNet"
     for offset, field in enumerate(spec.get("radial_inputs", ()), 1):
+        if field["name"] == basis.get("radial"):
+            layers.insert(pos + offset, {"name": "SphericalBesselRBF", "params": {"max_l": basis["degrees"]}})
+            continue
         width = field["width"]
         params = dict(num_rbf=width, flavor="SchNet" if width > 1 else "PhysNet", apply_cutoff_fn=False)
         layers.insert(pos + offset, {"name": "GaussianRBF", "params": params})
@@ -103,6 +146,24 @@ def recipe(
     """Inline recipes inherit dimensions from the surrounding layer stack."""
     spec = resolve_recipe(dim_embedding, num_rbf, cutoff_sr, recipe, shallow_ensemble_size)
     return build_recipe(spec, optimize=optimize, fuse_edges=fuse_edges, use_cartesian=use_cartesian)
+
+
+def inline_recipe(entry):
+    """Use the effective Core settings for checks without the optional layers."""
+    params = entry["build_params"]
+    if entry.get("layers") is not None:
+        layers = entry["layers"]
+        if not isinstance(layers, list) or not all(isinstance(layer, dict) for layer in layers):
+            raise ValueError("expected a list of Modelhub layers")
+        cores = [layer.get("params", {}) for layer in layers if layer.get("name") == "Core"]
+        if len(cores) != 1 or not isinstance(cores[0], dict):
+            raise ValueError("recipe inspection needs exactly one Core with mapping parameters")
+        params = {**params, **cores[0]}
+    for field in ("dim_embedding", "num_rbf", "cutoff_sr"):
+        if field not in params:
+            raise ValueError(f"missing Core parameter {field}")
+    return resolve_recipe(params["dim_embedding"], params["num_rbf"], params["cutoff_sr"],
+                          params.get("recipe"), params.get("shallow_ensemble_size"))
 
 
 def resolve_recipe(dim_embedding, num_rbf, cutoff_sr, recipe=None, shallow_ensemble_size=None):

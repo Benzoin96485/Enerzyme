@@ -348,8 +348,7 @@ as exact operands. This can work even if a forward choice such as an
 angular bin cannot be resolved in real arithmetic. The only check is
 ``reverse_Fa``. With ``--elementary-units`` its conditional bound is the
 smaller available endpoint from direct propagation and optional signed
-transfer, separately for each norm. The additional result under
-``--adjoint-caps`` stays separate. No energy, total force or GPU bound
+transfer, separately for each norm. No energy, total force or GPU bound
 follows from this calculation.
 
 ``conditional_on_saved_forward`` uses the actual saved tensors as
@@ -484,15 +483,24 @@ bound computation. The simulated format and rounding charges stay fixed.
 
 ``saved_forward.transfer.reverse`` bounds the backward part alone.
 ``saved_forward.transfer.Fa`` adds the measured forward contribution
-by the triangle inequality. The separate ``--adjoint-caps`` experiment
-also assumes bounds on intermediate adjoint magnitudes derived from
-the observed run and the real saved-operand replay. Its result is
-``capped_transfer`` and its extra hypotheses are listed under
-``internal_caps``. A tighter bound on a fixed backward pass leaves
-any unresolved joint forward/backward check open.
+by the triangle inequality. A tighter bound on a fixed backward pass
+leaves any unresolved joint forward/backward check open.
+
+**Older reports.** Rerun commands that used ``--adjoint-caps``
+with ``--adjoint-transfer``. The old ``capped_transfer`` field assumed
+that intermediate adjoints stay below peaks inferred from that same
+execution. This extra hypothesis never contributed to a verdict.
+On a four-atom control with four fixed models (a tutorial recipe and
+three fitted exchange networks), removing the extra pass left all
+16 decisions and every retained field unchanged across the two
+precisions and the two methods. The largest relative reduction in
+the reverse Frobenius bound from the extra assumption was
+:math:`6.19\times10^{-6}` on this example.
+For a new model, use the conditional error at the saved inputs and
+compare independent executions at the precision of interest.
 
 Names such as ``mul_101`` refer to one captured program. Before comparing
-entries under ``internal_caps`` or ``largest_l1_contributions``, check
+entries under ``largest_l1_contributions``, check
 ``evidence.aten_code_sha256``. It fingerprints the generated forward and
 coordinate backward code, including for a backward-only report. Two
 different programs can assign the same name to unrelated operations.
@@ -538,6 +546,16 @@ binary32 radius :math:`\rho(|z|,1,1)` for each live narrowed component
 binary32 value widens exactly. The final force includes both coordinate
 paths. The label ``output_dtypes`` records binary32 energy and binary64
 forces. The latter can still contain substantial binary32 error.
+
+The replay reads the type and shape of stored parameters and constants
+even if the FX trace left them out. An unsupported implicit narrowing
+prevents a conditional bound. For example, multiplying a binary32 vector
+of ones by a zero-dimensional binary64 tensor with value
+:math:`1+2^{-30}` can return binary32 ones. The exact product differs
+by :math:`2^{-30}` per entry. Treating the scalar as an ordinary
+binary32 operand would hide the conversion. A fixed table explicitly
+converted to the working precision before its only uses follows the
+separate stored-table rule.
 
 As a check, take two atoms on an axis, at :math:`x_0=0` and
 :math:`x_1=1+2^{-25}`, and an independent scalar input :math:`Q=x_1`.

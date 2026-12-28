@@ -6,6 +6,7 @@ from torch import nn, Tensor
 from torch.nn import Module, Parameter
 import torch.nn.functional as F
 from e3nn import o3
+from ..mp.equivariant.e3nn.construct import generated
 from ..mp.nn.radial_mlp import e3nn_radial_mlp
 from e3nn.nn import Activation
 from e3nn.o3 import Irreps, TensorProduct, FullyConnectedTensorProduct
@@ -40,11 +41,8 @@ class EquivariantProductBasisBlock(nn.Module):
             num_elements=num_elements,
         )
         # Update linear
-        self.linear = o3.Linear(
-            target_irreps,
-            target_irreps,
-            internal_weights=True,
-            shared_weights=True,
+        self.linear = generated(
+            o3.Linear, target_irreps, target_irreps, internal_weights=True, shared_weights=True
         )
 
     def forward(
@@ -658,7 +656,7 @@ class MACEBlock(Module):
             output = receiver_tiles(messages, torch.stack((ctx.sender, ctx.receiver)),
                                     (node_feats, node_attrs, ctx.inputs["Za"]), (edge_attrs, ctx.rbf),
                                     edge_limit=limit)
-            return state._replace(equi=output)
+            return state.with_equi(output)
         if hasattr(self, "fn"):
             from ..mp.recipe.bind_irreps import mace_step
 
@@ -670,4 +668,4 @@ class MACEBlock(Module):
             edge_feats=ctx.rbf, sender=ctx.sender, receiver=ctx.receiver,
         )
         species = None if torch.compiler.is_compiling() else ctx.inputs["Za"]
-        return state._replace(equi=self.product(node_feats=node_feats, sc=sc, node_attrs=node_attrs, species=species))
+        return state.with_equi(self.product(node_feats=node_feats, sc=sc, node_attrs=node_attrs, species=species))

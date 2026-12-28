@@ -74,7 +74,12 @@ If you used an early development build, regenerate any policy marked
 risk checks. The old distance calculation could round a difference
 just above the limit down to equality. You can keep your model
 checkpoint. Version 2 of the **policy** records the distance rule in
-``design.distance_rule``.
+``design.distance_rule``. Version 3 retains the ordered ``design.graph_sha256``
+list and adds ``design.edge_multiset_sha256`` for detecting graph reuse
+across neighbor-list builders. New reports also store
+``design.input_multiset_sha256`` at the selected model's input precision.
+These additional fingerprints are for overlap checks only. Timing, model execution and cache keys keep the original
+edge order.
 
 Use trusted policy files. Replay compares the source weights, buffers,
 options, program, numerical library versions and target, checks the recorded selection and verifies
@@ -430,6 +435,17 @@ drift limit is :math:`\eta_j=\tau_j`. Supply ``--change-tolerance``
 for every selected quantity to replace it. In ``certify --method risk``
 only the requested events enter the test. Give drift limits and either
 ``--reference-dtype`` or ``--precision-policy`` to test drift there.
+
+For a drift or FP64 comparison alone, the second rotation is still
+drawn to preserve the same sequence of first poses, but the model
+runs only on the first pose. Pair counts describe trials. Requesting
+a rotation tolerance adds the second model evaluation.
+
+Replaying a policy reconstructs the selected computation and checks its
+identity. It skips installations of other local precision plans.
+A closed FP64 projection between SchNet scalar features preserves their
+symmetry contract. The numerical check still measures the effects of
+rounding the result back to the feature dtype.
 
 When you supply ``--fp64-tolerance``, let :math:`g_{k,t}(R)` denote
 the gap for a requested metric :math:`t` on graph :math:`k` in

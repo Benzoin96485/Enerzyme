@@ -127,7 +127,7 @@ def execute(block, state, ctx):
         j=cached[1],
         radial_cache=_radial_cache(ctx) if rbf is ctx.rbf else None,
     )
-    return state._replace(scalar=scalar, equi=equi)
+    return state.with_updates(scalar=scalar, equi=equi)
 
 
 def bind(core, cutoff, name):

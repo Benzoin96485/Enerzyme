@@ -87,17 +87,19 @@ def _layers(model, *, coordinates=False):
             and (readout.feature_irreps is None or
                  Irreps(readout.feature_irreps).simplify() == Irreps(f"{readout.head.weight.shape[1]}x0e"))
             and readout.head.shallow_ensemble_size == 1 and not reduce.include_affines
+            and getattr(reduce, "atomic_scale", None) is None and getattr(reduce, "molecular_shift", None) is None
             and reduce.accumulation_precision == "native", "Expected one affine readout and plain atom sum.")
     return basis, atoms, readout.head
 
 
 def _frame(model):
     spec = model.recipe_spec
-    require(spec["edge_convention"] == "swap" and spec["sphere"]["edge_sign"] == -1,
-            "Expected swapped endpoints and negative edge sign.")
     frame, = model.requires.rotations
+    require(spec["edge_convention"] == model.requires.edge_convention == "swap"
+            and frame.edge_sign == spec["sphere"]["edge_sign"] in (-1, 1),
+            "Expected swapped endpoints and a matching edge sign.")
     backend = frame.backend
-    require(type(backend) is SO3RotationFused and frame.edge_sign == -1 and frame.lmax == frame.mmax == 2
+    require(type(backend) is SO3RotationFused and frame.lmax == frame.mmax == 2
             and backend.cartesian is None and not backend.use_rotation_mask
             and torch.equal(backend.wigner_index_to_m_array, torch.eye(9)[[0, 2, 6, 3, 7, 1, 5, 8, 4]])
             and torch.all(backend.wigner_inv_rescale == 1), "Different Wigner chart, layout or inverse gain.")
@@ -108,7 +110,7 @@ def _frame(model):
                      (type(w) is Envelope and w.kind == "polynomial_p" and w.c3 is None
                       and w.exponent == spec.get("window_exponent") and w.cutoff == spec["cutoff"])),
                 "Inconsistent moving frame or radial window.")
-    return jd_residual(_Jd[1].numpy(), _Jd[2].numpy())
+    return jd_residual(_Jd[1].numpy(), _Jd[2].numpy()), frame.edge_sign
 
 
 class Graph:
@@ -155,13 +157,14 @@ class Graph:
             self.senders, self.receivers = dst.tolist(), src.tolist()
             coordinate_inputs(self, model, basis, shifts)
             return
-        jd = _frame(model)
+        jd, edge_sign = _frame(model)
         tables = (array(_Jd[1]), array(_Jd[2])) if self.fixed_pose else None
         self.senders, self.receivers = src.tolist(), dst.tolist()
         self.frames = []
         for k, (i, j, off) in enumerate(zip(self.senders, self.receivers, shifts, strict=True)):
             require(i != j, "Self edges are outside the frame domain.")
-            frame, window, rbf = geometry(xyz, off, i, j, basis, jd, cutoff=model.recipe_spec["cutoff"],
+            frame, window, rbf = geometry(xyz, off, i, j, basis, jd, edge_sign=edge_sign,
+                                          cutoff=model.recipe_spec["cutoff"],
                                           power=model.recipe_spec.get("window_exponent"), tables=tables)
             self.incoming[j].append(k)
             self.frames.append(frame)

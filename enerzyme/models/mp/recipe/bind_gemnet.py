@@ -3,6 +3,7 @@
 import torch
 
 from ...gemnet.layers import _INV_SQRT_2, _SILU_SCALE
+from ..block import BlockState
 from .bind import _fn, _instrumented, bind_interactions
 from .lower import lower
 
@@ -307,7 +308,14 @@ def bind(core, cutoff, name):
         blocks[key] = dict(ops=ops, returns=features)
     spec.update(blocks=blocks, schedule=list(blocks))
     bind_interactions(core, name, spec, ports, bindings, seed=seed, head=head)
-    if oc:
+    if not oc:
+        # Native strict subgraphs supply the same rows as the named views.
+        providers = {"circular_radial": ("triplet_rbf", "main", False)}
+        if "bridge" in spec["edge_views"]:
+            providers.update(central_radial=("central_rbf", "bridge", False),
+                             spherical_radial=("spherical_rbf", "main", True))
+        core.block_recipe["subgraph_radials"] = providers
+    else:
         # The MD guard checks the module tree, including the stateless FX graphs.
         core.embed._md_module_types = tuple(type(m) for m in core.embed._tile_modules(core.blocks))
     core._joint_cpu_force_inference = True
@@ -326,5 +334,9 @@ def execute(block, state, ctx, args, extra):
         return None
     values = (state.edge, *args, *(extra[key] for key in block.extra_fields))
     values = tuple(value.flatten(1) if value.ndim == 3 else value for value in values)
+    if not torch.compiler.is_compiling():
+        execution = ctx.cache.get(("recipe_execution", block))
+        if execution is not None and execution.angle_table is not None:
+            values += (execution.angle_table.prepare(ctx, values),)
     nodes, edges = _fn(block, ctx)(block, x=state.scalar, extra=values, n=ctx.num_nodes)
-    return state._replace(scalar=nodes, edge=edges)
+    return BlockState(nodes, state.equi, edges, state.aux)

@@ -10,6 +10,7 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FusionPolicy
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
 from enerzyme.models.presets import default_params
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_line import binding_pair, images, schema
 from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 from ..compiler.test_recipe_algebra import step
@@ -132,9 +133,13 @@ def test_spin_replay_uses_filtered_rows(isolated, monkeypatch):
     batch = make_batch(random_molecules(107, [1] if isolated else [5, 4, 1]))
     expected, _ = step(native, batch)
     compile_layers(bound, policy=FusionPolicy(algebra=True))
-    assert explain_rewrites(bound, algebra=True) == bound.layer_plan.recipe_search.describe()
+    source = explain_rewrites(bound, algebra=True)
+    plan = bound.layer_plan.recipe_search.describe()
+    assert_basis_search(plan, source, blocks=[2])
     events = _events(step(bound, batch)[1])
-    assert len(events) == 3
+    # With no edge rows the CPU basis kernels cannot run.
+    expected_graphs = (source if isolated else plan)["candidates"]
+    assert [e["workload"]["graph_id"] for e in events] == [c["graph_id"] for c in expected_graphs]
     rows = []
     pool = interaction.longitude_pool
 

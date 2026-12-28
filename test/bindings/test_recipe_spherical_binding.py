@@ -13,6 +13,7 @@ from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
 from enerzyme.models.mp.recipe import explain_rewrites
 from enerzyme.models.mp.recipe.search import search_inputs
 from enerzyme.models.presets import default_params
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_forces import fullgraph_forces
 from enerzyme.diagnostics.harness import build, forward, recipe_pipeline
 from ..recipes.test_recipe_spherical import CONFIG, PRESETS, _batch, _evaluate
@@ -175,7 +176,8 @@ def test_replay_executes_each_spherical_stage_in_order(name):
     stages = bound.block_recipe["stages"]
     assert list(stages) == bound.block_recipe["template"]["schedule"]
     compile_layers(bound, policy=FusionPolicy(algebra=True))
-    assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, algebra=True)
+    local = [i for i, stage in enumerate(stages) if stage.startswith("local")]
+    assert_basis_search(bound.layer_plan.recipe_search.describe(), explain_rewrites(bound, algebra=True), local, reads=2)
     with trace_fusions() as trace:
         _train(bound, batch)
     rows = [row for row in trace if row["workload"]["rule"] == "recipe_contractions"]

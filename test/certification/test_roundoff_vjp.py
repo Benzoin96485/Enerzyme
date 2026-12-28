@@ -30,10 +30,10 @@ def test_reverse_is_independent_of_support_for_the_real_forward():
     model = Energy(lambda x: torch.erfinv(x.detach())*x.square()).eval()
     with pytest.raises(ValueError, match="erfinv"):
         certify(model, PAIR, method="roundoff")
-    r = certify(model, PAIR, method="vjp", elementary_units=4, adjoint_block_size=2, adjoint_caps=True)
+    r = certify(model, PAIR, method="vjp", elementary_units=4, adjoint_block_size=2)
     assert r.status == "conditional_on_saved_forward"
     assert "No energy or total force bound" in r.summary()
-    assert "2 channels" in r.summary() and "caps" in r.summary()
+    assert "2 channels" in r.summary()
     assert r.evidence["scope"] == "saved_forward_vjp"
     assert not any("erfinv" in name for name in r.evidence["operations"])
     checks = json.loads(r.to_json())["checks"]
@@ -42,9 +42,9 @@ def test_reverse_is_independent_of_support_for_the_real_forward():
     assert 0 < vjp["observed"]["frobenius_lower"] <= vjp["observed"]["frobenius"]
     saved = r.evidence["saved_forward"]
     assert "forward" not in saved
-    for key in ("transfer", "propagated", "capped_transfer"):
+    for key in ("transfer", "propagated"):
         assert "Fa" not in saved[key]
-    assert saved["capped_transfer"]["status"].endswith("adjoint_caps")
+    assert "capped_transfer" not in saved
     for k in ("frobenius", "max_abs"):
         assert vjp["observed"][k] <= vjp["conditional"][k]
         assert vjp["conditional"][k] == min(saved[name]["reverse"][k] for name in ("transfer", "propagated"))

@@ -1,7 +1,8 @@
 """Optional CUDA tiles for the displaced Gaussian site projection."""
 import torch
 
-from ..mp.ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ..mp.ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, toolchain_unavailable
+from .gto_md import _check_sites
 
 try:
     import triton
@@ -28,7 +29,9 @@ if triton is not None:
         dy = tl.load(R + i * 3 + 1, valid_i, 0)[:, None] - tl.load(R + j * 3 + 1, valid_j, 0)[None, :]
         dz = tl.load(R + i * 3 + 2, valid_i, 0)[:, None] - tl.load(R + j * 3 + 2, valid_j, 0)[None, :]
         distance = tl.sqrt(dx * dx + dy * dy + dz * dz)
-        denom = distance + 1.e-6
+        # Keep constants in the same precision as the displaced dipole
+        # calculation, including on compilers that infer f32 for literals.
+        denom = distance + tl.full((), 1.e-6, distance.dtype)
         if BACKWARD:
             # One partial per width. Sum widths after the site reductions.
             width_stride: tl.constexpr = 3 + CHANNELS
@@ -53,7 +56,8 @@ if triton is not None:
                     value = tl.sum(kernel * qj[None, :], 1)
                 tl.store(out + k * width_stride + c, value, valid_i)
             if BACKWARD:
-                derivative = (libdevice.exp(-t * t) / (1.772453850905516 * width) - kernel) / denom
+                sqrt_pi = tl.full((), 1.7724538509055159, width.dtype)
+                derivative = (libdevice.exp(-t * t) / (sqrt_pi * width) - kernel) / denom
                 factor = tl.where(keep & (distance > 0), derivative / tl.where(distance > 0, distance, 1.) * weight, 0.)
                 tl.store(out + k * width_stride + CHANNELS, tl.sum(dx * factor, 1), valid_i)
                 tl.store(out + k * width_stride + CHANNELS + 1, tl.sum(dy * factor, 1), valid_i)
@@ -61,33 +65,41 @@ if triton is not None:
 
 
 _unavailable = set()
+_PARTIAL_BYTES = 64 << 20
 
 
 def fused_projection(positions, charges, batch, widths, n_images, grad):
     """Reduce independent column tiles in a fixed order. Bound partials to 64 MiB."""
-    if triton is None or positions.device in _unavailable:
+    if (triton is None or positions.device in _unavailable
+            or requires_tensor_path(positions, charges, batch, widths, grad)):
         return None
+    _check_sites(positions, charges, batch, widths, n_images, grad)
     n, channels = charges.shape
     n_widths = len(widths)
     # Avoid excessive compile-time specialization for custom projection widths.
-    if not n or n_widths > 4 or channels > 2:
+    if (not n or not 1 <= n_widths <= 4 or not 1 <= channels <= 2
+            or any(t is not None and t.device != positions.device for t in (charges, batch, widths, grad))):
         return None
     features = channels if grad is None else channels + 3
     cols, rows = 128, 8
     columns = triton.cdiv(n, cols)
-    per_group = max(1, (64 << 20) // (8 * n * n_widths * features))
-    result = charges.new_zeros(n, n_widths, features)
-    grad = None if grad is None else grad.contiguous()
+    per_group = max(1, _PARTIAL_BYTES // (8 * n * n_widths * features))
+    result = None
+    inputs = resolve_neg(positions, charges, batch, widths, grad, contiguous=True)
     try:
         with torch.cuda.device(positions.device):
             for first in range(0, columns, per_group):
                 tiles = min(per_group, columns - first)
                 partial = charges.new_empty(tiles, n, n_widths, features)
                 _project[(triton.cdiv(n, rows), tiles)](
-                    positions, charges, batch, widths, grad, partial, n, first,
+                    *inputs, partial, n, first,
                     n_images, n_widths, channels, grad is not None, rows, cols,
                 )
-                result.add_(partial.sum(dim=0))
+                # Use the first reduction as the accumulator. Release partials
+                # before allocating the next group of column tiles.
+                reduced = partial.squeeze_(0) if tiles == 1 else partial.sum(dim=0)
+                result = reduced if result is None else result.add_(reduced)
+                del partial, reduced
     except LAUNCH_ERRORS as error:
         if not toolchain_unavailable(error):
             raise
@@ -95,5 +107,5 @@ def fused_projection(positions, charges, batch, widths, n_images, grad):
         return None
     if grad is None:
         return result
-    result = result.sum(dim=1)
+    result = result.squeeze(1) if n_widths == 1 else result.sum(dim=1)
     return result[:, channels:], result[:, :channels]

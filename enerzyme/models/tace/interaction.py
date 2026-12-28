@@ -13,6 +13,7 @@ from typing import List, Optional, Tuple
 import torch
 from e3nn import o3
 from torch import Tensor, nn
+from ..mp.backend_precision import full_precision_matmul
 from ..mp.nn.md_kernels import md_cuda_enabled
 from ..mp.ops import scatter_sum
 
@@ -242,7 +243,7 @@ class CgtpInteraction(nn.Module):
     @torch.jit.unused
     def _edge_tile_size(self, node_feats, num_edges):
         if (self.training or not md_cuda_enabled(node_feats)
-                or (node_feats.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")):
+                or (node_feats.dtype == torch.float32 and not full_precision_matmul())):
             return 0
         # Small graphs benefit from a single native e3nn call. A large edge
         # product needs several similarly sized temporaries during force evaluation.

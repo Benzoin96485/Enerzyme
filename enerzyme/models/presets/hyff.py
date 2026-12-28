@@ -7,7 +7,7 @@ from dataclasses import replace
 from ..hyff import VARIANTS
 from ..layers.gaussian_filters import HyFFRadialLayer
 from ..mp.core import ComposableCore
-from ..mp.graph import GraphRequires
+from ..mp.graph import EdgeSelectionRequest, GraphRequires
 from ..mp.head import FeatureHead
 from ..mp.radial_stack import build_radial_stack, producer, register_radial_inputs
 
@@ -105,11 +105,17 @@ def hyff(
         radial.bind(count, spec.family, max(cutoffs))
     if getattr(radial, "num_rbf", None) != count or getattr(radial, "cutoff_sr", cutoff_sr) != cutoff_sr:
         raise ValueError("HyFF radial width and cutoff must match the Core")
+    topology = ()
+    if not pro and prune_edges:
+        radii = {block.cutoff for block in blocks if getattr(block, "prune", False)}
+        if spec.family == "efm":
+            radii.add(cutoffs[0])
+        topology = tuple(EdgeSelectionRequest(r) for r in sorted(radii))
     core = ComposableCore(
         embed,
         blocks,
         head,
-        GraphRequires(optional_cutoff_values=False, fields=tuple(fields)),
+        GraphRequires(optional_cutoff_values=False, fields=tuple(fields), topology=topology),
         builder=build_radial_stack,
         num_rbf=count,
         architecture="hyff",

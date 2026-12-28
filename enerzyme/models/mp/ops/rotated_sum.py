@@ -13,6 +13,40 @@ from .scatter import scatter_sum
 MIN_ROTATED_EDGES = 768
 
 
+def _gated_rotation_vjp(values, weights, a, grad, probes=None):
+    """Tensor derivatives of A @ (values * weights), before summing shared entries.
+
+    The gate can be indexed by degree or broadcast by attention head. The
+    caller owns those maps and the graph. With probes, return the transpose
+    of the pullback, including the incoming-gradient derivative.
+    """
+    u = torch.bmm(a.transpose(1, 2), grad)
+    if probes is None:
+        dgrad = None
+        dv, dw, dz = u * weights, u * values, values * weights
+    else:
+        # Missing directions must stay absent. Multiplication by an explicit
+        # zero creates false parameter dependencies for higher derivatives.
+        tv, tw, ta = probes
+        dv = dw = dz = dgrad = None
+
+        def add(previous, term):
+            return term if previous is None else previous + term
+
+        if tv is not None:
+            dz, dw = tv * weights, u * tv
+        if tw is not None:
+            dz, dv = add(dz, values * tw), u * tw
+        if dz is not None:
+            dgrad = torch.bmm(a, dz)
+        if ta is not None:
+            du = torch.bmm(ta.transpose(1, 2), grad)
+            dv, dw = add(dv, du * weights), add(dw, du * values)
+            dgrad = add(dgrad, torch.bmm(ta, values * weights))
+    da = None if dz is None else torch.bmm(grad, dz.transpose(1, 2))
+    return dgrad, dv, dw, da
+
+
 @lru_cache(maxsize=1)
 def _cuda_backend():
     try:

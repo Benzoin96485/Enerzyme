@@ -8,8 +8,10 @@ import numpy as np
 import torch
 
 from ....certification._dyadic import DISTANCE_RULE, distance_upper
+from ....certification.inputs import _AUX_INPUTS, _fixed_scope, embedding_inputs
+from ...layers.gradient import energy_force_outputs
 from ..precision_identity import numerical_target
-from ..precision_tables import _pin_lookups, _stored_double, _widen
+from ..precision_tables import _control_double, _widen
 from .roundoff import analyze_roundoff
 
 
@@ -63,7 +65,7 @@ def _prepare(data, device, dtype, q):
     prepared = {}
     for k, x in data.items():
         if torch.is_tensor(x):
-            if q is not None and k in ("Ra", "offsets"):
+            if q is not None and k in ("Ra", "offsets", "cell"):
                 x = x.detach().cpu().double() @ q
             prepared[k] = x.to(device=device, dtype=dtype if x.is_floating_point() else x.dtype)
         else:
@@ -77,33 +79,47 @@ def _run(model, data, fmt, q, autocast_dtype=None):
 
 
 def _evaluate(model, args, q, autocast_dtype=None, *, require_double=False):
+    from ...layers.gradient import observed_force_output
+
     positions = args["Ra"].shape
     with torch.autocast(args["Ra"].device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None):
-        out = model(args)
+        out = observed_force_output(model, args)
     return _aligned(out, positions, q, require_double=require_double)
 
 
+class NonfinitePrediction(ValueError):
+    """A nonfinite model output on an otherwise accepted graph."""
+
+    def __init__(self, field, values):
+        bad = ~torch.isfinite(values)
+        # Coordinates refer to the raw output on the evaluated pose, before
+        # pulling back a permutation or a rotation.
+        index = int(bad.flatten().byte().argmax())
+        self.witness = dict(field=field, index=index, shape=list(values.shape), count=int(bad.sum()),
+                            value=str(float(values.flatten()[index])), action="identity")
+        super().__init__(f"Non-finite {field} prediction at flat index {index}.")
+
+
 def _aligned(out, positions, q, *, require_double=False):
-    if require_double and any(out[k].dtype != torch.float64 for k in ("E", "Fa")):
+    e, f = energy_force_outputs(out, positions)
+    if require_double and any(t.dtype != torch.float64 for t in (e, f)):
         raise ValueError("The promoted control must produce FP64 energies and forces.")
-    e, f = (out[k].detach().cpu().double() for k in ("E", "Fa"))
-    if e.numel() == 1 and f.shape == positions:
+    e, f = (t.detach().cpu().double() for t in (e, f))
+    if f.shape == positions:
         e, f = e.reshape(1), f.unsqueeze(0)
-    elif e.ndim == 2 and e.shape[0] == 1 and e.shape[1] and f.shape == (*positions, e.shape[1]):
-        # Enerzyme's shallow ensemble has a trailing member dimension.
-        # Pull all forces back before computing any error norms.
-        e, f = e[0], f.movedim(-1, 0)
     else:
-        raise ValueError("Expected one molecular energy and one force vector per atom per member.")
-    if not torch.isfinite(e).all() or not torch.isfinite(f).all():
-        raise ValueError("Non-finite energy or force in precision report.")
+        # Pull the trailing ensemble dimension to the front before computing norms.
+        e, f = e[0], f.movedim(-1, 0)
+    if not torch.isfinite(e).all():
+        raise NonfinitePrediction("E", e)
+    if not torch.isfinite(f).all():
+        raise NonfinitePrediction("Fa", f)
     return e, f if q is None else f @ q.T
 
 
 def _promoted(model):
     """Promote the stored model without improving any quadrature tables."""
-    control, restored = _stored_double(model)
-    lookups = _pin_lookups(control, model)
+    control, restored, lookups = _control_double(model)
     if _format(control) != (_format(model)[0], torch.float64):
         raise ValueError("Cannot promote this candidate on the original device.")
     info = dict(mode="model", restored=restored, fixed_lookups=lookups,
@@ -198,15 +214,18 @@ def _member_rows(x):
     return rows.numpy(force=True) if rows.shape[1] > 64 else rows.tolist()
 
 
+def _worst_member(x, y):
+    """First member attaining the maximum outward-rounded Euclidean distance."""
+    if x.shape != y.shape:
+        raise ValueError("Expected matching numbers of energy and force members.")
+    rows = zip(_member_rows(x), _member_rows(y), strict=True)
+    gaps = (distance_upper(u, v) for u, v in rows)
+    return max(enumerate(gaps), key=lambda pair: pair[1])
+
+
 def _distance(e, f, other_e, other_f):
     """Worst-member gaps rounded upward only after the exact squared sum."""
-    if e.shape != other_e.shape or f.shape != other_f.shape:
-        raise ValueError("Expected matching numbers of energy and force members.")
-
-    def largest(x, y):
-        return max(distance_upper(u, v) for u, v in zip(_member_rows(x), _member_rows(y), strict=True))
-
-    return largest(e, other_e), largest(f, other_f)
+    return _worst_member(e, other_e)[1], _worst_member(f, other_f)[1]
 
 
 def _check_seed(seed):
@@ -278,10 +297,16 @@ def _arithmetic(model, data, fmt, autocast_dtype, units):
                 **result["propagated"])
 
 
-def _validate_graph(data):
+def _fixed_fields(model, reference):
+    scalars = embedding_inputs(model)
+    if reference is not None and embedding_inputs(reference) != scalars:
+        raise ValueError("Use the same fixed scalar embedding inputs for the reference and candidate.")
+    return scalars
+
+
+def _validate_graph(data, scalars):
     if (not torch.is_grad_enabled() or torch.is_inference_mode_enabled() or torch.compiler.is_compiling()
-            or not set(data) <= {"Ra", "Za", "offsets", "idx_i", "idx_j", "batch_seg", "N", "Q", "S",
-                                 "hoh_o_mask", "Q_init_a", "S_init_a", "cluster_ids"}
+            or not set(data) <= {"Ra", "Za", "offsets", "idx_i", "idx_j", "batch_seg", "N", *_AUX_INPUTS, *scalars}
             or not torch.is_tensor(data.get("Ra")) or data["Ra"].ndim != 2 or data["Ra"].shape[1] != 3
             or not data["Ra"].is_floating_point() or not data["Ra"].numel()
             or any(k in data and (not torch.is_tensor(data[k]) or data[k].shape != (len(data["Ra"]),))
@@ -289,9 +314,16 @@ def _validate_graph(data):
             or ("cluster_ids" in data and (data["cluster_ids"].dtype not in (torch.int32, torch.int64)
                                            or (data["cluster_ids"] < 0).any()))
             or any(k in data and torch.as_tensor(data[k]).numel() != 1 for k in ("Q", "S"))
+            or any(not torch.is_tensor(data.get(k)) or not data[k].is_floating_point() or data[k].requires_grad
+                   or data[k].shape != (len(data["Ra"]) if kind == "atom" else 1,)
+                   or not torch.isfinite(data[k]).all() for k, kind in scalars.items())
             or ("N" in data and list(data["N"]) != [len(data["Ra"])])
             or ("batch_seg" in data and data["batch_seg"].any())):
         raise ValueError("Expected one fixed graph with gradients enabled and no unhandled geometry.")
+
+
+class MutableExecution(ValueError):
+    """A stochastic or stateful evaluation cannot serve as a fixed control."""
 
 
 @contextmanager
@@ -305,26 +337,27 @@ def _fixed_execution(*formats, models=()):
         py, numpy = random.getstate(), np.random.get_state(legacy=False)
         try:
             fingerprints = [(m, model_digest(m)) for m in models if isinstance(m, torch.nn.Module)]
-            yield
+            yield tuple(digest for _, digest in fingerprints)
             if any(model_digest(m) != digest for m, digest in fingerprints):
-                raise ValueError("Model tensors changed during a fixed execution.")
+                raise MutableExecution("Model tensors changed during a fixed execution.")
             try:
                 np.testing.assert_equal(numpy, np.random.get_state(legacy=False))
             except AssertionError:
-                raise ValueError("The evaluated program consumes NumPy random numbers.") from None
+                raise MutableExecution("The evaluated program consumes NumPy random numbers.") from None
             if (py != random.getstate() or not torch.equal(cpu, torch.get_rng_state())
                     or any(not torch.equal(state, torch.cuda.get_rng_state(d)) for d, state in states.items())):
-                raise ValueError("The evaluated program consumes random numbers.")
+                raise MutableExecution("The evaluated program consumes random numbers.")
         finally:
             random.setstate(py)
             np.random.set_state(numpy)
 
 
-def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None, *, promoted=None):
-    e, f, control = _first_pose(model, data, fmt, q1, promoted, autocast_dtype)
-    e2, f2 = _run(model, data, fmt, q2, autocast_dtype)
-    energy, forces = _distance(e, f, e2, f2)
-    result = dict(rotation_E=energy, rotation_Fa=forces, **control)
+def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None, *, promoted=None, rotation=True):
+    e, f, result = _first_pose(model, data, fmt, q1, promoted, autocast_dtype)
+    if rotation:
+        e2, f2 = _run(model, data, fmt, q2, autocast_dtype)
+        energy, forces = _distance(e, f, e2, f2)
+        result.update(rotation_E=energy, rotation_Fa=forces)
     if ref:
         er, fr = _run(reference, data, ref, q1)
         energy, forces = _distance(e, f, er, fr)
@@ -367,7 +400,8 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     if (type(pairs) is not int or pairs < 1 or type(confidence) not in (float, int) or not 0 < confidence < 1
             or (elementary_units is not None and (type(elementary_units) is not int or elementary_units < 1))):
         raise ValueError("Check the sample count, seed, confidence and elementary error budget.")
-    _validate_graph(data)
+    scalars = _fixed_fields(model, reference)
+    _validate_graph(data, scalars)
     fmt = _format(model)
     ref = _format(reference) if reference is not None else None
     if autocast_dtype is not None and (fmt[1] != torch.float32 or autocast_dtype not in (
@@ -401,6 +435,7 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
             for key, value in values.items():
                 samples[key].append(value)
     observed, probability = _summary(samples, thresholds, confidence)
+    probability["assumption"] += _fixed_scope(scalars)
     arithmetic = (_arithmetic(model, data, fmt, autocast_dtype, elementary_units)
                   if members == 1 or elementary_units is None else
                   dict(status="unknown", scope="single_member_only", reason="Ensemble arithmetic is unsupported."))

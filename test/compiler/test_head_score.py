@@ -62,6 +62,20 @@ def test_gradients(op, device, dtype):
         torch.testing.assert_close(run(actual, higher), run(op(x, w, optimize=False), higher), atol=tol, rtol=tol)
 
 
+@CUDA
+def test_double_score_keeps_both_activation_coefficients():
+    # At zero, the gradient is alpha + (1 - alpha)/2 and the curvature
+    # is (1 - alpha)/2. Neither coefficient is exactly representable in f32.
+    x = torch.zeros((2, 1, 1), dtype=torch.double, device="cuda", requires_grad=True)
+    weight = torch.ones((1, 1), dtype=x.dtype, device=x.device)
+    y = activation_head_score(x, weight, SmoothLeakyReLU(0.2))
+    assert type(y.grad_fn).__name__ == "_HeadScoreBackward"
+    dx, = torch.autograd.grad(y.sum(), x, create_graph=True)
+    d2x, = torch.autograd.grad(dx.sum(), x)
+    torch.testing.assert_close(dx, torch.full_like(x, 0.6), atol=1e-15, rtol=0)
+    torch.testing.assert_close(d2x, torch.full_like(x, 0.4), atol=1e-15, rtol=0)
+
+
 @pytest.mark.parametrize("op", [_score, _flat_score, gate_merge])
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=CUDA)])
 def test_empty_frozen_and_compile(op, device):

@@ -274,6 +274,7 @@ def named_examples(modelhub):
     for stem in sorted(modelhub):
         name = stem.removeprefix("recipe_")
         name = {"newtonnet_repo": "newtonnet", "cace_ethanol": "cace", "grace_fs": "grace",
+                "m3gnet_mp": "m3gnet", "mattersim_v1_1m": "mattersim", "mattersim_v1_5m": "mattersim",
                 "gemnet_q": "gemnet-q"}.get(name, name)
         try:
             preset = get_architecture(name).name

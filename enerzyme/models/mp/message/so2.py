@@ -7,6 +7,7 @@ from ..block import Block, BlockState
 from ..core import Embed
 from ..equivariant import CoefficientMapping, SO3_Embedding
 from ..equivariant.rotation.so3_rotation import DegreeRotation
+from ..graph import RotationRequest
 from ..head import Head
 from ..nn.guards import can_inline
 from ..nn.radial_projection import cached_projection
@@ -27,6 +28,11 @@ def _seed(node, projection, lmax):
     x = scalar.new_zeros(node.shape[0], (lmax + 1) ** 2, scalar.shape[-1])
     x[:, 0, :] = scalar
     return x
+
+
+def _degree_options(ctx):
+    index = ctx.cache.get("_masked_receiver")
+    return {} if index is None else {"masked_receiver": index}
 
 
 class SphereHead(Head):
@@ -97,7 +103,9 @@ class ChannelEmbed(_DegreeChannelEmbed):
         x.embedding[:, 0, :] = self.sphere_proj(node)
         batch = ctx.batch
         if self.degree is not None:
-            x.embedding = x.embedding + self.degree(z, ctx.rbf, edge, rotation=rotation).embedding
+            x.embedding = x.embedding + self.degree(
+                z, ctx.rbf, edge, rotation=rotation, **_degree_options(ctx)
+            ).embedding
             if batch is None:
                 batch = z.new_zeros(ctx.num_nodes)
         return BlockState(equi=x, edge=edge, aux={"rotation": rotation, "mapping": mapping, "Za": z, "batch": batch})
@@ -138,21 +146,25 @@ class ChannelBlock(Block):
         x = self.module(*args) if projected is None else self.module(*args, projected=True)
         if self.residual:
             x.embedding = state.equi.embedding + x.embedding
-        return state._replace(equi=x)
+        return state.with_equi(x)
 
 
 def channel_attention(layer, state, ctx):
     x = layer(state.equi, state.aux["Za"], ctx.rbf, state.edge, batch=state.aux["batch"],
               rotation=state.aux["rotation"], num_graphs=batch_size_from_counts(ctx.inputs.get("N")))
-    return state._replace(equi=x)
+    return state.with_equi(x)
 
 
 class FusedChannelEmbed(Embed):
-    def __init__(self, projection, lmax, rotation, degree, envelope):
+    def __init__(self, projection, lmax, rotation, degree, envelope, *, edge_sign=1):
         super().__init__()
+        if type(edge_sign) is not int or edge_sign not in (-1, 1):
+            raise ValueError("edge_sign must be 1 or -1")
         self.projection = projection
         self.lmax = lmax
         self.rotation = rotation
+        # GraphContext already points from the target to the periodic source image.
+        self.frame = RotationRequest(lmax, rotation, rotation.mmax, edge_sign, "edge_rot_mat")
         self.degree = degree
         self.envelope = envelope
 
@@ -161,13 +173,12 @@ class FusedChannelEmbed(Embed):
         z = inputs["Za"].long()
         batch = ctx.batch if ctx.batch is not None else z.new_zeros(ctx.num_nodes)
         edge = torch.stack((ctx.sender, ctx.receiver))
-        rotation = ctx.edge_rotation(self.lmax, self.rotation, mmax=self.rotation.mmax,
-                                     edge_sign=-1, frame_field="edge_rot_mat")
+        rotation = self.frame.prepare(ctx)
         window = inputs.get("edge_envelope_weight")
         if window is None and self.envelope is not None:
             window = self.envelope(ctx.edge_length())
         x = _seed(node, self.projection, self.lmax)
-        x = x + self.degree(z, ctx.rbf, edge, window, rotation=rotation)
+        x = x + self.degree(z, ctx.rbf, edge, window, rotation=rotation, **_degree_options(ctx))
         return BlockState(equi=x, edge=edge, aux={"source_z": z[edge[0]], "target_z": z[edge[1]],
                                                   "window": window, "batch": batch, "rotation": rotation})
 
@@ -176,7 +187,7 @@ def fused_attention(layer, state, ctx):
     aux = state.aux
     x = layer(state.equi, aux["source_z"], aux["target_z"], ctx.rbf, state.edge,
               aux["window"], aux["batch"], rotation=aux["rotation"], num_graphs=batch_size_from_counts(ctx.inputs.get("N")))
-    return state._replace(equi=x)
+    return state.with_equi(x)
 
 
 class SmoothChannelEmbed(_DegreeChannelEmbed):
@@ -206,7 +217,8 @@ class SmoothChannelEmbed(_DegreeChannelEmbed):
             radial = torch.cat((ctx.rbf.to(node.device), self.source(z[src]), self.target(z[dst])), dim=1)
             if self.degree.use_envelope:
                 window = polynomial_envelope(distance, self.degree.cutoff, 5).reshape(-1, 1)
-            x = x + self.degree(radial, distance, edge, rotation, ctx.num_nodes, window=window)
+            x = x + self.degree(radial, distance, edge, rotation, ctx.num_nodes, window=window,
+                                **_degree_options(ctx))
         return BlockState(equi=x, edge=edge, aux=dict(radial=radial, distance=distance, rotation=rotation,
                                                        window=window, cutoff=self.degree.cutoff))
 
@@ -224,4 +236,4 @@ def smooth_convolution(layer, state, ctx):
     aux = state.aux
     x = layer(state.equi, aux["radial"], aux["distance"], state.edge, aux["rotation"],
               window=smooth_window(layer.edge_wise, aux))
-    return state._replace(equi=x)
+    return state.with_equi(x)

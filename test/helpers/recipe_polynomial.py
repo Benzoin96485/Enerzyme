@@ -136,8 +136,7 @@ def batch_for(case):
 def evaluate(model, batch, *, vectors=False, compiled=False):
     model.zero_grad(set_to_none=True)
     if compiled:
-        with torch._dynamo.config.patch(capture_dynamic_output_shape_ops=True, capture_scalar_outputs=True):
-            out = fullgraph_forces(model, batch)
+        out = fullgraph_forces(model, batch)
     else:
         out = forward(model, batch, torch.double, train=True)
     loss = out["E"].square().mean() + (out["Fa"] - batch["Ra"].cos()).square().mean()

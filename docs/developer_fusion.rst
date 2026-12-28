@@ -100,6 +100,12 @@ over all matching source counts. Exact eligible candidates rank ahead
 of transferred ones. The trace preserves the actual workload and reports
 the supporting counts separately in ``source_edges``.
 
+An audit also compares the admitted graphs before subtracting startup.
+The optional ``startup_alternative`` records both scores in milliseconds
+per call when this reverses the choice. Compute the warm minimum over
+all supporting counts separately. A late backend decline clears this
+evidence. Timed calls do not collect the alternatives.
+
 Calibration checks that the reference reproduces its own outputs and
 gradients within tolerance. If this fails, the recipe stays on the
 reference path. Test the first-round winners again after the screen,
@@ -246,6 +252,42 @@ replay is still important. The profile indexes records by graph ID and
 then checks the target and workload under the matching rules above.
 Duplicate measurements at a single shape still fail.
 
+The edge count can be a runtime bound in a generated polynomial
+row or a ``weighted_lift``. Test this by changing only the divisibility
+of the count. Preserve specialization of the feature layout and of
+the number of indexed centers. These can affect memory access widths.
+A lower count of compiled kernels tells us about reuse. Measure first
+use and steady-state time separately.
+
+For a bilinear lift :math:`L(B,W)`, let :math:`G` denote the output
+cotangent. A force loss differentiates the two gradients of
+:math:`\langle G,L(B,W)\rangle`. Its mixed contribution to the
+cotangent of :math:`G` is
+
+.. math::
+
+   \bar G = L(P,W) + L(B,Q),
+
+where :math:`P,Q` are the cotangents of the basis and gate gradients.
+The CUDA terminal backward writes this sum once with contraction
+disabled. Check it on the **same operands** against the separate
+products and addition. Also compare ordinary repeats of the full step.
+Scatter into a shared atom can change the operands before they reach
+the lift. Tests in :file:`test/compiler/test_weighted_lift.py` also
+request a further derivative, a batched VJP and a missing term. A
+compiler failure after the forward pass must preserve the derivatives
+and mark the trial as declined.
+
+A CUDA backward may run on a worker that has no access to the caller's
+context variables. Even when the thread is unchanged, two forwards can
+precede either backward. For a trial with a late guard, capture a
+``BackendTrial`` in the forward and pass it along any differentiable
+pullback. It refers to one selection record and optional counters.
+Use ``trial.workspace(bytes)`` for a requirement that becomes known
+during differentiation. Use ``trial.decline()`` before a late fallback.
+Check that the original forward loses credit and that a second forward
+or a nested trace remains unchanged.
+
 For a single periodic system, ``mp.calibration`` treats positions, cell
 and Cartesian image offsets as independent variables. Their three
 virial contributions give the affine derivative, divided by the absolute
@@ -266,6 +308,385 @@ the same weights gave a maximum atomic polarization error of 2.89e-4 for
 native FP32 and 1.66e-7 for the candidate. Check the seven-frame SCF
 trace and force errors alongside the timings. The double-reference run
 reused the earlier compiler cache.
+
+.. _basis-recipe-plans:
+
+Differentiate a radial projection on CPU
+----------------------------------------
+
+Suppose a lowered program reads the shared radial basis
+:math:`X\in\mathbb R^{E\times D}` through an affine map with
+:math:`W\in\mathbb R^{H\times D}` and bias :math:`b`. For upstream
+derivative :math:`G`, exchange the free indices of a single contraction,
+
+.. math::
+
+   T(X,G,W)=\sum_{e,d,h} X_{ed} G_{eh} W_{hd},\qquad
+   Y_{eh}=b_h+\partial_{G_{eh}}T.
+
+The two matrix pullbacks and the optional bias pullback are
+
+.. math::
+
+   \bar X=GW,\qquad \bar W=(X^\top G)^\top,\qquad
+   \bar b_h=\sum_e G_{eh}.
+
+For a force loss, differentiating :math:`\bar X` with cotangent :math:`U`
+gives :math:`UW^\top` for :math:`G` and :math:`(U^\top G)^\top` for
+:math:`W`. The latter product contracts over many edges. Its operand
+order can matter even if the forward times are identical.
+
+* ``cpu_basis_layout`` makes the :math:`D\times H` right operand
+  contiguous and leaves differentiation to PyTorch. In particular,
+  calculating forces alone can skip unused weight gradients. Reserve
+  :math:`\sum_i n_i D_i H_i` elements for the packed weights, where
+  :math:`n_i` counts scheduled uses of site :math:`i`. Several packs can
+  live until the same backward. The transpose is rebuilt from each live
+  weight, including after an optimizer step.
+* ``cpu_basis_linear`` chooses the product for the missing argument of
+  :math:`T` at each derivative order. It saves only the original operands
+  needed by those derivatives. If the first operand :math:`A` of a
+  forward or weight product contains subnormals, a second option within
+  this implementation is
+
+  .. math::
+
+     (A,B) \longmapsto (2^p A, 2^{-p}B),\qquad
+     p=23\ \text{(FP32)},\quad p=52\ \text{(FP64)}.
+
+  Each scalar product is unchanged in real arithmetic. Use the shift
+  only on finite contiguous operands when the lift stays finite, its
+  inverse restores the input bits and the shrunk entries are all zero
+  or normal with no nonzero entry lost. Apply it inside a single
+  unrecorded contraction. Differentiating through the scaled operands
+  could overflow an intermediate derivative. Tensor fallbacks cover
+  transformed derivatives. The extra scratch estimate in elements is
+  :math:`ED+\max(ED,DH,EH)+2` per site. Omit :math:`EH` when no weight
+  derivative is needed. Count the peak because the buffers are temporary.
+
+Both candidates keep the stored weights and bias. The checks in
+:file:`test/compiler/test_basis_linear.py` cover scaling at the exponent
+boundaries, mixed derivatives, repeated weights and the workspace limit.
+The packed layout checks the original weight version when computing
+input gradients. Run a fresh forward after each optimizer step.
+
+A declined projection can restart a complete step. Restoring the RNG
+cannot undo a second update to running statistics or to spectral
+normalization vectors. A replayable plan therefore excludes active
+running statistics (including e3nn normalization), parametrizations
+and unverified hooks. This matters even when the current energy is
+unchanged. The next evaluation can read different buffers.
+
+The scaling guard covers operand range. At extreme cancellation,
+different reduction orders can still overflow even when the ordinary
+path stays finite. Compare the full step with an ordinary repeat and a
+wider reference. See :ref:`basis-recipe-calibration`.
+
+.. _vector-recipe-plans:
+
+Transport and projected inner products
+--------------------------------------
+
+Let :math:`e=(j\to i)` denote a directed edge, :math:`u_e\in\mathbb R^M`
+its angular features and :math:`v_{jc}\in\mathbb R^M` the state of sender
+:math:`j` in channel :math:`c`. Both transform by the same orthogonal
+representation. Scalar gates :math:`a,b` may be views into a multihead
+value projection. The transport sum is
+
+.. math::
+
+   y_{ic} = \sum_{e=(j\to i)}(a_{ec}u_e+b_{ec}v_{jc}).
+
+The rule applies to the typed sum or its gather, multiply, add and
+receiver reduction. A shared intermediate must still be available to
+its other consumers. When the gates have matching head partitions the
+kernel can read both with their original strides. It accumulates directly
+into the receiver, avoiding an :math:`E\times M\times C` message.
+With upstream :math:`g_{ic}=\partial L/\partial y_{ic}`, the pullback is
+
+.. math::
+
+   \bar a_{ec} &= u_e^\top g_{ic}, &
+   \bar b_{ec} &= v_{jc}^\top g_{ic}, \\
+   \bar u_e &= \sum_c a_{ec}g_{ic}, &
+   \bar v_{jc} &= \sum_{e=(j\to i)} b_{ec}g_{ic}.
+
+In the last sum :math:`j` is fixed. Repeated senders require accumulation
+just as repeated receivers do in the forward pass. The direction derivative
+must include **all channels**. A force loss differentiates the pullback,
+including its dependence on :math:`g`. If a gate has no gradient request,
+its partner may still contribute. An absent gradient must stay absent.
+
+Let :math:`p,q,r,s` be the incoming derivatives of the loss with
+respect to :math:`\bar v,\bar u,\bar a,\bar b`. The derivative with
+respect to :math:`g` is a receiver sum once more,
+
+.. math::
+
+   \dot y_{ic} = \sum_{e=(j\to i)}
+      (s_{ec} v_{jc} + r_{ec} u_e + a_{ec} q_e + b_{ec} p_{jc}).
+
+The remaining derivatives reuse the first pullback with the partner
+replaced by its probe, e.g. :math:`\sum_{e=(j\to i)}s_{ec} g_{ic}`
+for :math:`v_{jc}`. A missing :math:`s` disconnects this derivative
+and removes its term from :math:`\dot y` before loading :math:`v`.
+A supplied tensor of zeros still requests a derivative.
+
+For two angular features on an edge use :math:`P(u)=I-uu^\top`. The second
+direction can be :math:`-u` because :math:`P(-u)=P(u)`. The row operation is
+
+.. math::
+
+   r_c = (P(u)x_c)^\top(P(u)y_c), \qquad
+   P(u)^2 = I + (u^\top u-2)uu^\top .
+
+Only a unit direction gives the usual orthogonal projection. With a
+concatenated angular basis the norm may differ from one. Replacing
+:math:`P^2` by :math:`P` would change the values and derivatives.
+For a perturbation :math:`h` in the direction and :math:`p` in a feature,
+
+.. math::
+
+   D(P(u)x)[h,p] = P(u)p-h(u^\top x)-u(h^\top x).
+
+Apply this formula on both sides of the inner product. This remains
+defined for a zero direction. Rows are independent in this operation.
+It needs no atomic update across edges.
+
+To differentiate a force loss, write :math:`X_c=P x_c`,
+:math:`Y_c=P y_c` and let :math:`p_c,q_c,h` be probes for
+:math:`x_c,y_c,u` respectively. Dots denote directional derivatives
+with those probes and :math:`g_c` is now the cotangent of :math:`r_c`.
+The second pullback with respect to :math:`g_c` is
+
+.. math::
+
+   \dot r_c = \sum_k \left(\dot X_{kc}Y_{kc} + X_{kc}\dot Y_{kc}\right),
+   \qquad \dot P = -hu^\top-uh^\top .
+
+Add both contributions **before** summing the angular axis :math:`k`.
+Two sums can overflow separately even when their terms cancel.
+For the other outputs keep :math:`g` fixed and differentiate the first
+pullback. With :math:`C(x,Y)=(u^\top x)Y+(u^\top Y)x`,
+
+.. math::
+
+   \dot{\bar x}_c &= g_c(\dot P Y_c+P\dot Y_c), \\
+   \dot{\bar y}_c &= g_c(\dot P X_c+P\dot X_c), \\
+   \dot{\bar u} &= -\sum_c g_c D\left(C(x_c,Y_c)+C(y_c,X_c)\right)[p,q,h].
+
+These formulas use a single edge at a time. An ordinary force call needs
+only the first pullback. Force training uses the mixed derivatives when
+the selected graph and all live strides permit it. A further derivative
+reconstructs the differentiable expression and cancels timing credit
+for this trial.
+
+:mod:`enerzyme.models.mp.recipe.vector_contractions` constructs the joint
+plan and the two isolated plans from typed operations. The combined trial
+has its own graph ID, workspace observations and force-loss checks.
+For an executable example see :ref:`vector-recipe-calibration`.
+
+A shared radial projection can precede these operations. For radial
+features :math:`X\in\mathbb R^{E\times D}` and distinct maps
+:math:`W_i\in\mathbb R^{H_i\times D}`, stack the weights and biases,
+
+.. math::
+
+   [Y_1,\ldots,Y_k] =
+   X [W_1^\top,\ldots,W_k^\top] + [b_1,\ldots,b_k].
+
+Repeated calls to the same site reuse the same slice. With element
+size :math:`s`, reserve :math:`R=s\sum_i H_i(D+E+\mathbf 1_{b_i})`
+bytes for the pack and outputs. At site :math:`j` with temporary
+storage :math:`T_j`, require :math:`R+T_j\le B` for workspace limit
+:math:`B`. Each backward uses the reservation from its own forward,
+even if it runs on a different worker. A refused execution releases
+its private cache before recomputing the reference. Whole-step CUDA
+peaks also include activations outside this estimate.
+
+Only a single unpadded radial group with all sites on the same edge
+rows can enter this combination. A measured graph ID and both
+confirmed endpoints are required for interpolation. Independent
+records for the two parts cannot establish the cost of their
+composition or replace a candidate in an older bounded search.
+
+.. _sparse-execution-decisions:
+
+Measure sparse kernels inside a force step
+------------------------------------------
+
+Two different mechanisms can save work on the same neighbor graph.
+The first changes how often the compiler runs. The second changes what
+a kernel reads or keeps live. Measure them separately, then time the
+whole step with the original model and graph.
+
+**Variable edge counts.** For FP32 gated vector transport with more
+than one edge, the forward, reverse and tangent kernels take the edge
+count as a runtime bound without specializing on its divisibility.
+The last tile still masks rows past the end and the forward checks
+both endpoints. Keep singleton and FP64 specialization. In one FP64
+tangent control, removing the count specialization also changed the
+width of generated loads. Changing node counts, strides, pointer
+alignment or feature shapes can still create new binaries. See
+:ref:`vector-recipe-calibration` for the whole-step comparison.
+
+**Multi-head attention.** Let :math:`p=eH+h` index an edge and head
+and let :math:`m` index components. A score and a weighted sum are
+
+.. math::
+
+   s_{eh} &= \sum_{m,d} Q_{i(e)mhd} K_{j(e)mhd},\\
+   Y_{imhd} &= \sum_{e:i(e)=i} w_{eh} V_{j(e)mhd}.
+
+For a tile of :math:`B` rows with :math:`H\mid B`, load and validate
+:math:`B/H` endpoint pairs. Broadcast the endpoints across the
+:math:`H` heads while preserving the reduction within each row. If a
+tile splits a head group, compute :math:`e=\lfloor p/H\rfloor` per row.
+Both paths check the padded final tile. The weight derivative is another
+score, so a backward may execute both kinds of kernel.
+
+**SO(2) transport.** For one endpoint write
+:math:`Z_{erc}=X_{i(e)rc} G_{e,\ell(r),c}`, where :math:`\ell(r)` maps
+each packed row to its degree. A rectangular rotation :math:`A_e` can
+keep fewer local rows than input rows. The output and its tangent are
+
+.. math::
+
+   Y_e &= A_e Z_e,\\
+   \dot Y_e &= \dot A_e Z_e + A_e \dot Z_e,\\
+   \dot Z_{erc} &=
+      \dot X_{i(e)rc}G_{e,\ell(r),c}+X_{i(e)rc}\dot G_{e,\ell(r),c}.
+
+In a first layer the input embedding may have no coordinate tangent.
+Its parameters can still receive gradients. The full mixed reverse
+pass can need both primal and tangent tiles. For 9 to 16 input rows
+and a multiple of 64 channels, inspect the compiled 64-column entry
+when the rotation and gate tangents and all four outputs are needed.
+On the tested CUDA toolchains, ``n_spills`` reports local storage in
+32-bit words per thread. For the single-warp entry, use two consecutive
+32-column products when :math:`32\,n_{\rm spills}\ge 2\cdot16\cdot64`.
+Missing metadata leaves 64 columns. This is an empirical rule. Local
+storage alone does not measure memory traffic. Keep just the most
+recent decision with and without a node tangent, including the device,
+dimensions and pointer alignment.
+
+**Keep the channel reduction together.** For an incoming gradient
+:math:`U_e`, hold the tangents fixed. The rotation contribution is
+
+.. math::
+
+   \frac{\partial \langle U_e,\dot Y_e\rangle}{\partial A_{e,kr}}
+   = \sum_c U_{e,kc}\dot Z_{e,rc}.
+
+Independent programs for the two halves can lose a residual even
+when both products use FP32. In a 64-channel example, let one row
+of :math:`\dot Z` be 8 and divide a row of :math:`U` into four
+16-channel groups with values :math:`2,0,-2,2^{-20}`. The large terms
+cancel. The remainder is :math:`16\cdot8\cdot2^{-20}=2^{-13}`.
+The independent 32-column products returned zero on both V100
+software stacks. One program now passes the running accumulator to
+the second product and issues one atomic update per original
+64-channel tile. This recovered the residual in all 16 controls,
+including cases without a node tangent. Other sums, including
+reductions across tiles, can still change with execution order.
+
+The revised rule selected 94 of 192 fresh operator comparisons.
+All 94 ran faster in paired CUDA graph replays. On two V100s, none
+of eight full force-training configurations cleared the repeated-run
+noise threshold across all four comparisons per configuration. Measure
+a complete training step before attributing a speedup to this choice.
+
+When a derivative has no raw storage
+------------------------------------
+
+A force-loss step differentiates a derivative. A successful forward launch
+therefore covers only the first of several calls. For example, write the
+trilinear channel coupling with receiver indices :math:`j(e)` as
+
+.. math::
+
+   Y_{eo}=\sum_{abc} C_{oabc} X_{ea} Z_{j(e)b} W_{ec},\qquad
+   \bar Z_{ib}=\sum_{e:j(e)=i}\sum_{oac}
+       C_{oabc} \bar Y_{eo} X_{ea} W_{ec}.
+
+The second expression reuses the same columns with one argument exchanged
+for :math:`\bar Y`. For shared :math:`W_c`, sum its gradient over edges too.
+A batched or implicitly zero :math:`\bar Y` can reach the first or second
+pullback even if all three inputs were ordinary dense tensors. Contiguous
+strides alone do not establish that the kernel can read the tensor.
+
+At each derivative boundary check both the saved inputs and incoming
+cotangents. Resolve logical signs before a raw read. Use tensor operations
+for storage-free probes, preserving the batch dimension, repeated indices
+and absent derivatives. Channel products also preserve the direct or
+pairwise addition order and report a declined kernel trial. The same
+storage checks cover attention and rotation pullbacks and the short-range
+repulsion, Gaussian projection and Drude paths. Check the complete
+training call with the actual loss and any saved-tensor hooks in use.
+
+Pullbacks of scaled Swish
+-------------------------
+
+With channel parameters :math:`a,b`, let
+:math:`u=ax,\ s=\sigma(bx),\ r=1-s,\ y=us`.
+For incoming cotangent :math:`g` set :math:`h=gu`. The pullback is
+
+.. math::
+
+   \bar x=(gs)a+(hrs)b,\qquad
+   \bar a=\sum (gs)x,\qquad \bar b=\sum(hrs)x .
+
+Each sum reduces just the broadcast axes. Keep :math:`hrs` in this
+order. Forming :math:`x^2` first can overflow at a saturated input
+and then multiply infinity by zero. Preserve the two rounded products
+in :math:`\bar x` before adding them near a cancellation.
+
+A force loss often supplies a cotangent :math:`t` only for
+:math:`\bar x`. With :math:`p=(tb)rs,\ m=gp` and
+:math:`z=((ta)g+(tb)h(1-2s))rs` the next pullback gives
+
+.. math::
+
+   \begin{aligned}
+   D_g &= (ta)s + pu, & D_x &= ma + zb,\\
+   D_a &= \sum t(gs) + \sum mx, & D_b &= \sum t(hrs) + \sum zx.
+   \end{aligned}
+
+Reduce the two contributions independently before adding. The incoming
+:math:`g` can itself depend on :math:`x`. Return its derivative to the
+outer graph. For probes of other outputs, batched cotangents or higher
+derivatives, ``nn.guards.recompute_vjp`` rebuilds the ordinary formula
+on separate views. This preserves independent arguments even when
+they refer to the same tensor. Keep a missing partial derivative
+absent so the optimizer can skip that parameter.
+
+Use an explicit scope for eager CUDA, with the same model mode, frames,
+precision and loss on both sides. A force head must see differentiable
+positions. Compare all outputs and parameter gradients before timing.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.nn.md_kernels import scaled_swish_kernels
+
+   with scaled_swish_kernels() as calls:
+       out = model({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
+       if model.training:
+           (out["E"].square().mean() + out["Fa"].square().mean()).backward()
+   print(calls["executed"], calls["attempts"])
+
+These counters track forward calls. The scope leaves fixed SiLU alone.
+It respects a calculator's explicit kernel opt-out. Unsupported inputs
+retain ordinary execution. A receiver tile restores the forward choice
+when its backward recomputes the tile.
+
+On V100, an initialized PhysNet recipe with 128-channel learned Swish
+gave median frozen time ratios of 1.056 and 1.028 on PyTorch 2.13 and
+2.5.1. Each ratio compares the same recipe with and without the scope
+on a second pose across four molecules and both precisions. For the
+published SpookyNet weights the corresponding ratios were 1.029 and
+1.001. Training results were less consistent. Keep this scope opt-in
+and include a repeated ordinary control. The separate calibration
+experiment changed other recipe rewrites and could increase memory.
 
 Profiling results and remaining work
 ------------------------------------
@@ -317,6 +738,16 @@ to 46% and 24%. The following measurements target the remaining work.
   the existing edge and grid options enabled, the V100 EquiformerV3
   energy and force median went from 78.94 to 33.47 ms in FP64. The FP32
   force-loss median went from 66.42 to 63.82 ms.
+  When the complex weights are unpacked, the CUDA path now requires
+  at least 1,024 rows and :math:`E\,I\,J\,s\ge 2^{30}`. Here :math:`E`
+  is the number of pairs of rows, :math:`I,J` are the dimensions of
+  the stored linear weight and :math:`s` is the element size in bytes.
+  This counts the logical weight traffic of :math:`E` separate
+  multiplications. It predicts neither a memory allocation nor the
+  number of hardware reads. In 100 V100 comparisons, 70 kept the
+  original layout. Of 30 changed cases, 23 beat the repeated-control
+  variation in both orders. The remaining seven had medians
+  0.4–0.9% slower. Remeasure on a different target.
 * ``focus_order.json`` compares a real block matrix acting on both signs
   with that contiguous implementation for frozen projections. DPA4
   batches the same operation across focus streams. With :math:`I` inputs,
@@ -367,7 +798,9 @@ The following components are also used by native presets.
   by degree and adds node gradients across repeated indices. The matrix
   gradient includes off-block entries even for block-diagonal inputs.
   The CUDA path needs at least 512 edges, 65,536 expanded scalars and
-  at most 16 global coefficients.
+  at most 32 global coefficients, at most five gate rows and no more
+  local than global coefficients. A rectangular 19 by 25 rotation can
+  use this path without adding six zero rows to the local basis.
 * ``mp.ops.attention`` handles multi-head dot products and weighted
   reductions, including the padded E2Former kernels. On unpadded CUDA
   graphs the two contractions implement each other's derivatives.
@@ -378,28 +811,64 @@ The following components are also used by native presets.
   at least 768 edges, four heads of width 16, nine global coefficients
   and 3, 7 or 9 local coefficients. The fallback can commute weights
   through a full inverse and keeps weights local for truncated frames.
-  Both new edge kernels compute the second adjoint by differentiating
-  the first adjoint in the supplied direction. Hessian symmetry gives
-  the required transpose. Keeping a graph for third derivatives selects
-  differentiable PyTorch expressions for the second adjoint.
+  Both edge fusions share a pullback. Take one edge after gathering its
+  rows and broadcasting its degree gates or attention weights. Given
+  :math:`Y=A(X\odot G)` and output cotangent :math:`D`, write
+  :math:`U=A^\mathsf{T}D`. Then
+
+  .. math::
+
+     \bar X=U\odot G,\qquad \bar G=U\odot X,\qquad
+     \bar A=D(X\odot G)^\mathsf{T}.
+
+  Sum :math:`\bar X` into the corresponding node rows and
+  :math:`\bar G` over the shared components. To differentiate a force
+  loss, take a direction :math:`(x,g,a)` in those inputs. Differentiate
+  the three formulas at fixed :math:`D` and propagate
+
+  .. math::
+
+     \bar D = a(X\odot G) + A(x\odot G + X\odot g).
+
+  For example, a probe of :math:`\bar X` alone creates no direct path
+  to :math:`X`. Returning a zero gradient for that path can make AdamW
+  decay an otherwise unused parameter. Preserve an absent gradient and
+  retain any dependence through :math:`D` or shared inputs. The bias of
+  the degree-zero query/key contraction has the same property. Batched
+  cotangents use tensor formulas even when the forward pass used CUDA.
+  Keeping a graph for third derivatives also selects a differentiable
+  second adjoint.
 * ``mp.equivariant.rotation.wigner_cartesian`` contracts the two
   Clebsch–Gordan factors into fixed, nonpersistent buffers. It applies
   each degree's map to the outer product of the frame and the previous
   degree. The edge-frame projection preserves the JD choice of chart and
   azimuth near the poles. Use the raw polynomial on orthogonal matrices
   only. Its ambient derivatives differ from those of the Euler projection.
-* ``mp.equivariant.s2.product`` evaluates a bilinear grid product in one
-  CUDA tile. The adjoints reuse this operation with transposed grid
-  matrices, keeping intermediate features in coefficient space. The
-  fast path targets eager FP32 tensors with at most 16 coefficients
-  and 64 grid points, at least 65,536 input elements, fixed transforms
-  and no grid dropout. Other layouts, deterministic execution and
-  unavailable Triton installations use PyTorch.
+* ``mp.equivariant.s2.product`` multiplies two fields on a common grid.
+  For fixed transforms :math:`A,B` to the grid and :math:`P` back to
+  coefficients, the result and first pullback are
+
+  .. math::
+
+     Y=P((AX)\odot(BZ)),\qquad
+     \bar X=A^\mathsf{T}((P^\mathsf{T}D)\odot(BZ)),\qquad
+     \bar Z=B^\mathsf{T}((AX)\odot(P^\mathsf{T}D)).
+
+  The same operation with transposed transforms gives each derivative.
+  Wide grids accumulate up to 32 samples at a time. The fast path
+  accepts eager FP32 tensors with at most 32 coefficients and 128 grid
+  points, at least 65,536 input elements, fixed transforms and no grid
+  dropout. For the checkpointed SwiGLU grid activation, ``use_fused_grid``
+  permits this product to save the coefficients directly. When it cannot
+  run, the original checkpoint policy still applies. Compare on the
+  target device with the same checkpoint policy, precision and derivative
+  order. Releasing a graph after inference is a separate memory choice.
 * ``mp.ops.gated_vector`` transports node features and edge directions in
   the same angular basis. Its CUDA implementation accepts three or eight
-  components and interleaved attention heads. The first derivative has a
-  CUDA path. Higher derivatives use differentiable PyTorch operations.
-  Small, incompatible or deterministic workloads keep the PyTorch path.
+  components and interleaved attention heads. For an admitted plan the
+  first derivative can use CUDA even when building the force-loss graph.
+  Further derivatives have a differentiable PyTorch path. Deterministic
+  execution excludes the atomic sum. See :ref:`vector-recipe-plans`.
 * ``mp.message.angular_tiles`` splits edge lists in frozen CUDA MD and
   recomputes each slice for coordinate gradients. QuinNet contributes
   partial sums at both endpoints. Geodite completes the full density

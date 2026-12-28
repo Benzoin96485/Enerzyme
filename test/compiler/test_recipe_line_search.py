@@ -12,6 +12,7 @@ from enerzyme.models.mp.recipe import explain_rewrites
 from enerzyme.models.mp.recipe.bind import stage_programs
 from enerzyme.models.mp.recipe.rules import matches
 from .test_recipe_algebra import profile
+from ..helpers.recipe_basis import assert_basis_search
 from ..bindings.test_recipe_line_binding import _batch, _compare, _pair as line_pair
 from ..bindings.test_recipe_multibody_binding import _pair as material_pair
 
@@ -47,7 +48,10 @@ def test_bound_path_replay(name, case, rule, expected):
     stages = bound.block_recipe["stages"]
     policy = FusionPolicy(algebra=True)
     fusion.compile_layers(bound, policy=policy)
-    assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, algebra=True)
+    # The seed projects one radial bank. Material stages use it twice.
+    blocks = {"chgnet": [], "alignn": [0], "m3gnet": list(range(5)), "mattersim": [0, 1, 2, 5, 6]}[name]
+    assert_basis_search(bound.layer_plan.recipe_search.describe(), explain_rewrites(bound, algebra=True),
+                        blocks=blocks, reads=[1 if i == 0 else 2 for i in blocks])
     with trace_fusions() as events:
         _compare(native, bound, data)
     if case == "pairs" and name in ("m3gnet", "mattersim"):

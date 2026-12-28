@@ -1,7 +1,7 @@
 """Tensor Atomic Cluster Expansion embedding and spherical product block."""
 
 import torch
-from torch.nn import functional as F
+from ..mp.ops import one_hot
 
 from ..mp.block import Block, BlockState
 from ..mp.core import Embed
@@ -32,7 +32,7 @@ class TACEEmbed(Embed):
             if inputs.get(field) is not None:
                 features = features + inputs[field]
         features = self.node_proj(features)
-        node_attrs = F.one_hot(inputs["Za"], num_classes=self.num_elements).to(dtype=features.dtype)
+        node_attrs = one_hot(inputs["Za"], self.num_elements, features.dtype)
         edge_index = torch.stack((ctx.receiver, ctx.sender))
         cutoff = ctx.cutoff_values.reshape(-1, 1) if ctx.cutoff_values is not None else None
         embedding = self.edge_embedding(node_attrs, ctx.rbf, edge_index)
@@ -66,4 +66,4 @@ class SphericalTACEBlock(Block):
             node_feats=state.equi, node_attrs=node_attrs, edge_feats=edge_feats,
             edge_attrs=state.aux["edge_attrs"], edge_index=edge_index, cutoff=state.aux["cutoff"],
         )
-        return state._replace(equi=self.product(node_feats=features, node_attrs=node_attrs, sc=skip))
+        return state.with_equi(self.product(node_feats=features, node_attrs=node_attrs, sc=skip))

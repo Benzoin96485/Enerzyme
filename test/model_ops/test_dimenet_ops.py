@@ -55,12 +55,14 @@ def test_dimenet_envelope_matches_closed_form():
     a = -(p + 1) * (p + 2) / 2
     b = p * (p + 2)
     c = -p * (p + 1) / 2
-    x_safe = x.clamp(min=1e-12)
+    # Evaluate the expanded reference in double. Near the outer endpoint
+    # its large terms cancel at single precision.
+    x_safe = x.double().clamp(min=1e-12)
     closed = (1.0 / x_safe + a * x_safe.pow(p - 1) + b * x_safe.pow(p) + c * x_safe.pow(p + 1)) * (
         x < 1.0
     ).to(x.dtype)
     got = env(x)
-    assert torch.allclose(got, closed, atol=1e-6)
+    torch.testing.assert_close(got.double(), closed, rtol=3e-7, atol=0.)
     assert got[-2].abs().item() == 0.0
     assert got[-1].item() == 0.0
 

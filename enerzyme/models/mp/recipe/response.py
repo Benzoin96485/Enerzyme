@@ -155,15 +155,15 @@ class _Recorder:
             response_recorder.reset(token)
         return out["E"], out["Fa"]
 
-    def correction(self, energy, coordinates, force):
+    def correction(self, energy, coordinates, force, *, jacobians=True):
         proxies = [cut.proxy for cut in self.cuts]
         partial, *incoming = torch.autograd.grad(energy.sum(), [coordinates, *proxies], retain_graph=True)
-        torch.testing.assert_close(-partial, force, rtol=1.e-11, atol=1.e-13)
+        if not torch.allclose(-partial, force, rtol=1.e-11, atol=1.e-13):
+            raise ValueError("Measured partial gradient differs from the returned force.")
         total = torch.zeros_like(coordinates)
         for i in reversed(range(len(proxies))):
             cut = self.cuts[i]
             cotangent, gain = cut.pullback(incoming[i])
-            jacobian = _jacobian_norm(cut.value, coordinates)
             gap, *earlier = torch.autograd.grad(cut.value, [coordinates, *proxies[:i]], cotangent,
                                                 retain_graph=True, allow_unused=True)
             if gap is None:
@@ -172,17 +172,19 @@ class _Recorder:
                 if term is not None:
                     incoming[j] = incoming[j] + term
             total -= gap
-            cut.metadata.update(cotangent_norm=_norm(cotangent), cotangent_envelope=gain,
-                                coordinate_jacobian=jacobian, force_term=_norm(gap),
-                                product_envelope=jacobian * gain)
+            cut.metadata.update(cotangent_norm=_norm(cotangent), cotangent_envelope=gain, force_term=_norm(gap))
+            if jacobians:
+                jacobian = _jacobian_norm(cut.value, coordinates)
+                cut.metadata.update(coordinate_jacobian=jacobian, product_envelope=jacobian * gain)
         return total
 
 
-def measure_force_response(model, data, *, direction=None, step=1.e-5):
+def measure_force_response(model, data, *, direction=None, step=1.e-5, jacobians=True):
     """Replay first-order stop gradients for one fixed CPU FP64 evaluation.
 
-    The response uses measured Jacobians. It is a numerical diagnostic,
-    not an interval certificate. It never changes a source verdict. For
+    The correction needs only vector-Jacobian products. Set ``jacobians=False``
+    to skip the extra sweep over every Cartesian coordinate for the product
+    envelope. This numerical diagnostic never changes a source verdict. For
     SpinConv hold polar rows fixed even in the optional slope control.
     """
     if (not torch.is_grad_enabled() or torch.compiler.is_compiling() or response_recorder.get() is not None
@@ -205,7 +207,7 @@ def measure_force_response(model, data, *, direction=None, step=1.e-5):
     if energy.numel() != 1 or force.numel() != x.numel():
         raise ValueError("Expected one scalar energy and its coordinate force.")
     force = force.detach().reshape_as(x)
-    gap = rec.correction(energy, x, force)
+    gap = rec.correction(energy, x, force, jacobians=jacobians)
     sites = [cut.metadata for cut in rec.cuts]
     base = model(dict(data, Ra=x.detach().clone().requires_grad_()))
     for value, control in ((energy, base["E"]), (force, base["Fa"].reshape_as(x))):
@@ -215,10 +217,11 @@ def measure_force_response(model, data, *, direction=None, step=1.e-5):
         raise ValueError("Nonfinite force response.")
     result = dict(scope="observed_fixed_branch", sites=sites, energy=float(energy.detach()), force_gap=_norm(gap),
                   source_gradient=report["gradient_consistency"], ad_rotation=report["force_equivariance"]["rotation"],
-                  executed=force.tolist(), correction=gap.tolist(),
-                  product_envelope=sum(site["product_envelope"] for site in sites))
-    if not math.isfinite(result["product_envelope"]):
-        raise ValueError("Nonfinite product envelope.")
+                  executed=force.tolist(), correction=gap.tolist())
+    if jacobians:
+        result["product_envelope"] = sum(site["product_envelope"] for site in sites)
+        if not math.isfinite(result["product_envelope"]):
+            raise ValueError("Nonfinite product envelope.")
     if direction is not None:
         if not (direction.shape == x.shape and math.isfinite(step) and step > 0 and 0 < _norm(direction) < math.inf):
             raise ValueError("Expected a finite nonzero direction and a positive step.")
@@ -226,12 +229,20 @@ def measure_force_response(model, data, *, direction=None, step=1.e-5):
         samples = []
         for sign in (-1, 1):
             probe = _Recorder(rec)
-            value, _ = probe.evaluate(model, data, (x.detach() + sign*step*h).requires_grad_())
+            displaced = x.detach() + sign*step*h
+            if torch.equal(displaced, x) or not torch.isfinite(displaced).all():
+                raise ValueError("Slope step does not give a distinct, finite pose.")
+            value, _ = probe.evaluate(model, data, displaced.requires_grad_())
             if ([c.metadata.get("steps") for c in probe.cuts] != [c.metadata.get("steps") for c in rec.cuts]
                     or len(probe.polar) != len(rec.polar) or len(probe.maxima) != len(rec.maxima)):
                 raise ValueError("Solver or interpolation schedule changed during the slope control.")
             samples.append(value.detach().item())
         fd = (samples[1] - samples[0]) / (2*step)
-        result["slope"] = dict(step=step, finite_difference=fd, executed=float(-(force*h).sum()),
-                               restored=float(-((force+gap)*h).sum()))
+        # A common energy offset on both sides cancels in the centered quotient.
+        center = energy.detach().item()
+        slopes = dict(finite_difference=fd, left=(center - samples[0]) / step, right=(samples[1] - center) / step,
+                      executed=float(-(force*h).sum()), restored=float(-((force+gap)*h).sum()))
+        if not all(map(math.isfinite, slopes.values())):
+            raise ValueError("Nonfinite directional slope.")
+        result["slope"] = dict(step=step, **slopes)
     return result

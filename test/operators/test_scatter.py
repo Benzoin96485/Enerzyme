@@ -3,7 +3,55 @@
 import pytest
 import torch
 
-from enerzyme.models.mp.ops import scatter_sum
+from enerzyme.models.mp.ops import one_hot, scatter_sum, structure_sum
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_fixed_indicators_keep_a_coordinate_vjp_in_one_graph(dtype):
+    def energy(x):
+        ids = x.abs().argmin(-1)
+        return (one_hot(ids, 3, x.dtype) * x.square()).sum()
+
+    def forces(x):
+        value, pullback = torch.func.vjp(energy, x)
+        return value, pullback(torch.ones_like(value))[0]
+
+    x = torch.tensor([[.3, .1, -.8], [-.4, -.6, .2]], dtype=dtype)
+    expected = torch.nn.functional.one_hot(x.abs().argmin(-1), 3).to(x)
+    assert one_hot(torch.empty(0, 2, dtype=torch.long), 3, dtype).shape == (0, 2, 3)
+    value, deriv = torch.compile(forces, fullgraph=True, backend="eager")(x)
+    torch.testing.assert_close(value, (expected * x.square()).sum())
+    torch.testing.assert_close(deriv, 2 * expected * x)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA"))])
+def test_structure_sum_retains_gradients_and_validates_single_partition(device):
+    values = torch.randn(57, 3, dtype=torch.float64, device=device, requires_grad=True)
+    index = torch.zeros(len(values), device=device, dtype=torch.long)
+    for group, size in [(None, None), (index, 1), (index.int(), 1)]:
+        x = structure_sum(values, group, size)
+        torch.testing.assert_close(x, values.sum(0, keepdim=True), rtol=0., atol=0.)
+        assert x.dtype == values.dtype
+        dx, = torch.autograd.grad(x.square().sum(), values, create_graph=True)
+        torch.testing.assert_close(dx, 2 * x.expand_as(values))
+        ddx, = torch.autograd.grad(dx.sum(), values)
+        torch.testing.assert_close(ddx, torch.full_like(values, 2 * len(values)))
+    empty = structure_sum(values[:0], None, 1)
+    assert not empty.requires_grad and empty.shape == (1, 3)
+    assert not empty.any()
+    assert structure_sum(values[:0], None, None).shape == (0, 3)
+    repeated = structure_sum(values, index, 3)
+    torch.testing.assert_close(repeated[0], values.sum(0))
+    assert not repeated[1:].any()
+    for n in (1, 3):
+        idx = torch.stack((index, torch.arange(len(index), device=device) % n))
+        vmapped = torch.vmap(lambda i: structure_sum(values, i, n))(idx)
+        expected = torch.stack([structure_sum(values, item, n) for item in idx])
+        torch.testing.assert_close(vmapped, expected)
+    if device == "cpu":
+        with pytest.raises(RuntimeError, match="batch_seg"):
+            structure_sum(values, index + 1, 1)
 
 
 def _assert_sum(actual, reference, src, index, dim):

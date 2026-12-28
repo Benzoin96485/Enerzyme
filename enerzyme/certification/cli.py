@@ -1,12 +1,13 @@
 """Command-line front end for single-graph reports."""
 
+import argparse
 import json
 from pathlib import Path
 
 from .._execution import deterministic_argument
 from .api import METHODS, METHOD_OPTIONS, certify
-from .inputs import load_model
-from .frames import certify_frames, frames
+from .inputs import _fixed_scope, _load_model as load_model, _with_precision, embedding_inputs
+from .frames import DATASET_HELP, certify_frames, frames
 
 
 def _source_arguments(parser):
@@ -39,20 +40,86 @@ def model_arguments(parser):
                         help="match the test_only and test_exclude branches of enerzyme predict")
     parser.add_argument("--dtype", choices=("float32", "float64"), help="cast weights before evaluation")
     parser.add_argument("--device", default="cpu", help="sampling device, e.g. cpu or cuda")
-    parser.add_argument("--dataset", type=Path, help="XYZ, extended XYZ, graph JSON or JSON Lines")
+    parser.add_argument("--dataset", type=Path, help=DATASET_HELP)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--frames", type=int, nargs="+", help="zero-based frame indices (default 0)")
     selection.add_argument("--all-frames", action="store_true", help="explicitly evaluate every frame")
 
 
+def _model_options(args, dtype=None):
+    """Translate model_arguments once for all four diagnostics commands."""
+    import torch
+
+    dtype = dtype or args.dtype
+    return dict(checkpoint=args.checkpoint, ff_id=args.ff, init_seed=args.init_seed, weights=args.weights,
+                block_backend=args.block_backend, test_mode=args.test_mode, device=args.device,
+                dtype=getattr(torch, dtype) if dtype else None)
+
+
+_SELECTION_ONLY = ("fp64_mode", "fp64_tolerance", "holdout_frames", "screen_pairs", "max_local",
+                   "quadrature_order", "repeats", "min_latency_gain", "no_downcast", "try_fp64_inputs")
+
+
+class _MethodHelp(argparse.Action):
+    """Use the API's method table to keep unrelated options out of the help screen."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        from copy import deepcopy
+
+        # Notebook and test clients may reuse a parser after displaying help.
+        parser = deepcopy(parser)
+        if hasattr(namespace, "method"):
+            method = namespace.method
+            hidden = self._hidden(method)
+            parser.description = (f"Options for {method}. Use 'enerzyme certify --method METHOD --help' for another "
+                                  "method. Start with 'enerzyme assess' for a fixed design and measured budgets.")
+        elif namespace.check_budgets:
+            hidden = _SELECTION_ONLY
+            parser.description = ("Test the original model for incompatible rotation and change limits. "
+                                  "A statistical conflict exits 1. Exit 0 means undetermined. "
+                                  "This check cannot establish feasibility or select a policy.")
+        else:
+            hidden = {"check_at"}
+            parser.description = ("Select a precision policy. Use 'enerzyme precision --check-budgets --help' "
+                                  "to check for incompatible limits first.")
+        for action in parser._actions:
+            if action.dest in hidden:
+                action.help = argparse.SUPPRESS
+        parser.print_help()
+        parser.exit()
+
+    @staticmethod
+    def _hidden(method):
+        hidden = set().union(*METHOD_OPTIONS.values()) - set(METHOD_OPTIONS[method])
+        if method == "static":
+            hidden.update(("dataset", "frames", "all_frames", "resume"))
+        if method not in ("static", "rigorous"):
+            hidden.add("require_pass")
+        if method != "risk":
+            hidden.update(("joint_frames", "require_statistical_pass"))
+        if method != "trace":
+            hidden.add("reuse_trace")
+        if method not in ("sampled", "risk"):
+            hidden.add("reference_dtype")
+        if method not in ("static", "sampled"):
+            hidden.add("symmetry")
+        if method not in ("sampled", "risk", "rigorous"):
+            hidden.add("tolerance")
+        if method not in ("sampled", "risk", "trace"):
+            hidden.add("device")
+        return hidden
+
+
 def add_arguments(subparsers):
-    parser = subparsers.add_parser("certify", help="check model symmetry or evaluate offline error reports")
+    parser = subparsers.add_parser("certify", add_help=False, help="investigate a specific verification question")
+    parser.add_argument("-h", "--help", action=_MethodHelp, nargs=0, help="show options for the selected method")
     _source_arguments(parser)
     parser.add_argument("--method", choices=METHODS, default="static")
     parser.add_argument("--compare-fp64", action="store_true",
                         help="compare a promoted copy on the same stored inputs (sampled or roundoff)")
-    parser.add_argument("--observables", nargs="+", choices=("E", "Fa"),
-                        help="E and Fa by default. Use only Fa for vjp")
+    parser.add_argument("--observables", nargs="+", choices=("E", "Fa", "stress"),
+                        help="select checks (default E and Fa). Sampled and risk require the model to return "
+                             "both E and Fa. Only static accepts stress. Use Fa alone for vjp")
     gate = parser.add_mutually_exclusive_group()
     gate.add_argument("--require-pass", action="store_true",
                       help="exit 1 unless every selected static check or rigorous budget is certified")
@@ -101,6 +168,8 @@ def add_arguments(subparsers):
     pair = group.add_mutually_exclusive_group()
     pair.add_argument("--witness", type=Path, help="JSON array with two 3 by 3 rotation seed matrices")
     pair.add_argument("--search-rotations", type=int, help="search for witnesses and enclose both poses")
+    group.add_argument("--witness-only", action="store_true",
+                       help="verify just the pose pair. A pair can disprove a limit but cannot certify it")
     group.add_argument("--max-response", action="store_true", help="also bound detached maximum responses")
     group.add_argument("--elementary-units", type=int, help="conditional CPU elementary-function error budget")
     group.add_argument("--max-reference-bits", type=int, help="real reference retry limit (default twice --bits)")
@@ -114,10 +183,9 @@ def add_arguments(subparsers):
                        help="enable signed transfer with directional bounds for 1 to 256 channels per block")
     group.add_argument("--joint-block-size", type=int,
                        help="track directions across both passes in blocks of 1 to 256 channels")
-    group.add_argument("--adjoint-caps", action="store_true",
-                       help="also assume observed internal adjoint caps, requires --elementary-units")
 
-    precision = subparsers.add_parser("precision", help="select an inference policy on independent rotations")
+    precision = subparsers.add_parser("precision", add_help=False, help="select an inference policy on independent rotations")
+    precision.add_argument("-h", "--help", action=_MethodHelp, nargs=0, help="show options for the selected task")
     _source_arguments(precision)
     precision.add_argument("--change-tolerance", action="append", default=[], metavar="FIELD=VALUE",
                            help="prediction drift budget against the original (default matches rotation limits)")
@@ -205,22 +273,24 @@ def _options(args):
                 tolerance=tolerance, **result)
 
 
-def _precision_output(args, report):
+def _precision_output(args, report, scalars):
     if args.output:
         with args.output.open("x", encoding="utf8") as out:
             print(json.dumps(report, allow_nan=False), file=out)
     if args.json:
         print(json.dumps(report, allow_nan=False))
+    elif scalars:
+        print(_fixed_scope(scalars).strip())
 
 
 def _check_budgets(args, model, tolerance, change):
     from ..models.mp.rotation_precision import check_rotation_budgets
 
-    for name in ("fp64_mode", "fp64_tolerance", "holdout_frames", "screen_pairs", "max_local", "quadrature_order",
-                 "repeats", "min_latency_gain", "no_downcast", "try_fp64_inputs"):
+    for name in _SELECTION_ONLY:
         if getattr(args, name) != args.certification_parser.get_default(name):
             raise ValueError(f"--{name.replace('_', '-')} does not apply to --check-budgets.")
-    selected = list(frames(args.dataset, args.frames, args.all_frames))
+    scalars = embedding_inputs(model)
+    selected = list(frames(args.dataset, args.frames, args.all_frames, scalars=scalars))
     report = check_rotation_budgets(
         model, [data for _, data in selected], tolerance=tolerance, change_tolerance=change or None,
         pairs=64 if args.pairs is None else args.pairs, seed=23177 if args.seed is None else args.seed,
@@ -228,7 +298,7 @@ def _check_budgets(args, model, tolerance, change):
         confidence=args.confidence, max_probability=args.max_probability, frame_sampling=args.frame_sampling,
     )
     report["frames"] = [i for i, _ in selected]
-    _precision_output(args, report)
+    _precision_output(args, report, scalars)
     if not args.json:
         scope = "Mean" if args.frame_sampling == "uniform" else "Joint"
         print(f"{report['status']}  {report['separated_pairs']}/{report['pairs']} separated source pairs")
@@ -255,11 +325,15 @@ def _select(args, model):
         raise ValueError("--check-at requires --check-budgets.")
     if args.fp64_mode and not args.fp64_tolerance:
         raise ValueError("Use --fp64-tolerance to select an --fp64-mode.")
-    holdout = args.holdout_frames or []
-    if holdout and (args.all_frames or set(holdout).intersection(args.frames or [0])):
+    holdout = set(args.holdout_frames or ())
+    if holdout and (args.all_frames or holdout.intersection(args.frames or [0])):
         raise ValueError("Keep --holdout-frames separate from the pilot frames.")
-    pilot = list(frames(args.dataset, args.frames, args.all_frames))
-    extra = list(frames(args.dataset, holdout, False)) if holdout else []
+    # Read once in dataset order. Keep duplicate IDs visible to frames().
+    selected = (args.frames or [0]) + args.holdout_frames if holdout else args.frames
+    pilot, extra = [], []
+    scalars = embedding_inputs(model)
+    for row in frames(args.dataset, selected, args.all_frames, scalars=scalars):
+        (extra if row[0] in holdout else pilot).append(row)
     _, report = compile_rotation_precision(
         model, [data for _, data in pilot], holdouts=[data for _, data in extra],
         tolerance=tolerance, change_tolerance=change or None, pairs=args.pairs,
@@ -272,7 +346,7 @@ def _select(args, model):
         try_fp64_inputs=args.try_fp64_inputs,
     )
     report.update(frames=[i for i, _ in pilot], holdout_frames=[i for i, _ in extra])
-    _precision_output(args, report)
+    _precision_output(args, report, scalars)
     if args.json:
         return int(report["selected"] is None)
     if report["selected"] is not None:
@@ -303,7 +377,6 @@ def _select(args, model):
 
 
 def run(args):
-    import torch
     import yaml
 
     try:
@@ -320,23 +393,14 @@ def run(args):
             if args.checkpoint is None and args.init_seed is None:
                 args.init_seed = 105
 
-        def build(dtype):
-            return load_model(args.source, checkpoint=args.checkpoint, ff_id=args.ff,
-                              init_seed=args.init_seed, weights=args.weights, device=args.device,
-                              block_backend=args.block_backend, test_mode=args.test_mode,
-                              dtype=getattr(torch, dtype) if dtype else None)
-
-        model = build(args.dtype)
+        model = load_model(args.source, **_model_options(args))
         if selecting:
             return _select(args, model)
         if args.reference_dtype:
-            options["reference"] = build(args.reference_dtype)
+            options["reference"] = load_model(args.source, **_model_options(args, args.reference_dtype))
         elif args.precision_policy and (args.change_tolerance or args.method == "sampled"):
             options["reference"] = model
-        if args.precision_policy:
-            from ..models.mp.rotation_precision import apply_rotation_precision
-
-            model = apply_rotation_precision(model, json.loads(args.precision_policy.read_text()))
+        model = _with_precision(model, args.precision_policy)
         if args.method == "static":
             report = certify(model, **options)
             if args.output:
@@ -349,7 +413,7 @@ def run(args):
                                      reuse_trace=args.reuse_trace, **options)
         status = 0
         for report in reports:
-            if not args.output:
+            if args.json or not args.output:
                 print(report.to_json() if args.json else report.summary(), flush=True)
             if report.status == "unsupported":
                 status = 2

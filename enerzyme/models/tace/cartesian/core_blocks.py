@@ -475,4 +475,4 @@ class CartesianTACEBlock(Block):
             msg = {rank: t / self._avg for rank, t in msg.items()}
         feats = self.product(msg, node_attrs, sc=sc)
 
-        return state._replace(equi=feats)
+        return state.with_equi(feats)

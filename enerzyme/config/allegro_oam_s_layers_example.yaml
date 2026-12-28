@@ -1,0 +1,49 @@
+# Architecture and normalizations for MIR Group Allegro-OAM-S 0.2.
+# The released species table uses Z = 1..83 and 89..94. For trained values
+# see scripts/benchmarks/architectures/allegro_release.py.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: allegro
+      active: true
+      build_params:
+        dim_edge: 512
+        num_rbf: 12
+        max_Za: 94
+        cutoff_sr: 5.0
+        avg_num_neighbors: 1295.2495
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: nequip, trainable: true, polynomial_p: 8}
+        - name: PairChemicalRadial
+        - name: Core
+          params:
+            num_layers: 3
+            l_max: 2
+            parity: false
+            num_scalar_features: 128
+            num_tensor_features: 64
+            scalar_embed_mlp_depth: 1
+            scalar_embed_mlp_width: 512
+            latent_mlp_depth: 1
+            latent_mlp_width: 512
+        - name: EdgeReadout
+          params:
+            output_fields: [Eij]
+            head_type: variance_preserving
+            hidden_layers_depth: 1
+            hidden_layers_width: 128
+            nonlinearity: silu
+            use_bias: false
+        - name: EdgeEnergyReduce
+          params: {pair_symmetry: true}
+        - name: AtomicAffine
+          params:
+            order: scale_then_shift
+            shifts: {Ea: {values: 0, learnable: false}}
+            scales: {Ea: {values: 1, learnable: false}}
+        - name: StandardZBLRepulsionEnergy
+          params: {flavor: lammps_metal, envelope_p: 8}
+        - name: EnergyReduce
+        - name: Force

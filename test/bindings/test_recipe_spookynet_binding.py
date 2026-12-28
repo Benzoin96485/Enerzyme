@@ -8,6 +8,7 @@ import torch
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_line import CONFIG, _match, binding_pair, check_values, schema
 from enerzyme.diagnostics.harness import build, recipe_pipeline
 from ..recipe_models.test_recipe_spookynet import _activate_branches, _batch, _evaluate
@@ -126,7 +127,8 @@ def test_spookynet_replay():
     data = _batch("single", "cpu")
     expected = _evaluate(native, data)
     compile_layers(bound, policy=FusionPolicy(algebra=True))
-    assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, algebra=True)
+    assert_basis_search(bound.layer_plan.recipe_search.describe(), explain_rewrites(bound, algebra=True),
+                        range(2), reads=3)
     with trace_fusions() as events:
         _evaluate(bound, data)
     row = next(r for r in events if r["workload"].get("operations") == ["gather_weighted_sum"])

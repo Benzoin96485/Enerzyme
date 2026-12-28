@@ -122,6 +122,20 @@ def uuu_instructions(irreps_a, irreps_b, irreps_out, *, min_dim: bool = False):
     return instructions, actual
 
 
+def separate_paths(instructions, output):
+    """Keep one output slot per coupling until the following linear map.
+
+    Group slots stably by output degree. A uvu radial network emits weights
+    in output order, while a uuu gate addresses the original input pairs.
+    """
+    order = sorted(range(len(instructions)), key=lambda n: output[instructions[n][2]].ir.l)
+    index = {n: k for k, n in enumerate(order)}
+    layout = o3.Irreps([output[instructions[n][2]] for n in order])
+    weights = order if instructions and instructions[0][3] == "uvu" else range(len(order))
+    paths = [(instructions[n][0], instructions[n][1], index[n], *instructions[n][3:]) for n in weights]
+    return paths, layout
+
+
 def bilinear_factors(rest, scalar_width, layout, copy_major):
     """Split higher degrees into two copies and prepend unit scalars to the second."""
     if copy_major:

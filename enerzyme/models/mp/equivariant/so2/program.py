@@ -4,6 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ...backend_precision import full_precision_matmul
 from ...nn.guards import can_inline
 from ...nn.md_kernels import allow_eager_kernels
 from .ops import SO2Linear, SO2MLinear, SO2_Convolution, SO2_m_Convolution
@@ -124,7 +125,7 @@ def _can_contract(layer, x, contraction):
         or x.device.type not in ("cpu", "cuda") or x.dtype not in (torch.float32, torch.float64)
         or not _order_layout(x)
         or torch.is_autocast_enabled(x.device.type) or torch.are_deterministic_algorithms_enabled()
-        or (x.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")
+        or (x.dtype == torch.float32 and not full_precision_matmul())
         or not can_inline(layer) or not can_inline(layer.fc_m0)
     ):
         return False

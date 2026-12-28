@@ -29,7 +29,7 @@ class _TensorStep(TensorNetBlock):
             self, rbf=basis, window=window.unsqueeze(-1), extra=extra, i=receiver, j=sender, n=ctx.num_nodes, **options
         )
         scalar = values[1] if self.charge_head is not None else state.scalar
-        return state._replace(equi=values[0].unflatten(1, (3, 3)), scalar=scalar)
+        return state.with_updates(equi=values[0].unflatten(1, (3, 3)), scalar=scalar)
 
 
 def lower_block(program, inputs, paths):

@@ -3,7 +3,7 @@
 import torch
 
 from ..ops import scatter_sum
-from ..ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ..ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, toolchain_unavailable
 
 try:
     import triton
@@ -24,7 +24,7 @@ if triton is not None:
         tl.device_assert(valid, "node index outside the feature matrix")
         return node[:, None] * F + channel[None, :], valid[:, None]
 
-    @triton.jit
+    @triton.jit(debug=True)
     def _sender_weight(x, weight, envelope, sender, receiver, out, edges, nodes,
                        F: tl.constexpr, BF: tl.constexpr, BE: tl.constexpr,
                        SCALED: tl.constexpr, WRAP: tl.constexpr, REDUCE: tl.constexpr):
@@ -44,7 +44,7 @@ if triton is not None:
         else:
             tl.store(out + offset, h * w, mask=active)
 
-    @triton.jit
+    @triton.jit(debug=True)
     def _sender_weight_grad(grad, x, weight, envelope, sender, receiver, dx, dw, ds, edges, nodes,
                             F: tl.constexpr, BF: tl.constexpr, BE: tl.constexpr,
                             SCALED: tl.constexpr, WRAP: tl.constexpr, REDUCE: tl.constexpr, NEED_X: tl.constexpr,
@@ -81,7 +81,7 @@ if triton is not None:
 
 def _native(x, weight, sender, envelope, wrap, receiver):
     weighted = weight if envelope is None else weight * envelope
-    source = x[sender] if wrap else x.index_select(0, sender)
+    source = x[sender.resolve_neg()] if wrap else x.index_select(0, sender)
     messages = source * weighted
     return messages if receiver is None else scatter_sum(messages, receiver, x.size(0))
 
@@ -111,12 +111,13 @@ class _FilteredSender(torch.autograd.Function):
         edges, width = weight.shape
         out = torch.empty_like(weight) if receiver is None else torch.zeros_like(x)
         ctx.save_for_backward(x, weight, sender, envelope, receiver)
+        x, weight, sender, envelope, receiver = resolve_neg(x, weight, sender, envelope, receiver)
         ctx.wrap = wrap
         with torch.cuda.device(x.device):
             _sender_weight[(triton.cdiv(edges, 8),)](
                 x, weight, envelope, sender, receiver, out, edges, x.shape[0], width,
                 triton.next_power_of_2(width), 8, envelope is not None, wrap, receiver is not None,
-                enable_fp_fusion=False, debug=True,
+                enable_fp_fusion=False,
             )
         return out
 
@@ -126,14 +127,18 @@ class _FilteredSender(torch.autograd.Function):
         needs = ctx.needs_input_grad
         edges, width = weight.shape
         key = (x.device, x.dtype, width)
-        if not torch.is_grad_enabled() and not torch.are_deterministic_algorithms_enabled() and key not in _unavailable:
+        if (not torch.is_grad_enabled() and key not in _unavailable
+                and not requires_tensor_path(x, weight, sender, envelope, receiver, grad, atomic=True)):
+            x, weight, sender, envelope, receiver, grad = resolve_neg(
+                x, weight, sender, envelope, receiver, grad, contiguous=True
+            )
             dx = torch.zeros_like(x) if needs[0] else None
             dw = torch.empty_like(weight) if needs[1] else None
             ds = torch.empty_like(envelope) if needs[3] else None
             try:
                 with torch.cuda.device(x.device):
                     _sender_weight_grad[(triton.cdiv(edges, 8),)](
-                        grad.contiguous(), x, weight, envelope, sender, receiver, dx, dw, ds, edges,
+                        grad, x, weight, envelope, sender, receiver, dx, dw, ds, edges,
                         x.shape[0], width, triton.next_power_of_2(width), 8,
                         envelope is not None, ctx.wrap, receiver is not None, needs[0], needs[1], needs[3],
                         enable_fp_fusion=False,
@@ -160,7 +165,7 @@ def filtered_sender(x, weight, sender, envelope=None, *, wrap=False, receiver=No
                  and receiver.is_contiguous()))
             and (envelope is None or (isinstance(envelope, torch.Tensor) and envelope.shape == (weight.shape[0], 1)
                  and envelope.is_contiguous() and envelope.dtype == x.dtype and envelope.device == x.device))
-            and not torch.are_deterministic_algorithms_enabled()
+            and not requires_tensor_path(x, weight, sender, envelope, receiver, atomic=True)
             and getattr(torch.autograd.forward_ad, "_current_level", 0) < 0):
         key = (x.device, x.dtype, x.shape[1])
         if key not in _unavailable:

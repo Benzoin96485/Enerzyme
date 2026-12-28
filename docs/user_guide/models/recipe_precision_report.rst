@@ -97,75 +97,65 @@ Report failures and unknowns alongside successful checks. A measured
 violation can reject a policy for a given absolute budget. A zero
 exceedance count still allows violations on other inputs or poses.
 
-Reproduce a report from the checkout
--------------------------------------
+Verify a force tolerance for the reference
+--------------------------------------------
 
-The following commands use the optional interval dependencies and
-the fixtures in :doc:`recipe_nonpolynomial` and
-:doc:`recipe_checkpoint_audit`. Output is JSON Lines by default.
-Add ``--format text`` for a summary.
+For a new program, start with :ref:`verified-control`. A pose pair gives
+a lower bound on the largest real difference without computing a full
+upper bound. For the :doc:`trained example <recipe_checkpoint_audit>`
+use the two poses found on validation frame zero and saved in
+``pairs.jsonl``. Recompute the bounds for the original and rebuilt
+tables using the same seeds.
 
-.. code-block:: bash
+.. code-block:: python
 
-   python -m scripts.rotation_orbit.report efa --directions 26 --residual 0.01 \
-       --orbit --pairs 128 --force-threshold 2e-5 --change-threshold 2e-5 --format text
-   python -m scripts.rotation_orbit.report v2 --grid-rotations 64 \
-       --grid-resolution 16 17 --pairs 0
-   python -m scripts.rotation_orbit.report v3 --ethanol ethanol.pt model.pt \
-       --validation 0 --device cuda --pairs 256 --seed 2718 \
-       --force-threshold 3.716913867916932e-6 --change-threshold 3.716913867916932e-6 \
-       --elementary-units 4 --format text
+   import json
+   from pathlib import Path
+   from enerzyme import rebuild_precision_tables
+   from enerzyme.certification import certify_frames, load_model, read_reports
 
-Here ``--orbit`` requests an independent uniform rotation bound on
-the **reference** in real arithmetic using its CPU FP64 constants.
-``real_orbit.value`` and ``real_orbit.jacobian`` cover the energy
-and force differences on fixed smooth branches. Device rounding
-and coordinate casts lie outside this proof. In particular the
-pointwise ``roundoff`` entry cannot be added to this bound to claim
-a whole-orbit device guarantee.
+   folder = Path("audit-v3")
+   stored = load_model(folder / "model.yaml", checkpoint="model.pt")
+   rebuilt, changes = rebuild_precision_tables(stored)
+   saved, = read_reports("pairs.jsonl")
+   seeds = saved.evidence["witness"]["Fa"]["poses"]
+   scale = json.loads((folder / "metadata.json").read_text())["scale"]
+   for model in (stored, rebuilt):
+       row, = certify_frames(
+           model, folder / "validation.jsonl", indices=[saved.metadata["frame"]],
+           method="rigorous", bits=256, observables="Fa",
+           witness=seeds, tolerance={"Fa": 1e-5 / scale},
+       )
+       print(row.checks.get("Fa", row.status))
 
-Decide a force tolerance for the reference
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-To check the real program alone, set ``--pairs 0`` and use
-``--orbit``. An optional witness file supplies two rotation seeds.
-The program reads only ``force_search.poses`` from a single JSON
-record and encloses the difference again for the current reference,
-including any change of the tables or the geometry.
-
-.. code-block:: bash
-
-   python -m scripts.rotation_orbit.orientation v3 --ethanol ethanol.pt model.pt \
-       --batch-size 4 > poses.json
-   python -m scripts.rotation_orbit.report v3 --ethanol ethanol.pt model.pt \
-       --orbit --pairs 0 --bits 256 --witness poses.json \
-       --force-threshold 3.716913867916932e-7 --format text
-
-Repeat the last command with ``--rebuild``. The threshold here is
-:math:`10^{-5}` kcal/mol/Å. Let :math:`L` be the lower endpoint at the
-replayed pair, or zero without a replay, and let :math:`U` be the upper
-bound over all rotations. Read ``real_orbit.force_budget`` as follows.
+The threshold is :math:`10^{-5}` kcal/mol/Å. Let :math:`L` be the
+lower endpoint at the replayed pair, or zero without a replay, and
+let :math:`U` be the upper bound over all rotations. Read
+``checks.Fa`` as follows.
 
 * ``certified`` means :math:`U\le\tau`. Every covered pair satisfies
-  the tolerance. The rebuilt tables pass on validation frame zero.
+  the tolerance.
 * ``violated`` means :math:`L>\tau`. One verified pair suffices to
-  reject the stored tables on the same frame.
-* ``undetermined`` means :math:`L\le\tau<U`. A large upper bound
-  alone leaves the question open.
+  reject the tolerance on that frame.
+* ``undetermined`` leaves the question open. For example, the lower
+  endpoint meets the limit but the upper bound exceeds it or is absent.
 
-When both analyses are enabled, ``--force-threshold`` also counts
-candidate device exceedances, separately. The reference decision says
-nothing about device roundoff or the change from replacing the tables.
+This concerns the real branch with the CPU FP64 reference constants.
+Device roundoff, coordinate casts and the prediction change after
+replacing tables require separate checks. A pointwise roundoff
+enclosure cannot give a whole-orbit device guarantee.
 See :ref:`grid-output-bounds` for attribution of the upper bound.
 
 Compare device policies
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-For the development ethanol checkpoint, multiply model units by
-the recorded ``scale`` of about 26.90404 to obtain kcal/mol for
-energy differences or kcal/mol/Å for forces. The CUDA command above
-tests a force threshold of :math:`10^{-4}` kcal/mol/Å. Repeat with
-``--dtype float64`` and separately with ``--autocast``.
+The `original V3 experiment <https://github.com/Benzoin96485/Enerzyme/blob/a4045457ebbfb82ae865e6639f7986ec3255bcd3/docs/user_guide/models/recipe_precision_report.rst#L114>`_
+used a different edge convention from the current :doc:`recipe_checkpoint_audit`.
+On validation frame zero, the stored tables violated the rotation limit
+above and the rebuilt tables passed. The V100 runs below used a different
+force threshold of :math:`10^{-4}` kcal/mol/Å. For a new checkpoint,
+divide the physical tolerance by its own ``scale`` before passing
+thresholds to ``measure_precision``. The historical scale was about 26.90404.
 
 .. list-table:: V100, one trained ethanol frame, 256 pairs per run, kcal/mol/Å
    :header-rows: 1
@@ -282,7 +272,7 @@ The linearization holds detached values fixed in AD. The replay
 residual includes higher orders, movement of detached values and
 floating-point effects. It is a sampled diagnostic.
 
-On the 50 trained validation frames with 16 rotations per frame, the
+On the original 50 V3 validation frames with 16 rotations per frame, the
 largest force residual was :math:`3.13\,10^{-12}` kcal/mol/Å using
 same-resolution FP64 reference grids. In the initialized V2 example
 with a :math:`16\times17` reference grid the median relative force

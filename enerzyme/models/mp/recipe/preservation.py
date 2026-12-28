@@ -677,6 +677,12 @@ def verify_alternatives(reference, candidates, *, core=None, layers=None):
             if candidate.grouped:
                 report["projection_groups"] = groups
                 report["laws"]["radial_projection"] = _LAWS["radial_projection"]
+                if candidate.reciprocal:
+                    report["laws"]["reciprocal_projection"] = (
+                        "A bijection of reverse edges with identical finite rows permits one affine "
+                        "evaluation per pair. Expand before every consumer and retain each original "
+                        "directed input for the full affine pullback."
+                    )
             yield report
 
 
@@ -702,6 +708,15 @@ def analyze_rewrites(core, *, layers=None):
                     "native callers and fallbacks, the emitter's primitive semantics and the FX runtime."
                 )
                 result.update(_bound_blocks(core))
+            elif spec is None and saved is None and layers is not None and hasattr(core, "_preset_source"):
+                from ...preset_source import checked_source
+
+                _, backend, _ = checked_source(core)
+                _require(backend == "native", "Expected an unchanged native Core.")
+                result.update(scope="native_layers", status="certified", blocks={})
+                result["assumptions"].append(
+                    "Only the layer operations are compared. The unchanged native Core remains a source assumption."
+                )
             else:
                 return dict(result, reason="Expected a built recipe with source and static block IR.")
         else:
@@ -717,7 +732,7 @@ def analyze_rewrites(core, *, layers=None):
 
 def _regions(binding):
     """Use the same typed cuts as the adapters, before static optimization."""
-    from .bind import interactions, stage_programs
+    from .bind import embedding_paths, interactions, stage_programs
 
     if "stages" in binding:
         for key, source in stage_programs(binding).items():
@@ -737,7 +752,8 @@ def _regions(binding):
         programs = interactions(binding, include_embedding=True)
         if "embedding_program" in binding:
             name = binding["embedding_program"]
-            yield name, programs.pop(name), "embed", "fn", binding["embedding_bindings"]
+            seed = programs.pop(name)
+            yield name, seed, "embed", "fn", embedding_paths(binding, seed)
     for i, (name, source) in zip(binding["bound_blocks"], programs.items(), strict=True):
         yield name, source, f"blocks.{i}", "fn", binding["bindings"][name]
 
@@ -792,13 +808,24 @@ def _bound_paths(source, target, paths, actual):
 
 
 def _bound_blocks(core):
-    from ...preset_source import checked_source
-    from .bind import _check_paths
+    from ...preset_source import checked_source, matches_settings
 
-    preset, backend, _ = checked_source(core)
+    preset, backend, _ = checked_source(core, check_settings=False)
     binding = core.block_recipe
     _require(backend == "recipe" and binding["preset"] == preset and _same(core.schedule, binding["schedule"]),
              "Preset, backend or schedule differs from the binding.")
+    # Preserve the local failure site when the checked region can
+    # identify a changed provider or activation more precisely.
+    result = _check_regions(core)
+    if result["status"] == "certified":
+        _require(matches_settings(core), "Named Core settings changed after construction.")
+    return result
+
+
+def _check_regions(core):
+    from .bind import _check_paths
+
+    binding = core.block_recipe
     blocks = {}
     for name, source, path, attr, paths in _regions(binding):
         owner = core.get_submodule(path)
@@ -817,6 +844,8 @@ def _bound_blocks(core):
 
 
 def _static_blocks(core, spec, saved):
+    from ...preset_source import matches_recipe
+
     state, programs = check_recipe(spec)
     names = list(programs)
     if "clouds" not in spec and core.requires.edge_convention != spec["edge_convention"]:
@@ -825,13 +854,13 @@ def _static_blocks(core, spec, saved):
             or not _same(core.schedule, saved["schedule"])
             or not _same([names.index(k) for k in spec["schedule"]], core.schedule)):
         return dict(status="unknown", reason="Different block schedule or module sharing.")
+    if not matches_recipe(core):
+        return dict(status="unknown", reason="Expected the original recipe module structure and settings.")
     blocks = {}
     for i, (name, src) in enumerate(programs.items()):
         target, _ = plan(src, saved["optimize"], fuse_edges=saved["fuse_edges"])
         entry = saved["blocks"][name]
-        description = asdict(target)
-        if not target.fixed_inputs:
-            description.pop("fixed_inputs")
+        description = target.describe()
         if not _same(entry["index"], i) or not _same(description, entry["program"]):
             blocks[name] = dict(status="unknown", reason="Saved block or parameter owner differs from the plan.")
         else:

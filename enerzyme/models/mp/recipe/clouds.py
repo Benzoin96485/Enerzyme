@@ -334,7 +334,50 @@ def lower_clouds(program, *, fixed=None):
     return fx.GraphModule({}, graph)
 
 
+def support_mismatch(core, spec=None, *, compact=True):
+    """Check live support before adding skin rows or skipping dormant updates."""
+    from torch.nn import Linear
+    from ..nn.field_norm import BiasFreeRMSNorm
+    from ...tucip.embedding import CloudInitializer, CloudLiftLayer
+    from ...tucip.interaction import CloudBlock
+    from ..basis.hybrid import HybridExpSincRBF
+    from ..nn.guards import can_inline
+
+    p = core.options if spec is None else options(spec)
+    radius = math.sqrt(p.r_max * p.r_max + p.r0 * p.r0) - p.r0
+
+    def radial(rbf):
+        return (type(rbf) is HybridExpSincRBF and can_inline(rbf) and rbf.r0 == p.r0
+                and rbf.r_max == p.r_max and rbf.d_eff_max == radius)
+
+    # The constructor puts the lift last, after user-supplied layers.
+    lift = core.pre_sequence[-1] if core.pre_sequence else None
+    if (type(lift) is not CloudLiftLayer or not can_inline(lift)
+            or core.options != p or lift.options != p or core.embed.options != p
+            or type(lift.initializer) is not CloudInitializer or not can_inline(lift.initializer)
+            or lift.initializer.r_max != p.r_max or lift.initializer.max_shift != p.max_shift
+            or not radial(lift.initializer.rbf) or not radial(lift.edge_init_rbf)):
+        return ("cloud_lift",)
+    names = range(len(core.blocks)) if spec is None else spec["blocks"]
+    for name, block in zip(names, core.blocks, strict=True):
+        if (type(block) is not CloudBlock or block.r_max != p.r_max
+                or block.max_shift != p.max_shift or not radial(block.rbf)):
+            return (name, "cloud")
+        # Even a full skin can add dormant rows. They must not change
+        # normalization of the active rows.
+        for attr in ("edge_norm", "bond_vec_norm"):
+            norm = getattr(block, attr)
+            if type(norm) is not BiasFreeRMSNorm or not can_inline(norm):
+                return (name, attr)
+        # The vector projection is after the envelope. Even a zero bias
+        # has a derivative if the same pair returns in a later block.
+        layer = block.htr_b_out
+        if compact and (type(layer) is not Linear or layer.bias is not None or not can_inline(layer)):
+            return (name, "vector_memory")
+
+
 def _attach(core, spec, programs, optimize, fuse_edges):
+    from ...preset_source import record_recipe
     from .bind import register_stage
 
     core.block_recipe = dict(
@@ -350,12 +393,13 @@ def _attach(core, spec, programs, optimize, fuse_edges):
         block = core.blocks[index]
         planned, changes = plan(program, optimize, fuse_edges=fuse_edges)
         block.fn = lower_clouds(planned)
+        block._recipe_program = planned.describe()
         register_stage(core, name, f"blocks.{index}", name, (), {})
         core.block_recipe["rewrites"].extend(changes)
         diagnostics[name] = dict(
             index=index,
             rewrites=changes,
-            program=asdict(planned),
+            program=block._recipe_program,
             cache_radial=False,
             parameters={k: f"blocks.{index}.{k}" for k, _ in block.named_parameters()},
         )
@@ -370,6 +414,7 @@ def _attach(core, spec, programs, optimize, fuse_edges):
         blocks=diagnostics,
         schedule=core.schedule.copy(),
     )
+    record_recipe(core)
     return core
 
 

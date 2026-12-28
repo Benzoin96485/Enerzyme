@@ -4,22 +4,16 @@ Optional interval backend. All operations on the stored entries are in
 real arithmetic. The input ball is a premise, never estimated from samples.
 """
 
-from math import inf, isfinite, isqrt, nextafter
+from math import isqrt
 
 from flint import arb, arb_mat, ctx
 
+from ....certification._dyadic import lower_float, upper_float
 from .spherical_moments import comparison
 
 
 def _up(x):
-    """Enclose the positive endpoint even on conversion to binary64."""
-    top = x.abs_upper()
-    y = float(top)
-    if arb(y) < top:
-        y = nextafter(y, inf)
-    if not isfinite(y):
-        raise ValueError("No finite binary64 upper bound for this sphere radius.")
-    return y
+    return upper_float(x.abs_upper(), error="No finite binary64 upper bound for this sphere radius.")
 
 
 def _latitudes(n, m):
@@ -405,9 +399,7 @@ def _witness(site, normalization, sampling, projection, radius, scope, chain):
 
     def lower(s, p):
         diff = p*apply(s*(action*x)) - action*(p*apply(s*x))
-        lo = sum(t.abs_lower()**2 for t in diff.entries()).sqrt().lower()
-        value = float(lo)
-        return nextafter(value, 0.) if arb(value) > lo else value
+        return lower_float(sum(t.abs_lower()**2 for t in diff.entries()).sqrt().lower())
 
     stored = lower(arb_mat(sampling.detach().tolist()), arb_mat(projection.detach().tolist()))
     rows, cols = zip(*_reference(site["grid"], normalization, local), strict=True)

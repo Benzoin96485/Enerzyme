@@ -56,10 +56,12 @@ class SO2_m_Convolution(torch.nn.Module):
 
 
     def forward(self, x_m):
-        if getattr(self, "pack", False):
+        pack = getattr(self, "pack", False)
+        if pack:
             if can_pack_pair(self.fc, x_m) or can_pack_frozen_pair(self.fc, x_m):
                 return packed_complex_pair(x_m, self.fc.weight)
-            x_m = frozen_order_input(self.fc, x_m)
+        if not torch.jit.is_scripting():
+            x_m = frozen_order_input(self.fc, x_m, allow_small_cuda=pack)
         return complex_pair(self.fc(x_m))
 
 
@@ -210,14 +212,16 @@ class SO2MLinear(torch.nn.Module):
         self.fc.weight.data.mul_(1 / math.sqrt(2))
 
     def forward(self, x_m, concat_outputs=True):
-        if getattr(self, "pack", False):
+        pack = getattr(self, "pack", False)
+        if pack:
             if can_pack_pair(self.fc, x_m) or can_pack_frozen_pair(self.fc, x_m):
                 out = packed_complex_pair(x_m, self.fc.weight)
                 return out if concat_outputs else out.chunk(2, dim=1)
-            x_m = frozen_order_input(self.fc, x_m)
-        x_m = self.fc(x_m)
         if getattr(self, "optimize", False):
-            return complex_pair(x_m, concat_outputs)
+            if not torch.jit.is_scripting():
+                x_m = frozen_order_input(self.fc, x_m, allow_small_cuda=pack)
+            return complex_pair(self.fc(x_m), concat_outputs)
+        x_m = self.fc(x_m)
         x_r = x_m.narrow(2, 0, self.out_features)
         x_i = x_m.narrow(2, self.out_features, self.out_features)
         x_m_r = x_r.narrow(1, 0, 1) - x_i.narrow(1, 1, 1)

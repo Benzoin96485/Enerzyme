@@ -190,6 +190,34 @@ def test_input_candidates_are_opt_in_and_respect_downcast_and_autocast_guards():
     assert not hasattr(single, "_precision_after_geometry")
 
 
+def test_replay_rebuilds_only_the_selected_eligible_policy():
+    from unittest.mock import patch
+
+    from enerzyme.certification import load_model
+    from enerzyme.models.mp import rotation_precision as policies
+
+    model = load_model("schnet", init_seed=2, dtype=torch.float32)
+    design = dict(max_local=4, allow_downcast=True, try_fp64_inputs=True)
+    pilot = {name: (dict(name=name, policy=policy), policies._identity(net))
+             for name, net, policy in policies._candidates(model, **design)}
+    assert {"local_3", "fp32_fp64_geometry", "fp64"} <= pilot.keys()
+    for name, (entry, identity) in pilot.items():
+        with patch.object(policies, "_copy_model", wraps=policies._copy_model) as copied, \
+             patch.object(policies, "_install", wraps=policies._install) as installed:
+            restored = policies._retrieve(model, design, entry)
+        assert policies._identity(restored) == identity
+        assert installed.call_count == int(name.startswith("local_"))
+        assert copied.call_count <= (0 if name == "fp64" else 2)
+
+    local = pilot["local_3"][0]
+    with pytest.raises(ValueError, match="no longer available"):
+        policies._retrieve(model, dict(design, max_local=3), local)
+    with pytest.raises(ValueError, match="no longer available"):
+        policies._retrieve(model, design, dict(local, policy=pilot["local_0"][0]["policy"]))
+    with pytest.raises(ValueError, match="no longer available"):
+        policies._retrieve(model, dict(design, try_fp64_inputs=False), pilot["fp32_fp64_geometry"][0])
+
+
 def test_pilot_survivors_only_and_replay():
     model = Harmonic(fragile=True).eval()
     state = torch.get_rng_state()
@@ -302,6 +330,7 @@ def test_cli_budget_check_does_not_search_or_apply_a_policy(tmp_path, monkeypatc
 
 
 def test_cli_calibrate_and_apply(tmp_path, monkeypatch, capsys):
+    from enerzyme.certification import cli
     from enerzyme.cli import main
 
     dataset = tmp_path / "data.json"
@@ -311,10 +340,19 @@ def test_cli_calibrate_and_apply(tmp_path, monkeypatch, capsys):
     args = ["enerzyme", "precision", *source, "--holdout-frames", "1", "--tolerance", "Fa=.001",
             "--screen-pairs", "1", "--repeats", "1", "--max-probability", ".5", "--max-local", "2",
             "--min-latency-gain", ".1"]
+    reads = []
+    frames = cli.frames
+
+    def record(path, selected, *args, **kwargs):
+        reads.append(selected)
+        return frames(path, selected, *args, **kwargs)
+
+    monkeypatch.setattr(cli, "frames", record)
     monkeypatch.setattr(sys, "argv", [*args, "--output", str(policy)])
     assert main() == 0
     data = json.loads(policy.read_text())
     assert data["frames"] == [0] and data["holdout_frames"] == [1]
+    assert reads == [[0, 1]]
     assert data["design"]["min_latency_gain"] == .1
     assert any(row["name"].startswith("local_") for row in data["candidates"])
     assert "Joint exceedance" in capsys.readouterr().out
@@ -330,8 +368,60 @@ def test_cli_calibrate_and_apply(tmp_path, monkeypatch, capsys):
             main()
 
 
+def test_replay_requires_the_same_parameter_gradient_mask():
+    from enerzyme.models.mp.precision_identity import policy_digest
+
+    model = Harmonic().eval()
+    model.other = torch.nn.Parameter(torch.tensor(1.), requires_grad=False)
+    _, report = compile_rotation_precision(model, DATA, **OPTIONS)
+    restored = apply_rotation_precision(model, json.loads(json.dumps(report)))
+    assert [p.requires_grad for p in restored.parameters()] == [True, False]
+    for first, second in ((False, True), (False, False), (True, True)):
+        model.spring.requires_grad_(first)
+        model.other.requires_grad_(second)
+        with pytest.raises(ValueError, match="parameter_grad"):
+            apply_rotation_precision(model, report)
+    model.other.requires_grad_(False)
+    for key in ("source", "selected_model"):
+        report[key].pop("parameter_grad")
+    report["policy_sha256"] = policy_digest(report)
+    with pytest.raises(ValueError, match="parameter_grad"):
+        apply_rotation_precision(model, report)
+
+
+def test_precision_replay_binds_fusion_measurements_and_receiver_schedule():
+    from pathlib import Path
+    from enerzyme.certification import load_model
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+    from enerzyme.models.mp.rotation_precision import _identity
+
+    path = Path(__file__).parents[2] / "example/compiler/first_network.yaml"
+    model = load_model(path, init_seed=105, dtype=torch.float32)
+
+    def plan(**kwargs):
+        return compile_layers(model, policy=FusionPolicy(**kwargs))
+
+    plan(receiver_tile_edges=4)
+    graph = dict(Za=[8, 1, 1], Ra=[*DATA["Ra"], [.12, .81, .2]])
+    _, report = compile_rotation_precision(model, graph, **OPTIONS, max_local=0)
+    apply_rotation_precision(plan(receiver_tile_edges=4), report)
+    with pytest.raises(ValueError, match="dispatch_sha256"):
+        apply_rotation_precision(plan(receiver_tile_edges=1024), report)
+
+    before = _identity(plan(expected_calls=1))
+    assert before != _identity(plan(expected_calls=100))
+    skip = dict(target={}, workload=dict(rule="recipe_contractions"), reason="budget")
+    veto = dict(format=1, records=[], skipped=[skip])
+    assert before != _identity(plan(profile=veto, expected_calls=1))
+    row = dict(target={}, workload=skip["workload"], verified=True, first_ms=1.,
+               plain_ms=[2.] * 3, candidate_ms=[1.] * 3)
+    assert before != _identity(plan(profile=dict(format=1, records=[row]), expected_calls=1))
+
+
 def test_replay_checks_options_and_completed_evidence():
     from copy import deepcopy
+    from torch.nn.attention import SDPBackend, sdpa_kernel
 
     model = Harmonic().eval()
     _, report = compile_rotation_precision(model, DATA, **OPTIONS)
@@ -340,6 +430,8 @@ def test_replay_checks_options_and_completed_evidence():
         apply_rotation_precision(model, dict(report, format="enerzyme.rotation_precision.v1"))
     with pytest.raises(ValueError, match="program"):
         apply_rotation_precision(Harmonic(fragile=True).eval(), report)
+    with sdpa_kernel(SDPBackend.MATH), pytest.raises(ValueError, match="target"):
+        apply_rotation_precision(model, report)
     with model.register_forward_hook(lambda *args: None):
         with pytest.raises(ValueError, match="hooks"):
             apply_rotation_precision(model, report)
@@ -363,7 +455,7 @@ def test_cuda_policy_binds_kernel_context_and_triton_version(monkeypatch):
     from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
 
     # Exercise the replay guard even on a CPU-only runner.
-    monkeypatch.setattr(fusion_cost, "target", lambda device: dict(device="cuda"))
+    monkeypatch.setattr(fusion_cost, "_hardware", lambda device: dict(device="cuda"))
     original = precision_identity._version
     monkeypatch.setattr(precision_identity, "_version", lambda key: "initial" if key == "triton" else original(key))
     model = Harmonic().eval()

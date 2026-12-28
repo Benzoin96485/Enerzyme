@@ -54,6 +54,19 @@ def test_transport_force_training(components, heads):
     assert not torch.count_nonzero(out)
 
 
+def test_variable_neighbor_count_keeps_layout_specialization():
+    pytest.importorskip("triton")
+    from enerzyme.models.mp.ops import _gated_vector_cuda as backend
+
+    for operation in (backend._forward, backend._backward, backend._tangent):
+        fixed = operation(torch.float64, 16)
+        varying = operation(torch.float32, 16)
+        assert operation(torch.float32, 1) is fixed
+        assert operation(torch.float32, 17) is varying
+        assert not fixed.do_not_specialize
+        assert varying.do_not_specialize == ["num_edges"]
+
+
 def test_transport_compiles_with_split_heads():
     args = _inputs(3, 3, 71)
     run = torch.compile(gated_vector_sum, backend="eager", fullgraph=True)

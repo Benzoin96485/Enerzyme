@@ -236,6 +236,8 @@ def test_bound_fullgraph(name):
     native, bound = _pair(name)
     torch.compiler.reset()
     try:
-        _check(native, torch.compile(bound, backend="eager", fullgraph=True), _batch())
+        # The live radius selection returns a data-dependent number of rows.
+        with torch._dynamo.config.patch(capture_dynamic_output_shape_ops=True):
+            _check(native, torch.compile(bound, backend="eager", fullgraph=True), _batch())
     finally:
         torch.compiler.reset()

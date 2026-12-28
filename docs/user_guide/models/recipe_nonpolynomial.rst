@@ -64,12 +64,18 @@ tighter proof for **the same network** gives an upper bound
 The last inequality identifies slack even if the worst pose was
 never sampled. The remaining interval still allows more extreme poses.
 
-.. code-block:: bash
+.. code-block:: python
 
-   python -m scripts.rotation_orbit.orientation v2 --enclose both
-   python -m scripts.rotation_orbit.orientation efa --directions 26 > poses.json
-   python -m scripts.rotation_orbit.orientation efa --directions 26 --replay poses.json --enclose force
+   from enerzyme import certify
+   from scripts.rotation_orbit.__main__ import build_recipe_model, example
+   from scripts.rotation_orbit.resolution import V2
 
+   model = build_recipe_model(V2)
+   result = certify(model, example("molecule"), method="rigorous",
+                    search_rotations=2048, witness_only=True, bits=192)
+   print(result.evidence.get("witness", result.status))
+
+See :doc:`recipe_direction_bounds` for the corresponding EFA comparison.
 The search starts at the identity and 2048 seeded proper rotations.
 It compares all pairs after pulling forces back and refines energy and
 force separately for 14 steps. Each step tries positive and negative

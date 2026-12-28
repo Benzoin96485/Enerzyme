@@ -14,11 +14,11 @@ from enerzyme.diagnostics.harness import build, recipe_pipeline
 from ..recipe_models.test_recipe_allegro import _batch, _evaluate
 
 
-def _pair(**options):
+def _pair(*, num_tensor_features=3, **options):
     native, bound = binding_pair(
         "allegro",
         build_params=dict(dim_edge=8, num_rbf=5, avg_num_neighbors=3.7, cutoff_sr=4.7, e3nn_codegen="fx"),
-        num_scalar_features=7, num_tensor_features=3, scalar_embed_mlp_width=9, latent_mlp_width=11,
+        num_scalar_features=7, num_tensor_features=num_tensor_features, scalar_embed_mlp_width=9, latent_mlp_width=11,
         **options,
     )
     for block in bound.blocks:
@@ -112,7 +112,14 @@ def test_replay_weights_before_center_reduction_without_core_rbf():
     data = _batch("asymmetric", "cpu")
     assert not bound.requires.rbf
     compile_layers(bound, policy=FusionPolicy(algebra=True))
-    assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, algebra=True)
+    # explain_rewrites lists symbolic alternatives. The runtime can
+    # also try a shared uuu kernel and a receiver matrix product.
+    plan = bound.layer_plan.recipe_search.describe()
+    channel = plan["candidates"].pop(0)
+    assert channel["operations"] == ["channel_products"]
+    moment = plan["candidates"].pop(0)
+    assert moment["operations"] == ["receiver_moments_bmm"] and len(moment["sites"]) == 3
+    assert plan == explain_rewrites(bound, algebra=True)
     with trace_fusions() as events:
         _evaluate(bound, data)
     row = next(r for r in events if r["workload"].get("operations") == ["weighted_channels_sum"] * 3)
@@ -123,6 +130,84 @@ def test_replay_weights_before_center_reduction_without_core_rbf():
     with trace_fusions() as replay:
         _compare(native, bound, data)
     assert any(r["selected"] and r["workload"] == row["workload"] for r in replay)
+
+
+@pytest.mark.parametrize("budget", [1, 2**20])
+def test_pair_channel_schedule_uses_weights_and_guards_workspace(budget):
+    native, bound = _pair(num_layers=2, l_max=1)
+    data = _batch("asymmetric", "cpu")
+    policy = FusionPolicy(algebra=True, max_variants=1, workspace_bytes=budget)
+    compile_layers(bound, policy=policy)
+    with trace_fusions() as events:
+        _evaluate(bound, data)
+    item, = (r for r in events if r["workload"].get("operations") == ["channel_products"])
+    assert not item["selected"]
+    policy._trial = item["workload"]
+    with trace_fusions() as trial:
+        _compare(native, bound, data)
+    row, = (r for r in trial if r["workload"] == item["workload"])
+    assert row["backend_workspace_bytes"] > 1
+    if budget == 1:
+        assert not row["selected"] and row["reason"] == "backend declined"
+    else:
+        assert row["selected"]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="CUDA")
+def test_direct_trial_consumes_actual_centers_and_replays_the_training_step():
+    from enerzyme.diagnostics.harness import force_step
+    from enerzyme.models.mp.equivariant.product_sum import channel_product
+
+    pytest.importorskip("triton")
+    _, bound = _pair(num_layers=2, num_tensor_features=8, l_max=1)
+    bound = bound.float().cuda().train()
+    data = _batch("asymmetric", "cuda")
+    data["Ra"] = data["Ra"].float()
+    policy = FusionPolicy(algebra=True)
+    compile_layers(bound, policy=policy)
+    blocks = bound.layer_plan.recipe_search.reference.blocks
+    sites = [n for block in blocks for n in block.fn.graph.nodes if n.target is channel_product]
+    assert len(sites) == 2 and all(n.kwargs.get("right_index") is not None for n in sites)
+    with trace_fusions() as events:
+        expected = force_step(bound, data)
+    grads = [p.grad for p in bound.parameters()]
+    row, = (r for r in events if r["workload"].get("operations") == ["direct_channel_products"])
+    policy._trial = row["workload"]
+    with trace_fusions() as trial:
+        actual = force_step(bound, data)
+    selected, = (r for r in trial if r["workload"] == row["workload"])
+    assert selected["selected"] and selected["backend_workspace_bytes"] > 0
+    torch.testing.assert_close(actual, expected, atol=1.e-5, rtol=1.e-4)
+    torch.testing.assert_close([p.grad for p in bound.parameters()], grads, atol=1.e-5, rtol=1.e-4)
+
+
+def test_pair_program_interpolates_only_checked_channels_with_the_same_centers():
+    from enerzyme.models.mp.calibration import calibrate_layers
+
+    _, bound = _pair(num_layers=2, l_max=1)
+    bound.eval().requires_grad_(False)
+    data = _batch("asymmetric", "cpu")
+
+    def subset(n, extra=False):
+        row = dict(data, idx_i=data["idx_i"][:n], idx_j=data["idx_j"][:n])
+        if extra:
+            row.update(Ra=torch.cat([row["Ra"], row["Ra"][-1:]]), Za=torch.cat([row["Za"], row["Za"][-1:]]),
+                       N=[*row["N"][:-1], 2], batch_seg=torch.cat([row["batch_seg"], row["batch_seg"][-1:]]))
+        return row
+
+    report = calibrate_layers(bound, subset(5), edge_batch=subset(12), algebra=True, repeats=3, max_variants=1)
+    channels = [r for r in report["records"] if r["workload"].get("operations") == ["channel_products"]]
+    assert len(channels) == 2 and all(r["verified"] and r["edge_kernel"] for r in channels)
+    for row in channels:
+        timing = dict(plain_ms=[4.] * 8, candidate_ms=[2.] * 8)
+        row.update(**timing, confirmation=timing, first_ms=2.)
+    compile_layers(bound, policy=FusionPolicy(report, expected_calls=10_000))
+    with trace_fusions() as events:
+        for data_row in (subset(9), subset(9, True), subset(14)):
+            bound({**data_row, "Ra": data_row["Ra"].requires_grad_()})
+    active = [r for r in events if r["workload"].get("operations") == ["channel_products"]]
+    assert [r["selected"] for r in active] == [True, False, False]
+    assert active[0]["source_edges"] == [5, 12]
 
 
 def test_channel_product_rejects_invalid_sharing():

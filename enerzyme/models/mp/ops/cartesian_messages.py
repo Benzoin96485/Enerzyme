@@ -10,6 +10,18 @@ def cat(fields):
     return torch.cat(fields, dim=-1)
 
 
+def _frozen_vjp(ctx, fn, grads, *, skip=0):
+    """Reconstruct a first derivative if determinism changed after the frozen forward."""
+    from ..nn.guards import recompute_vjp
+
+    # Layout copies inside Function.forward can lose requires_grad. Restore
+    # the original participation of each slot, even for aliased arguments.
+    inputs = tuple(x.detach().requires_grad_(ctx.needs_input_grad[i])
+                   for i, x in enumerate(ctx.saved_tensors, start=skip))
+    with torch.autocast(inputs[0].device.type, enabled=False):
+        return recompute_vjp(fn, inputs, grads)
+
+
 def pair_moments(graph, vectors, quadrupoles, u, t2, b, bn, torsion, shells, triple):
     """Project Cartesian fields on directed pairs.
 
@@ -82,17 +94,21 @@ def cartesian_sum(graph, vector, quad, u, precision, vn, qj_u, b, t2, qj):
             )
         ]
     )
+    return dv, _quadrupole_sum(graph, quad, unit, vn, b, t2, qj)
+
+
+def _quadrupole_sum(graph, quad, unit, vn, b, t2, qj):
+    eq, db = qj.size(-1), b.size(-1)
     gh, gn, gv, gb = quad.split((eq, eq, eq, db), -1)
     vu = graph.sum(vn[:, :, :eq].unsqueeze(2) * (unit * gv[:, None]).unsqueeze(1))
     bu = graph.sum(b.unsqueeze(2) * (unit * gb[:, None]).unsqueeze(1))
-    dq = cat(
+    return cat(
         [
             graph.sum(t2 * gh[:, None, None]),
             graph.sum(qj * gn[:, None, None]),
             sym_traceless(cat([vu, bu])),
         ]
     )
-    return dv, dq
 
 
 def _harmonic(u):
@@ -102,7 +118,7 @@ def _harmonic(u):
 def projected_moments(graph, v, q, bn, b, u, torsion, shells, triple):
     """Keep only angular, shell and projected edge fields on a fixed graph."""
     if (
-        graph.use_triton(v, q, bn, b, u, atomic=True)
+        graph.use_triton(v, q, bn, b, u, atomic=True, tuples=True)
         and max(torsion, shells, b.size(-1), q.size(-1)) <= 1024
     ):
         from ._pair_moments_cuda import PairMoments
@@ -119,7 +135,7 @@ def projected_sum(graph, u, precision, v, q, qu, b, fv, fq):
     width = q.size(-1)
     if (
         graph.perm is None
-        and graph.use_triton(u, precision, v, q, qu, b, fv, fq, atomic=True)
+        and graph.use_triton(u, precision, v, q, qu, b, fv, fq, atomic=True, tuples=True)
         and max(fv.size(-1), fq.size(-1)) <= 1024
     ):
         from ._cartesian_sum_cuda import QuadrupoleSum, VectorSum
@@ -150,6 +166,7 @@ def polar_update(b, gates, env, u, bi, bj, qi, qj, projection):
 
 def projected_update(graph, b, gates, env, u, vi, vj, qi, qj, projection):
     """Fixed-graph variant of polar_update with node-resident endpoint fields."""
+    from ..backend_precision import full_precision_matmul
     from ..nn.guards import can_inline
 
     if (
@@ -158,7 +175,8 @@ def projected_update(graph, b, gates, env, u, vi, vj, qi, qj, projection):
         and projection.bias is None
         and can_inline(projection)
         and b.size(-1) <= 32
-        and graph.use_triton(b, gates, env, u, vi, vj, qi, qj, projection.weight, atomic=True)
+        and full_precision_matmul()
+        and graph.use_triton(b, gates, env, u, vi, vj, qi, qj, projection.weight, atomic=True, tuples=True)
     ):
         from ._vector_memory_cuda import VectorMemory
 

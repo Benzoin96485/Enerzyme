@@ -54,6 +54,10 @@ def path_force_options(*, bilinear):
     # native backward scheduling for FP32 CUDA and ATen kernels for FP64.
     backends = {("cpu", torch.float32): "aot_eager", ("cuda", torch.float32): "aot_eager"}
     if bilinear:
+        # On PyTorch 2.5, AOTAutograd changes CPU FP32 SiLU adjoints.
+        # Bilinear paths amplify the rounding in force-loss gradients.
+        if torch.__version__ < (2, 6):
+            backends[("cpu", torch.float32)] = "eager"
         backends[("cuda", torch.float32)] = "eager"
         backends.update({("cpu", torch.float64): "aot_eager", ("cuda", torch.float64): "aot_eager"})
     return dict(_force_training_backends=backends, _calibrate_fp32_projections=True,

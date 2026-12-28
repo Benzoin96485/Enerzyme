@@ -139,7 +139,11 @@ def checked_tables(program, fn, *, paths=None, weights=None, antipodal=None):
     """
     import torch
 
-    from ..equivariant.s2.activation_v3 import SeparableGateS2Activation_SwiGLU_Merge, SwiGLU
+    from ..equivariant.s2.activation_v3 import (
+        SeparableGateS2Activation_SwiGLU_Merge,
+        SeparableGateS2Activation_SwiGLU_Merge_MemoryEfficient,
+        SwiGLU,
+    )
     from ..equivariant.s2.grid import SO3Grid
     from ..equivariant.s2.lebedev import S2LebedevProjector
     from ..nn.activation import ShiftedSoftplus
@@ -220,7 +224,8 @@ def checked_tables(program, fn, *, paths=None, weights=None, antipodal=None):
         key = "op_" + name.lstrip("_") if paths is None else paths.get(name, name)
         layer = resolve(name)
         if op.kind == "s2_swiglu":
-            if (type(layer) is not SeparableGateS2Activation_SwiGLU_Merge
+            if (type(layer) not in (SeparableGateS2Activation_SwiGLU_Merge,
+                                    SeparableGateS2Activation_SwiGLU_Merge_MemoryEfficient)
                     or type(layer.grid_drop) is not torch.nn.Identity or type(layer.so3_grid) is not SO3Grid
                     or type(layer.gate_act) is not torch.nn.Sigmoid or type(layer.scalar_act) is not SwiGLU):
                 raise ValueError(f"Unverified spherical gate or grid dropout at {key}.")

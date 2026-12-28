@@ -4,9 +4,9 @@ import math
 
 from ..layers.penne_radial import PENNeRadialLayer
 from ..mp.core import ComposableCore, FieldEmbed
-from ..mp.graph import GraphRequires
+from ..mp.graph import EdgeSelectionRequest, GraphRequires
 from ..mp.radial_stack import build_radial_stack, producer, register_radial_inputs
-from ..penne.interaction import ChargeFeatureHead, SiteInteraction
+from ..penne.interaction import ChargeFeatureHead, ExpertRows, SiteInteraction
 
 
 def penne(dim_embedding=64, vector_channels=8, num_rbf=16, cutoff_sr=6.,
@@ -37,11 +37,17 @@ def penne(dim_embedding=64, vector_channels=8, num_rbf=16, cutoff_sr=6.,
                         cutoffs.index(r) * num_rbf, radial_width, native)
         for t, r in enumerate(layer_cutoffs)
     ]
+    # A tile loop needs the surviving edge count before the coordinate VJP.
+    topology = tuple(EdgeSelectionRequest(r) for r in cutoffs if prune_edges and r < cutoff_sr)
     core = ComposableCore(
         FieldEmbed(width=dim_embedding, vector_channels=vector_channels), blocks, ChargeFeatureHead(),
-        GraphRequires(optional_cutoff_values=False, fields=("Za", "initial_charge", "initial_core")),
+        GraphRequires(optional_cutoff_values=False, topology=topology, fields=("Za", "initial_charge", "initial_core")),
         builder=build_radial_stack, num_rbf=radial_width, modes_per_cutoff=num_rbf,
         architecture="penne", is_parity=True, dim_embedding=dim_embedding, dim_feature_out=dim_embedding,
         vector_channels=vector_channels, cutoff_sr=cutoff_sr, feature_irreps=f"{dim_embedding}x0e",
     )
+    if route_experts:
+        core.embed._vjp_rows = tuple(dict.fromkeys(
+            ExpertRows(b.cutoff if b.prune else None, b.chunk_size) for b in blocks
+        ))
     return register_radial_inputs(core, radial, {})

@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 
 from ...ops._smooth_cuda import derivatives, sigmoid, smooth, supported
-from ...ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ...ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, row_input, toolchain_unavailable
 
 
 @triton.jit
@@ -60,6 +60,8 @@ _failed = set()
 
 
 def _launch(mode, x, scalars, g=None, u=None, v=None):
+    if requires_tensor_path(x, scalars, g, u, v):
+        return None
     n, k, c = x.shape
     key = x.device, x.dtype, k, c
     if key in _failed:
@@ -67,6 +69,8 @@ def _launch(mode, x, scalars, g=None, u=None, v=None):
     y = x.new_empty(x.shape) if mode != 1 else None
     dx = x.new_empty(x.shape) if mode else None
     ds = scalars.new_empty(scalars.shape) if mode else None
+    x, scalars = row_input(x), row_input(scalars)
+    g, u, v = resolve_neg(g, u, v, contiguous=True)
     block = min(64, triton.next_power_of_2(c))
     try:
         with torch.cuda.device(x.device):
@@ -100,7 +104,7 @@ class _Pullback(torch.autograd.Function):
     def backward(ctx, u, v):
         x, scalars, g = ctx.saved_tensors
         if not torch.is_grad_enabled():
-            result = _launch(2, x, scalars, g, u.contiguous(), v.contiguous())
+            result = _launch(2, x, scalars, g, u, v)
             if result is not None:
                 dg, dx, ds = result
                 return dx, ds, dg
@@ -126,7 +130,7 @@ class _GateMerge(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
-        return _Pullback.apply(*ctx.saved_tensors, grad.contiguous())
+        return _Pullback.apply(*ctx.saved_tensors, grad)
 
 
 def fused_merge(x, scalars):

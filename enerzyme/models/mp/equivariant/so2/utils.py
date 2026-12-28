@@ -10,6 +10,7 @@ from typing import Tuple
 
 import torch
 
+from ...backend_precision import full_precision_matmul
 from ...nn.guards import can_inline
 from ...nn.md_kernels import allow_eager_kernels
 
@@ -54,6 +55,7 @@ def can_pack_pair(linear, x):
     """Pack only measured large FP32 orders with ordinary unhooked linears."""
     return (
         not torch.compiler.is_compiling()
+        and not torch.jit.is_tracing() and allow_eager_kernels()
         and x.is_cuda
         and x.dtype == torch.float32
         and x.shape[0] >= 512
@@ -63,6 +65,7 @@ def can_pack_pair(linear, x):
         and linear.bias is None
         and 32 <= linear.in_features <= 256
         and 64 <= linear.out_features <= 512
+        and full_precision_matmul()
         and can_inline(linear)
     )
 
@@ -76,7 +79,7 @@ def can_pack_order_view(x, inputs):
     a storage bound, independent of the device's matrix throughput.
     """
     return (
-        not torch.compiler.is_compiling()
+        not torch.compiler.is_compiling() and not torch.jit.is_tracing()
         and x.device.type in ("cpu", "cuda")
         and x.dtype in (torch.float32, torch.float64)
         and x.layout == torch.strided
@@ -85,7 +88,7 @@ def can_pack_order_view(x, inputs):
         and x.stride(-3) >= x.shape[-2] * x.shape[-1]
         and not torch.is_autocast_enabled(x.device.type)
         and not torch.are_deterministic_algorithms_enabled()
-        and (x.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest")
+        and (x.dtype != torch.float32 or full_precision_matmul())
         and allow_eager_kernels()
     )
 
@@ -101,18 +104,30 @@ def can_pack_frozen_pair(linear, x):
     )
 
 
-def frozen_order_input(linear, x):
+def frozen_order_input(linear, x, *, allow_small_cuda=True):
     """Keep a sliced sign pair on the single-matrix linear path.
 
     A frozen weight and a gap between edges cause PyTorch to dispatch a
     batch of two-row matmuls. A contiguous pair folds the signs into the
     edge dimension, as PyTorch already does for trainable weights.
     """
-    if (not torch.compiler.is_compiling() and x.device.type in ("cpu", "cuda")
-            and x.dtype in (torch.float32, torch.float64) and x.ndim == 3 and x.shape[1] == 2
-            and not x.is_contiguous() and x.stride(0) != 2 * x.stride(1)
-            and not torch.is_autocast_enabled(x.device.type) and allow_eager_kernels()
-            and type(linear) is torch.nn.Linear and not linear.weight.requires_grad and can_inline(linear)):
+    if (
+        not torch.compiler.is_compiling() and not torch.jit.is_tracing()
+        and type(linear) is torch.nn.Linear and not linear.weight.requires_grad
+        and type(x) is torch.Tensor and x.layout == torch.strided
+        and x.device.type in ("cpu", "cuda") and x.dtype in (torch.float32, torch.float64)
+        and x.ndim == 3 and x.shape[1:] == (2, linear.in_features)
+        and not x.is_contiguous() and x.stride(0) != 2 * x.stride(1)
+        # Fold only substantial batches on the unpacked CUDA path. Count
+        # a logical weight read per two-row product, including dtype and
+        # both matrix dimensions. This is a work estimate, not an allocation.
+        and (allow_small_cuda or not x.is_cuda
+             or (x.shape[0] >= 1024 and x.shape[0] * linear.weight.numel() * x.element_size() >= 1 << 30))
+        and not torch.is_autocast_enabled(x.device.type)
+        and not torch.are_deterministic_algorithms_enabled()
+        and allow_eager_kernels() and (x.dtype != torch.float32 or full_precision_matmul())
+        and can_inline(linear)
+    ):
         return x.contiguous()
     return x
 

@@ -10,6 +10,7 @@ from enerzyme.models.mp.recipe import explain_rewrites
 from enerzyme.models.spinconv.interaction import ProjectedSpinConvolution, spin_fft
 from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 from .test_recipe_algebra import profile, step
+from ..helpers.recipe_basis import assert_basis_search
 from ..recipe_models.test_recipe_spinconv import CONFIG, _models
 
 
@@ -32,7 +33,8 @@ def test_spin_plan_replays_on_selected_graph(empty):
         data["offsets"] = torch.zeros(len(data["idx_i"]), 3, dtype=torch.double)
         data["offsets"][0, 0] = 0.23
     assert not explain_rewrites(net)["candidates"]
-    candidates = explain_rewrites(net, algebra=True)["candidates"]
+    source = explain_rewrites(net, algebra=True)
+    candidates = source["candidates"]
     assert sorted((c["operations"].count("factor_species_gates"), c["operations"].count("spin_fft"))
                   for c in candidates) == [(0, 3), (7, 0), (7, 3)]
 
@@ -41,7 +43,12 @@ def test_spin_plan_replays_on_selected_graph(empty):
     compile_layers(net, policy=FusionPolicy(algebra=True))
     _, trace = step(net, data)
     events = _events(trace)
-    assert len(events) == 3 and not any(e["selected"] for e in events)
+    plan = net.layer_plan.recipe_search.describe()
+    assert_basis_search(plan, source, blocks=[0])
+    # The radial projections require at least one live row.
+    graphs = (source if empty else plan)["candidates"]
+    assert [e["workload"]["graph_id"] for e in events] == [c["graph_id"] for c in graphs]
+    assert not any(e["selected"] for e in events)
     for event in events:
         workload = event["workload"]
         edges = workload["layout"][0][0]

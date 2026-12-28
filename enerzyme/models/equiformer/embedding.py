@@ -10,6 +10,7 @@ from e3nn import o3
 from ..mp.equivariant.e3nn import LinearRS
 from ..mp.nn.radial_mlp import RadialProfile
 from ..layers._base_layer import BaseFFLayer
+from ..layers.atom_embedding import one_hot_species
 from .interaction import DepthwiseTensorProduct, _RESCALE, _USE_BIAS
 
 _MAX_ATOM_TYPE = 87  # Enerzyme default covers Z up to 86
@@ -33,9 +34,7 @@ class NodeEmbeddingNetwork(torch.nn.Module):
         '''
             `node_atom` is a LongTensor.
         '''
-        node_atom_onehot = torch.nn.functional.one_hot(
-            node_atom, self.max_atom_type
-        ).to(dtype=self.atom_type_lin.tp.weight.dtype)
+        node_atom_onehot = one_hot_species(node_atom, self.max_atom_type, self.atom_type_lin.tp.weight.dtype)
         node_attr = node_atom_onehot
         node_embedding = self.atom_type_lin(node_atom_onehot)
         

@@ -8,6 +8,15 @@ from enerzyme.models import pipeline
 from enerzyme.models.ff import build_model, get_ff_core
 
 
+@pytest.fixture(scope="module", autouse=True)
+def isolate_fullgraph_compilations():
+    # Earlier tests compile the same BaseFFCore.forward with different
+    # backends. Keep Dynamo's ordinary specialization budget for this suite.
+    torch.compiler.reset()
+    yield
+    torch.compiler.reset()
+
+
 def _mace_models(codegen):
     constructor, defaults, layer_params = get_ff_core("mace")
     params = {**defaults, "dim_embedding": 4, "num_rbf": 3, "max_Za": 8, "cutoff_sr": 2.0}
@@ -26,6 +35,9 @@ def _mace_models(codegen):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("codegen", ["default", "fx"])
+# Use the production VJP capture options also on 2.5, where fullgraph
+# does not enable data-dependent cutoff lengths by default.
+@torch._dynamo.config.patch(capture_dynamic_output_shape_ops=True, capture_scalar_outputs=True)
 def test_mace_fx_checkpoint_sparse_edges_and_derivatives(dtype, codegen):
     old_dtype = torch.get_default_dtype()
     torch.set_default_dtype(dtype)

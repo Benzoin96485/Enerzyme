@@ -56,5 +56,12 @@ def register_biknn(core, *, invariant_input):
         # still agrees with eager, so guard the returned force itself.
         core._cuda_force_inference_option = {"force_pointwise_cat": True}
         core._cuda_force_inference_option_dtype = torch.float32
+        # Older Inductor releases lack this guard. Keep the joint VJP
+        # in AOTAutograd with ATen kernels when the option is unavailable.
+        from ..layers.compiled_grad import supports_force_options
+
+        if not supports_force_options(core._cuda_force_inference_option):
+            core._force_inference_backends = {**getattr(core, "_force_inference_backends", {}),
+                                              ("cuda", torch.float32): "aot_eager"}
     core._temporary_inputs = ("biknn_graph",)
     return register_radial_inputs(core, None, {}, biknn_graph=BiKNNGeometryLayer(core.embed.graph_params))

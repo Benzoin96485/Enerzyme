@@ -38,6 +38,22 @@ class TopologyRequest(Protocol):
 
 
 @dataclass(frozen=True)
+class EdgeSelectionRequest:
+    """Rows of a radius subgraph, with all geometry left in the force graph."""
+
+    cutoff: float
+    strict: bool = True
+    defer: bool = True
+
+    @property
+    def force_cache_key(self):
+        return ("edge_indices", self.cutoff, self.strict)
+
+    def prepare(self, ctx):
+        return ctx.edge_indices(self.cutoff, strict=self.strict)
+
+
+@dataclass(frozen=True)
 class TripletRequest:
     """A path, receiver or line graph; indices refer to the selected edge list."""
 
@@ -227,7 +243,7 @@ class PreparedTopology:
     quadruplets: list
 
     @classmethod
-    def build(cls, graph, requests):
+    def build(cls, graph, requests, *, training_rows=None):
         from .quadruplets import quadruplet_indices
 
         quadruplets = []
@@ -238,7 +254,10 @@ class PreparedTopology:
                 interaction = graph.within(request.interaction_cutoff)
                 quadruplets.append((request, quadruplet_indices(embedding, interaction, request.images)))
             else:
-                result = request.prepare(graph)
+                if training_rows is not None and hasattr(request, "training_mask"):
+                    result = training_rows(request.training_mask(graph))
+                else:
+                    result = request.prepare(graph)
                 if getattr(request, "force_cache_key", None) is not None:
                     fixed[request.force_cache_key] = result
 
@@ -542,6 +561,15 @@ class GraphContext:
     def num_edges(self) -> int:
         return 0 if self.receiver is None else int(self.receiver.numel())
 
+    def sum_receiver(self, values: Tensor) -> Tensor:
+        """Pool one edge row per candidate, discarding the private padding receiver."""
+        from .ops import scatter_sum
+
+        index = self.cache.get("_masked_receiver")
+        if index is None:
+            return scatter_sum(values, self.receiver, self.num_nodes)
+        return scatter_sum(values, index, self.num_nodes + 1)[:self.num_nodes]
+
     def shared_window(self, signature):
         """A matching transition is reusable only on the very same distances."""
         entry = self.inputs.get("_shared_window")
@@ -616,6 +644,27 @@ class GraphContext:
             length = self.edge_length()
             return torch.where(length < cutoff if strict else length <= cutoff)[0]
         return self.cached(("edge_indices", cutoff, strict), select)
+
+    def with_local_endpoints(self, receiver: Tensor, sender: Tensor, num_nodes: int) -> "GraphContext":
+        """Assign the local endpoint numbering of a dedicated, selected view.
+
+        The edge order and the view's cache are shared. The caller must
+        reserve that cache for this indexing, e.g. a single bipartite route.
+        """
+        return GraphContext(
+            receiver, sender, num_nodes, vec=self.vec, dist=self.dist, rbf=self.rbf,
+            cutoff_values=self.cutoff_values, batch=self.batch, inputs=self.inputs,
+            cache=self.cache, key=self.key, _origin=self._origin,
+        )
+
+    def with_rbf(self, rbf: Optional[Tensor]) -> "GraphContext":
+        """Retain discrete edge selections, never values derived from the old basis."""
+        indices = {k: v for k, v in self.cache.items() if isinstance(k, tuple) and k and k[0] == "edge_indices"}
+        return GraphContext(
+            self.receiver, self.sender, self.num_nodes, vec=self.vec, dist=self.dist,
+            rbf=rbf, cutoff_values=self.cutoff_values, batch=self.batch, inputs=self.inputs,
+            cache=indices, key=self.key, _origin=self._origin,
+        )
 
     def _select(self, indices: Tensor, step: Optional[Hashable], csr_key: Optional[Hashable]) -> "GraphContext":
         fields = (self.sender, self.vec, self.dist, self.rbf, self.cutoff_values)

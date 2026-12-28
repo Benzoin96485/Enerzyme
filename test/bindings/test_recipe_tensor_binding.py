@@ -9,6 +9,7 @@ import torch
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import build_recipe, check_recipe, explain_rewrites, load_recipe
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_line import CONFIG, binding_pair, check_values, images, schema
 from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 from ..recipe_models.test_recipe_tensornet import _batch, _evaluate, _match
@@ -131,7 +132,7 @@ def test_tensor_replay(name, operation, depth):
     expected = _evaluate(native, data)
     report = explain_rewrites(model, algebra=True)
     compile_layers(model, policy=FusionPolicy(algebra=True))
-    assert model.layer_plan.recipe_search.describe() == report
+    assert_basis_search(model.layer_plan.recipe_search.describe(), report, range(depth) if name == "tensornet" else ())
     with trace_fusions() as events:
         _evaluate(model, data)
     row = next(r for r in events if r["workload"].get("operations") == [operation])

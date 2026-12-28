@@ -56,7 +56,13 @@ class _Region:
             self.operands[role] = op
         return op
 
-    def finish(self, rule, inputs):
+    def finish(self, rule, inputs, *, recompute=()):
+        # Every external value in a recognized subgraph must reach the
+        # interpreter. A score may recompute part of a shared projection.
+        ops = (*self.ops.values(), *recompute)
+        produced = {k for op in ops for k in op.outputs}
+        boundary = {k for op in ops for k in op.inputs} - produced
+        _require(boundary == set(inputs), f"Incorrect inputs for {rule}: {sorted(boundary ^ set(inputs))}.")
         reads = Counter(k for op in self.ops.values() for k in op.inputs)
         for op in self.ops.values():
             if op is self.root:
@@ -81,10 +87,10 @@ def _score(region):
         # The three zonal rows use different gates. The two signs of
         # each nonzero order share their gate and do not feed the score.
         region.operands["modulation"] = modulation
-        return region.finish("normalized_scores", modulation.inputs)
+        return region.finish("normalized_scores", modulation.inputs, recompute=(order, modulation))
     rotate = region.read(order.inputs[0], "rotate", external=True)
     gate = region.read(rotate.inputs[0], "degree_gate", external=True)
-    return region.finish("normalized_scores", gate.inputs)
+    return region.finish("normalized_scores", gate.inputs, recompute=(order, rotate, gate))
 
 
 def _receiver(region, inverse):
@@ -95,14 +101,15 @@ def _receiver(region, inverse):
         _require(len(attn.inputs) == 1 and set(options) == {"eps", "detach_max"}
                  and options["detach_max"] and 0 < options["eps"] < float("inf"),
                  "Expected receiver softmax with positive epsilon and detached maximum.")
-        return region.finish("graph_attention", (*attn.inputs, weighted.inputs[1]))
-    attn = region.read(weighted.inputs[0], "attention", "attention")
-    options = attn.literal
-    _require(len(attn.inputs) == 2 and options["normalization"] == "graph_softmax"
-             and set(options) <= {"normalization", "eps", "detach_max"} and options.get("detach_max", True)
-             and 0 < options.get("eps", 1e-16) < float("inf"),
-             "Expected windowed graph softmax with positive epsilon and detached maximum.")
-    return region.finish("graph_attention", (*attn.inputs, weighted.inputs[1]))
+    else:
+        attn = region.read(weighted.inputs[0], "attention", "attention")
+        options = attn.literal
+        _require(len(attn.inputs) == 2 and options["normalization"] == "graph_softmax"
+                 and set(options) <= {"normalization", "eps", "detach_max"} and options.get("detach_max", True)
+                 and 0 < options.get("eps", 1e-16) < float("inf"),
+                 "Expected windowed graph softmax with positive epsilon and detached maximum.")
+    # A seeded index_add has a live node residual, outside the attention sum.
+    return region.finish("graph_attention", (*attn.inputs, weighted.inputs[1], *region.root.inputs[1:]))
 
 
 def _silu_grid(region):
@@ -221,6 +228,10 @@ def compile_rotation_bounds(model):
     """
     spec = getattr(model, "recipe_spec", None)
     _require(spec is not None, "Expected an inline recipe.")
+    # Masked rotations use a different chart. Report the unsupported
+    # domain before a changed mask is caught by the general source guard.
+    rotation = getattr(getattr(model, "embed", None), "rotation", None)
+    _require(not getattr(rotation, "use_rotation_mask", False), "Expected an unmasked Wigner chart.")
     require_rewrites(analyze_rewrites(model))
     state, programs = check_recipe(spec)
     sphere = next(iter(programs.values())).sphere

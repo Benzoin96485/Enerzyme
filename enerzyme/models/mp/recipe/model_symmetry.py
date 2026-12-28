@@ -32,13 +32,14 @@ from ..message import FilterMessage
 from ..nn.activation import ReluLike, ShiftedSoftplus, Swish, TanhLike
 from ..nn.gate import GatedEquivariantBlock
 from ..nn.guards import can_inline
+from ..precision_core import _WideProjection
 from ..nn.mlp import DenseLayer, GatedMLP, ResidualLayer, ResidualMLP, ResidualStack, VariancePreservingMLP
 from ..update import ResidualUpdate
 from .bind import _scalar_source, _ScalarStep, _vector_source, _VectorStep
 from . import neighbors, physical_symmetry, spherical_readout
 from .core import (RecipeBlock, _EdgeOutput, _ElementEmbed, _FeatureOutputs, _FragmentEmbed,
                    _NeighborhoodEmbed, _RecipeEmbed, _ReferenceHead, _SpinBlock, _SpinEmbed,
-                   _RoutedBlock, _BiKNNEmbed)
+                   _RoutedBlock, _BiKNNEmbed, matches_window)
 from .geometry import Geometry, _radial_width
 from .contracts import LAYERS
 from .ir import Port
@@ -49,7 +50,7 @@ from .symmetry import ACTIONS, _analyze_source, _diagnostics, _record, _represen
 _ASSUMPTIONS = [
     "Real arithmetic on defined inputs. The source program and standard layers are unchanged after construction. "
     "Faithful lowering is assumed. Compiler rewrites and floating-point behavior are outside this check.",
-    "Ordinary dictionary forward with only Ra, Za, idx_i, idx_j and optional offsets, batch_seg, N, Q and scalar S. "
+    "Use the declared inputs only. Supply Ra, Za, idx_i, idx_j and optional offsets, batch_seg, N, Q and scalar S. "
     "The parent graph, indices, species, molecule membership and periodic images co-transform with the atoms.",
     "Offsets are fixed for coordinate differentiation. Species, counts, charges and graph indices are independent "
     "of Ra. Gradients are enabled and Ra requires grad. Force conclusions hold at differentiable points "
@@ -73,8 +74,9 @@ _RULES = {
     "repulsion": "Pairwise repulsion depends on species and scalar distances. Sum it at the corresponding atom.",
     "pair_radial": "Species-conditioned channel maps of a scalar distance basis preserve the edge action.",
     "electronic": "Broadcast scalar electronic state by molecule and combine with invariant species features.",
+    "fixed_embedding": "Broadcast graph scalars by membership if needed. Apply a shared scalar map per atom.",
     "embedding_sum": "Sum all active embeddings with the same scalar layout. Their count is invariant.",
-    "vector_readout": "Bias-free vector projections supply invariant norms and are gated by scalar channels.",
+    "vector_readout": "Bias-free channel maps commute with the orthogonal action. Norms and scalar gates are invariant.",
     "smooth_radial": "Smooth lengths and radial features are scalar. A displacement divided by a length remains polar.",
     "scalar_projection": "Select exactly the even scalars in storage order before applying the scalar head.",
     "hirshfeld": "Compute an atomic volume from scalar features and species.",
@@ -96,7 +98,7 @@ _RULES = {
     "stress": "Differentiate the final energy under a common right deformation of positions, lattice and "
               "image vectors. Divide by absolute volume. The derivative transforms by conjugation.",
     "dispersion": "Scalar pair kernels of distances, species and optional scalar charges or volumes reindex.",
-    "energy": "Add all active atomic energy terms, then sum over each molecule by reindexing.",
+    "energy": "A scalar scale on Ea, the sum of atomic energy terms by molecule and a scalar offset preserve invariance.",
     "force": "The negative coordinate gradient of invariant energy transforms by the orthogonal action and atom permutation.",
 }
 
@@ -108,6 +110,7 @@ _PERIODIC = {"cell": Port("graph", "lattice", 1, 9), "pbc": Port("graph", "mask"
 _SCALAR_MODULES = (nn.Sequential, nn.ModuleList, nn.Linear, DenseLayer, Swish, ShiftedSoftplus, nn.SiLU,
                    ReluLike, TanhLike, nn.Sigmoid, GatedMLP, VariancePreservingMLP,
                    ResidualLayer, ResidualMLP, ResidualStack, nn.Dropout, _IdentityResidual)
+_FIXED_EMBEDDINGS = (L.ScalarDenseEmbedding, L.ScalarResidualMLPEmbedding, L.GraphScalarBroadcastEmbedding)
 # Class identity is a separate premise from the algebra of an operator.
 _PRIVATE_LAYERS = {cls.__name__: cls for cls in (BiKNNGeometryLayer, PathRadialLayer, SubgraphRadialLayer)}
 _LAYER_CONTRACTS = {
@@ -146,6 +149,59 @@ def _standard(module):
 def _scalar_maps(module):
     return all(type(m) in _SCALAR_MODULES and not (type(m) is nn.Dropout and m.training and m.p)
                for m in module.modules())
+
+
+def _fixed_inputs(core):
+    if not any(type(m) in _FIXED_EMBEDDINGS for m in core.pre_sequence):
+        return {}
+    from ....certification.inputs import embedding_inputs
+
+    try:
+        fields = embedding_inputs(core)
+    except ValueError as error:
+        raise _Unsupported(str(error)) from error
+    # Do not let an auxiliary scalar impersonate a missing producer, get
+    # overwritten by a layer or enter a name-based sum directly.
+    for m in (*core.pre_sequence, core, *core.post_sequence):
+        _expect(m is core or isinstance(m, L.BaseFFLayer), "Expected layers with declared fields.")
+        keys = set(m._output_fields)
+        if type(m) not in _FIXED_EMBEDDINGS:
+            keys.update(m._input_fields)
+        if type(m) in (L.GatherAtomEmbedding, L.EnergyReduceLayer):
+            keys.update(type(m).get_relevant_input_fields(m, fields.keys()))
+        conflict = fields.keys() & {m._name_mapping.get(k, k) for k in keys}
+        _expect(not conflict, f"Conflicting embedding inputs {sorted(conflict)}.")
+    return fields
+
+
+def _fixed_map(layer, width):
+    """A single channel through the optional residual stack, then one projection."""
+    net = layer.embedding
+    residual = type(layer) is L.ScalarResidualMLPEmbedding
+    if type(net) is not (ResidualMLP if residual else DenseLayer) or not _scalar_maps(net):
+        return False
+    head = net.output if residual else net
+    if type(head) is not DenseLayer:
+        return False
+    for m in net.modules():
+        if type(m) in (ReluLike, TanhLike, ShiftedSoftplus, Swish, nn.SiLU, nn.Sequential, nn.Dropout):
+            continue
+        if type(m) not in (DenseLayer, ResidualLayer, ResidualMLP, ResidualStack):
+            return False
+        n = width if m is net or m is head else 1
+        if (m.dim_feature_in, m.dim_feature_out) != (1, n):
+            return False
+        if type(m) is DenseLayer and (m.shallow_ensemble_size != 1 or m.weight.shape != (n, 1)
+                                      or m.bias is not None and m.bias.shape != (n,)):
+            return False
+        fn = m.activation_fn
+        if fn is not None and type(fn) is not nn.SiLU:
+            if type(fn) not in (ReluLike, TanhLike, ShiftedSoftplus, Swish):
+                return False
+            channels = n if type(m) is DenseLayer else 1
+            if not fn.simple and any(t.shape not in ((1,), (channels,)) for t in (fn.alpha, fn.beta)):
+                return False
+    return True
 
 
 def _embedding_contract(layer):
@@ -217,7 +273,12 @@ def _pair_contract(layer):
         return (type(layer.switch_off) in (float, int) and math.isfinite(layer.switch_off)
                 and layer.switch_off > 0 and layer._switch is CUTOFF_REGISTER["smooth"])
     if type(layer) in (L.ScreenedZBLRepulsionEnergyLayer, L.StandardZBLRepulsionEnergyLayer):
-        return layer.covalent_radii.ndim == 1 and type(layer.envelope_p) is int and layer.envelope_p >= 2
+        if type(layer.envelope_p) is not int or layer.envelope_p < 2:
+            return False
+        if type(layer) is L.StandardZBLRepulsionEnergyLayer and layer.flavor == "lammps_metal":
+            return (type(layer.cutoff_sr) is float and 0 < layer.cutoff_sr < math.inf
+                    and layer.atomic_numbers.shape == (layer.max_Za,))
+        return layer.covalent_radii.ndim == 1
     if type(layer) is L.RadialWindowLayer:
         return (layer.envelope in ("none", "polynomial") and layer.attenuation in ("none", "covalent")
                 and "exponents" not in vars(layer) and math.isfinite(layer.cutoff_sr) and layer.cutoff_sr > 0)
@@ -266,8 +327,13 @@ def _named_source(core):
                     and type(block.message) is FilterMessage and type(block.aggregate) is Aggregate
                     and block.aggregate.mode == "sum" and block.aggregate.divisor is None and block.body_order is None
                     and type(block.update) is ResidualUpdate and _scalar_maps(block.message.filter)
-                    and type(block.message.pre) is nn.Linear and _scalar_maps(block.update.net)
-                    and type(core.embed.envelope) is Envelope, "Unverified scalar filter or aggregation.")
+                    # The closed precision wrapper casts the same feature-only
+                    # projection to FP64 and back. Both ports are scalar.
+                    and type(block.message.pre) in (nn.Linear, _WideProjection) and _scalar_maps(block.update.net)
+                    and block.message.edge_envelope is True and block.message.envelope is None
+                    and type(core.embed.envelope) is Envelope and core.embed.envelope.kind == "cosine"
+                    and core.embed.envelope.cuton == 0 and core.embed.envelope.c3 is None,
+                    "Unverified scalar filter, window or aggregation.")
         spec = _scalar_source(core)
     else:
         raise _Unsupported("No source binding for this Core embedding.")
@@ -283,7 +349,8 @@ def _named_source(core):
 def _core_source(core):
     _expect(type(core) is ComposableCore and core.schedule
             and all(0 <= i < len(core.blocks) for i in core.schedule), "Expected a scheduled ComposableCore.")
-    _expect(getattr(core, "layer_plan", None) is None and not getattr(core, "_precision_steps", None),
+    _expect(getattr(core, "layer_plan", None) is None and not getattr(core, "_precision_steps", None)
+            and not getattr(core, "_precision_radial", False),
             "Layer execution plans and precision spans need separate rules.")
     _expect(_standard(core) and all(_standard(m) for parent in (core.embed, core.blocks, core.head)
                                    for m in parent.modules()), "A Core hook or call override needs its own rule.")
@@ -364,11 +431,12 @@ def _core_source(core):
                 and ("roles" in spec or (
                     (core.embed.window is not None) == (spec.get("sphc", {}).get("init") == "weighted_sum")
                     and core.embed.window_input == spec.get("window_input")
+                    and (core.embed.window is None or matches_window(core.embed, spec))
                     and core.head.source == ("scalar" if source == "x" else source)))
                 and tuple(spec.get("add_embeddings", ())) == core.embed.add_fields
-                and all(block.window_input == spec.get("window_input") and type(block.window) is Envelope
-                        for block in core.blocks),
-                "The actual schedule or head differs from the recipe.")
+                and all(block.cutoff == spec["blocks"][name].get("cutoff") and matches_window(block, spec, block.cutoff)
+                        for name, block in zip(names, core.blocks, strict=True)),
+                "The actual schedule, window or head differs from the recipe.")
     else:
         spec = _named_source(core)
         _expect(type(core.head) in (FeatureHead, ReadoutHead) and core.head.source == "scalar"
@@ -495,6 +563,13 @@ def _layer_rule(layer):
         return None
     if rule == "affine" and not layer._output_fields <= {"Ea", "Qa"}:
         return None
+    if rule == "energy":
+        for key in ("atomic_scale", "molecular_shift"):
+            value = getattr(layer, key, None)
+            if value is not None and (type(value) is not torch.Tensor or value.ndim != 0
+                                      or value.requires_grad or not value.is_floating_point()
+                                      or not torch.isfinite(value).item()):
+                return None
     if rule == "force" and layer._input_fields != {"E", "Ra"}:
         return None
     if rule == "ewald" and any(k in vars(layer) for k in ("_lattices", "_sites_and_modes", "_reciprocal_graph")):
@@ -550,6 +625,9 @@ class _Pipeline:
         self.product_tables, self.product_bounds = {}, {}
         self.values, self.fields, self.layers = {}, {}, []
         inputs = {k: _port(None, k) for k in _RAW}
+        self.scalars = _fixed_inputs(core)
+        for k, kind in self.scalars.items():
+            inputs[k] = Port("node" if kind == "atom" else "graph", "0e", 1)
         if spec.get("fragments", {}).get("mode") == "precomputed":
             inputs["cluster_ids"] = Port("node", "index", 1)
         if spec.get("roles", {}).get("water"):
@@ -589,6 +667,17 @@ class _Pipeline:
             return
         rule = _layer_rule(layer)
         reads = set(layer._input_fields)
+        if type(layer) in _FIXED_EMBEDDINGS:
+            graph = type(layer) is L.GraphScalarBroadcastEmbedding
+            field = layer.embed_field if graph else layer.input_field
+            output = f"{field}_embedding"
+            _expect(rule == "fixed_embedding" and self.scalars.get(field) == ("graph" if graph else "atom")
+                    and reads == ({field, "batch_seg"} if graph else {field})
+                    and layer.output_field == output and layer._output_fields == {output}
+                    and output not in self.fields and all(layer._name_mapping.get(k) == k for k in reads | {output}),
+                    f"{location} requires a distinct fixed scalar and the original embedding fields.")
+            _expect(_fixed_map(layer, self.spec["channels"]),
+                    f"{location} needs a deterministic scalar map with matching channels.")
         if rule == "packed_embedding":
             from .packed_symmetry import provider
 
@@ -722,9 +811,13 @@ class _Pipeline:
                 if any(self.values[inputs[k]]["port"] != asdict(p) for k, p in expected.items()):
                     issue = ("unknown", ACTIONS, "Role readout requires matching bank widths and inverse partition.")
             elif rule == "vector_readout":
-                for k, irrep in (("atom_feature", "0e"), ("atom_vector_feature", "1o")):
-                    if self.values[inputs[k]]["port"] != asdict(Port("node", irrep, layer.n_in)):
-                        issue = ("unknown", ACTIONS, f"Expected {irrep} node channels for {k}.")
+                required = {"atom_feature": Port("node", "0e", layer.n_in),
+                            "atom_vector_feature": Port("node", "1o", layer.n_in)}
+                if layer.include_l2:
+                    required["atom_l2_feature"] = Port("node", "polynomial_degree:2", layer.n_in, 5)
+                for k, port in required.items():
+                    if k not in inputs or self.values[inputs[k]]["port"] != asdict(port):
+                        issue = ("unknown", ACTIONS, f"Expected {port.irrep} node channels for {k}.")
             elif rule == "irrep_readout":
                 source = self.values[inputs["atom_feature"]]
                 taps = len(source["inputs"]) if self.spec.get("output_mode") == "layers" else 1
@@ -742,6 +835,8 @@ class _Pipeline:
                 issue = ("unknown", ACTIONS, "Force requires the original coordinates.")
             if physical:
                 port = physical_symmetry.output_port(layer, field, ports)
+            elif rule == "fixed_embedding":
+                port = Port("node", "0e", self.spec["channels"])
             elif rule == "embedding_sum":
                 ports = [self.values[key]["port"] for key in inputs.values()]
                 if not ports or any(p != ports[0] or p["irrep"] != "0e" or p["domain"] != "node" for p in ports):
@@ -798,15 +893,14 @@ class _Pipeline:
                 if type(layer) is L.ZBLRepulsionEnergyLayer:
                     window = "input" if "cutoff_values_sr" in inputs else "radial"
                     literal = dict(window=window, switch_off=layer.switch_off)
+                elif type(layer) is L.StandardZBLRepulsionEnergyLayer and layer.flavor == "lammps_metal":
+                    literal = dict(window="radial", exponent=layer.envelope_p, cutoff=layer.cutoff_sr)
                 else:
                     literal = dict(window="covalent", exponent=layer.envelope_p)
             key = _record(self.values, f"{location}.{field}", port, dependencies, location,
                           info["operation"], rule, issue, literal, family="layer")
             if rule and type(layer) in (L.DPA3RadialLayer, L.DPA4RadialLayer, L.DPA4CRadialLayer):
                 self.values[key]["layout_inputs"] = [inputs["atom_embedding"]]
-            if rule and type(layer) is L.GrimmeD4EnergyLayer:
-                literal = dict(cutoff_bohr=layer.cutoff, cuton_bohr=layer.cuton, bohr_in_R=layer.Bohr_in_R,
-                               hartree_in_E=layer.Hartree_in_E, coordination_floor=1.e-8, charge_floor=1.e-8)
             if rule and type(layer) is L.EdgeEnergyReduceLayer:
                 self.values[key]["layout_inputs"] = [inputs["Za"]]
             role = {"Dij": "Dij_lr", "vij": "vij_lr"}.get(field, field)
@@ -821,18 +915,15 @@ class _Pipeline:
         def radial(basis):
             field = "recipe_" + basis
             if self.binding is not None:
-                if self.named["preset"] in ("gemnet", "gemnet-q"):
-                    # These providers have distinct native output roles.
-                    subgraph = {"circular_radial": "triplet_rbf", "central_radial": "central_rbf",
-                                "spherical_radial": "spherical_rbf"}
-                    if basis in subgraph:
-                        key = read(subgraph[basis])
-                        view = "bridge" if basis == "central_radial" else "main"
-                        options = self.values[key].get("literal", {})
-                        _expect(options.get("cutoff") == self.spec["edge_views"][view]["cutoff"]
-                                and options.get("repeat_m") == (basis == "spherical_radial"),
-                                f"{basis} must follow the strict {view} cutoff and magnetic layout.")
-                        return key
+                subgraph = self.binding.get("subgraph_radials", {}).get(basis)
+                if subgraph:
+                    source, view, repeat_m = subgraph
+                    key = read(source)
+                    options = self.values[key].get("literal", {})
+                    _expect(options.get("cutoff") == self.spec["edge_views"][view]["cutoff"]
+                            and options.get("repeat_m") == repeat_m,
+                            f"{basis} must follow the strict {view} cutoff and magnetic layout.")
+                    return key
                 field = self.binding.get("radial_sources", {}).get(field, field)
             return self.read(self.core, field, "Core", expected="rbf")
 
@@ -937,8 +1028,6 @@ class _Pipeline:
             return keys, "angular", None
         if name == "window":
             external = self.spec.get("window_input")
-            if type(self.core.embed) is PaiNNEmbed:
-                external = "cutoff_values_sr"
             if external and self.core._name_mapping.get(external, external) in self.fields:
                 return [read(external)], "provider", None
             return [read("Dij_sr")], "radial", None
@@ -1208,10 +1297,9 @@ class _Pipeline:
         for index, (name, program) in enumerate(programs.items()):
             expected = saved["blocks"].get(name)
             lowered, _ = plan(program, saved["optimize"], fuse_edges=saved["fuse_edges"])
-            description = asdict(lowered)
-            if not lowered.fixed_inputs:
-                description.pop("fixed_inputs")
-            _expect(expected is not None and description == expected["program"],
+            description = lowered.describe()
+            _expect(expected is not None and description == expected["program"]
+                    and description == getattr(self.core.blocks[index], "_recipe_program", None),
                     f"Source block {name} differs from the program used to build this Core.")
             try:
                 with torch.device("cpu"):
@@ -1340,6 +1428,8 @@ class _Pipeline:
         if "input.cell" in self.values:
             source["periodic"] = dict(cell="row_vectors", boundary="3D", stress=self.stress,
                                       fixed_membership=["real_images", "reciprocal_shell"])
+        if self.scalars:
+            source["embedding_inputs"] = self.scalars
         rules = {**source["rules"], **_RULES}
         source.update(outputs=outputs, core_outputs=features, layers=self.layers,
                       representations=_representations(self.values, self.spec),
@@ -1350,14 +1440,17 @@ class _Pipeline:
 def _named_pipeline(core, **options):
     from .named_symmetry import specialize
 
-    _expect(getattr(core, "layer_plan", None) is None and not getattr(core, "_precision_steps", None),
+    _expect(getattr(core, "layer_plan", None) is None and not getattr(core, "_precision_steps", None)
+            and not getattr(core, "_precision_radial", False),
             "Layer execution plans and precision spans need separate rules.")
     _expect(_standard(core) and all(_standard(m) for parent in (core.embed, core.blocks, core.head)
                                    for m in parent.modules()), "A Core hook or call override needs its own rule.")
     _expect(len({core._name_mapping[k] for k in core._output_fields}) == len(core._output_fields),
             "Multiple Core outputs write the same field.")
     try:
-        binding, spec, info = specialize(core)
+        # Check settings after the wiring rules, which can usually name
+        # a stale physical operator or feature assignment.
+        binding, spec, info = specialize(core, check_settings=False)
         if "spin_grid" in spec:
             from .spin import request
 
@@ -1392,9 +1485,23 @@ def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=Fa
             pipeline = _named_pipeline(core, stress=stress, bound_spherical_products=bound_spherical_products,
                                        spherical_radius=spherical_radius)
             report = pipeline.run(sites=sites)
+
+            from ...preset_source import matches_settings
+
+            if not matches_settings(core):
+                # Native adapters can specialize a freshly changed option
+                # (e.g. stochastic clusters) into a conditional source.
+                diagnostic = next((d for v in report["outputs"].values() for d in v.get("diagnostics", ())), None)
+                detail = f" Live source at {diagnostic['location']}: {diagnostic['reason']}" if diagnostic else ""
+                raise _Unsupported(f"Named Core settings changed after construction.{detail}")
         else:
             report = _Pipeline(core, _core_source(core), stress=stress, spherical_radius=spherical_radius,
                                bound_spherical_products=bound_spherical_products).run(sites=sites)
+        # Report specific wiring errors first when the ordinary rules find one.
+        if hasattr(core, "recipe_spec"):
+            from ...preset_source import matches_recipe
+
+            _expect(matches_recipe(core), "Expected the original recipe module structure and settings.")
     except _Unsupported as error:
         report = dict(version=1, outputs={}, unsupported=str(error))
     assumptions = report.get("assumptions", []) if type(core) is CloudCore else list(_ASSUMPTIONS)
@@ -1425,4 +1532,9 @@ def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=Fa
                 "For calibration stress use one scalar energy in one cell. Cell and Cartesian image offsets "
                 "are independent gradient leaves before applying the common deformation."
             )
+    if scalars := report.get("embedding_inputs"):
+        fields = ", ".join(f"{k} ({v})" for k, v in sorted(scalars.items()))
+        assumptions.append(f"Additional inputs: {fields}. Supply one invariant scalar per indicated row. "
+                           "Reindex atom values with the atoms and graph values with the graphs. "
+                           "Hold all these scalars fixed under coordinate and cell changes.")
     return report

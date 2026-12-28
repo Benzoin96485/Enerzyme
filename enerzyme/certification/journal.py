@@ -89,7 +89,7 @@ def _metrics(report):
                 yield f"{key}.dispatch", report.evidence["dispatch"][key]["frobenius"]
         elif method == "rigorous":
             for metric in ("lower", "upper"):
-                if metric in item:
+                if item.get(metric) is not None:
                     yield f"{key}.{metric}", item[metric]
         elif method in ("roundoff", "vjp"):
             yield f"{key}.observed_upper", item["observed"]["frobenius"]

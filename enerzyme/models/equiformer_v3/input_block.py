@@ -81,6 +81,8 @@ class EdgeDegreeEmbedding(torch.nn.Module):
         edge_index,
         edge_envelope_weight=None,
         rotation=None,
+        *,
+        masked_receiver=None,
     ):
         rotation = self.so3_rotation if rotation is None else rotation
         if self.use_atom_edge_embedding:
@@ -108,7 +110,7 @@ class EdgeDegreeEmbedding(torch.nn.Module):
         #    x_edge_m0
         #)   # (num_edges, (self.lmax + 1) ** 2, self.num_channels)
 
-        return self.aggregate.reduce(x_edge, edge_index[1], atomic_numbers.shape[0])
+        return self.aggregate.reduce(x_edge, edge_index[1], atomic_numbers.shape[0], masked_receiver=masked_receiver)
     
 
     def extra_repr(self):

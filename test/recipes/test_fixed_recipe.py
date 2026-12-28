@@ -43,6 +43,8 @@ def test_sparse_recipe_keeps_edge_order_and_respects_changed_indices(device):
     i, j = torch.tensor([[2, 0, 2, 0, 0], [0, 2, 2, 1, 1]], device=device)
     layout = FrozenCSR(i, j, 4, allow_unsorted=True, triton=device == "cuda")
     frozen = freeze_block(fn, layout)
+    with pytest.raises(ValueError, match="original recipe"):
+        freeze_block(frozen, layout)
     assert fn.training and not frozen.training
     assert {"parallel_linear", "head_dot", "weighted_sum"} <= dict(
         frozen.fixed_ops
@@ -114,6 +116,10 @@ def test_named_attention_and_changing_support(name, device):
     with torch.inference_mode():
         snapshot = freeze_recipe(model, data, triton=device == "cuda")
     assert tuple(model.state_dict()) == original_keys == tuple(snapshot.state_dict())
+    with pytest.raises(ValueError, match="original recipe"):
+        freeze_recipe(snapshot)
+    with pytest.raises(ValueError, match="rebuild the snapshot"):
+        snapshot.load_state_dict(model.state_dict())
     assert any(p.requires_grad for p in model.parameters())
     assert not any(p.requires_grad for p in snapshot.parameters())
     fn = snapshot.blocks[0].fn
@@ -168,6 +174,11 @@ def test_projection_fanout_uses_definitions_and_preserves_all_users():
     reference = fn(x, y)
     with torch.no_grad():
         fn.a.weight.fill_(0)
+    for assign in (False, True):
+        with pytest.raises(ValueError, match="rebuild the snapshot"):
+            snapshot.load_state_dict(fn.state_dict(), assign=assign)
+    with pytest.raises(ValueError, match="rebuild the snapshot"):
+        snapshot.a.load_state_dict(fn.a.state_dict())
     torch.testing.assert_close(snapshot(x, y), reference)
     torch.testing.assert_close(
         torch.autograd.grad(snapshot(x, y)[0].sum(), x)[0],

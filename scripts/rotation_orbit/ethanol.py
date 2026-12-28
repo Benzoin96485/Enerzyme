@@ -9,6 +9,7 @@ import time
 import numpy as np
 import torch
 
+from enerzyme.certification._witness import forward as forward
 from enerzyme.diagnostics.harness import build, recipe_pipeline
 
 CONFIG = Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_equiformer_v3.yaml"
@@ -74,10 +75,10 @@ def prepare(root, output):
                 old_indices=data["old_indices"].tolist(), mean=data["mean"], scale=data["scale"])
 
 
-def recipe(optimize=True, *, family="v3"):
+def recipe(optimize=True, *, family="v3", config=None):
     if torch.get_default_dtype() != torch.float32:
         raise ValueError("The control initializes in FP32 before promotion.")
-    layers, params = recipe_pipeline(RECIPES[family])
+    layers, params = recipe_pipeline(config or RECIPES[family])
     params.update(dim_embedding=WIDTH, optimize=optimize)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(SEED)
@@ -102,10 +103,6 @@ def batch(data, ids, device="cpu", dtype=torch.double):
     return inputs, {name: t.to(device, dtype) for name, t in targets.items()}
 
 
-def forward(model, inputs):
-    return model(dict(inputs, Ra=inputs["Ra"].detach().clone().requires_grad_()))
-
-
 def losses(out, labels):
     return ((out["E"].reshape_as(labels["E"]) - labels["E"]).square().mean(),
             (out["Fa"] - labels["Fa"]).square().mean())
@@ -122,9 +119,9 @@ def validate(model, data):
     return {k: torch.cat(v).mean().item() * data["scale"] for k, v in errors.items()}
 
 
-def train(path, output, *, family="v3"):
+def train(path, output, *, family="v3", config=None):
     data = torch.load(path, map_location="cpu", weights_only=True)
-    model = recipe(family=family)
+    model = recipe(family=family, config=config)
     initial = validate(model, data)
     print(json.dumps(dict(step=0, validation_mae=initial)), flush=True)
     model.train()
@@ -147,7 +144,7 @@ def train(path, output, *, family="v3"):
     seconds = time.perf_counter() - start
     final = validate(model, data)
     report = dict(seed=SEED, channels=WIDTH, steps=STEPS, batch=BATCH, samples=TRAIN, validation=VALIDATION,
-                  family=family, config=digest(RECIPES[family]), data=digest(path),
+                  family=family, config=digest(config or RECIPES[family]), data=digest(path),
                   source=data["source"], torch=str(torch.__version__),
                   params=sum(p.numel() for p in model.parameters()), seconds=seconds, initial_mae=initial,
                   validation_mae=final, mean=data["mean"], scale=data["scale"])
@@ -155,19 +152,19 @@ def train(path, output, *, family="v3"):
     return dict(checkpoint=digest(output), **report)
 
 
-def load(path, checkpoint, *, family="v3"):
+def load(path, checkpoint, *, family="v3", config=None):
     pack = torch.load(checkpoint, map_location="cpu", weights_only=True)
     meta = pack["metadata"]
-    if (meta["data"] != digest(path) or meta["config"] != digest(RECIPES[family]) or meta["channels"] != WIDTH
+    if (meta["data"] != digest(path) or meta["config"] != digest(config or RECIPES[family]) or meta["channels"] != WIDTH
             or meta["source"] != SOURCE or meta.get("family", "v3") != family):
         raise ValueError("Checkpoint and input or recipe mismatch.")
     data = torch.load(path, map_location="cpu", weights_only=True)
-    model = recipe(family=family)
+    model = recipe(family=family, config=config)
     model.load_state_dict(pack["state"], strict=True)
     return data, model
 
 
-def export(path, checkpoint, output, *, family="v3"):
+def export(path, checkpoint, output, *, family="v3", config=None):
     """Make the trained example usable with the ordinary Enerzyme commands."""
     from tempfile import TemporaryDirectory
 
@@ -177,8 +174,9 @@ def export(path, checkpoint, output, *, family="v3"):
     from enerzyme.certification.inputs import model_digest
     from enerzyme.models.mp.recipe.ir import load_model_document
 
-    data, source = load(path, checkpoint, family=family)
-    config, entry = load_model_document(RECIPES[family])
+    config = config or RECIPES[family]
+    data, source = load(path, checkpoint, family=family, config=config)
+    document, entry = load_model_document(config)
     entry["build_params"].update(dim_embedding=WIDTH, optimize=True)
     output = Path(output)
     if output.exists():
@@ -187,7 +185,7 @@ def export(path, checkpoint, output, *, family="v3"):
         folder = Path(staging) / "audit"
         folder.mkdir()
         model = folder / "model.yaml"
-        model.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf8")
+        model.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf8")
         tensors = model_digest(source)
         if model_digest(load_model(model, checkpoint=checkpoint)) != tensors:
             raise ValueError("The exported model changed the weights or evaluation tables.")
@@ -199,8 +197,14 @@ def export(path, checkpoint, output, *, family="v3"):
                 # complete graph with zero offsets for each molecule.
                 values = {k: x[k].tolist() for k in ("Za", "Ra")}
                 print(json.dumps(values, allow_nan=False), file=file)
+        # Keep label-free validation graphs for certify. assess also reads
+        # the original total energies and Cartesian forces in physical units.
+        labels = folder / "validation.npz"
+        part = slice(TRAIN, TRAIN + VALIDATION)
+        np.savez(labels, R=data["coords"][part].numpy(), z=data["z"].numpy(),
+                 E=data["energies"][part].numpy(), F=data["forces"][part].numpy())
         info = dict(family=family, checkpoint=digest(checkpoint), tensors=tensors, data=digest(path),
-                    config=digest(model), validation=digest(frames), ids=data["ids"][TRAIN:].tolist(),
+                    config=digest(model), validation=digest(frames), labels=digest(labels), ids=data["ids"][part].tolist(),
                     mean=data["mean"], scale=data["scale"], units=["kcal/mol", "kcal/mol/Å"])
         (folder / "metadata.json").write_text(json.dumps(info, allow_nan=False, indent=2)+"\n", encoding="utf8")
         folder.rename(output)
@@ -214,18 +218,19 @@ def main():
     parser.add_argument("output", type=Path, help="new directory for export, file for prepare or train")
     parser.add_argument("--checkpoint", type=Path, help="trained weights, required for export")
     parser.add_argument("--recipe", choices=RECIPES, help="two-block V2 or V3 control (default v3)")
+    parser.add_argument("--config", type=Path, help="exact recipe YAML used to train a versioned control")
     args = parser.parse_args()
     torch.set_num_threads(1)
     if (args.command == "export") != (args.checkpoint is not None):
         parser.error("Use --checkpoint with export only. Export requires a checkpoint.")
     if args.command == "export":
-        result = export(args.source, args.checkpoint, args.output, family=args.recipe or "v3")
+        result = export(args.source, args.checkpoint, args.output, family=args.recipe or "v3", config=args.config)
     elif args.command == "prepare":
-        if args.recipe:
+        if args.recipe or args.config:
             parser.error("Use the same prepared data for both recipes. Select --recipe when training.")
         result = prepare(args.source, args.output)
     else:
-        result = train(args.source, args.output, family=args.recipe or "v3")
+        result = train(args.source, args.output, family=args.recipe or "v3", config=args.config)
     print(json.dumps(result, allow_nan=False))
 
 

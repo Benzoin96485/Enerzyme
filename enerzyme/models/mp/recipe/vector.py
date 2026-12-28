@@ -68,10 +68,12 @@ def _normalize_moments(norm, dipoles, charges):
     return norm(dipoles), norm.normalize_field(charges.unsqueeze(1)).squeeze(1)
 
 
-def _sum_other_receiver(message, receiver, sender, n):
+def _sum_other_receiver(message, receiver, sender, n, rows=None):
     # Filtering at the reduction lets the neighbor and edge embeddings
     # share the original RBF tensor. A self-only graph has no neighbors
     # and keeps the neighbor parameters' gradients absent.
+    if rows is not None:
+        return scatter_sum(message.index_select(0, rows), receiver.index_select(0, rows), n)
     keep = receiver != sender
     if torch.compiler.is_compiling() or not bool(keep.all()):
         message, receiver = message[keep], receiver[keep]
@@ -80,7 +82,7 @@ def _sum_other_receiver(message, receiver, sender, n):
 
 def emit(graph, module, op, inputs, i, j, n):
     if op.kind == "sum_other_receiver":
-        return graph.call_function(_sum_other_receiver, (*inputs, i, j, n))
+        return graph.call_function(_sum_other_receiver, (inputs[0], i, j, n, *inputs[1:]))
     if op.kind == "rejection_inner":
         direction = graph.call_method("squeeze", (inputs[2], -1))
         return graph.call_function(rejection_inner, (*inputs[:2], direction))
@@ -173,7 +175,9 @@ def split_terminal_vector(program, state, scalar, vector, optimize, fuse_edges):
     output = next(node for node in before.graph.nodes if node.op == "output")
     extra_node = next(node for node in after.graph.nodes if node.op == "placeholder" and node.target == "extra")
     for node in list(after.graph.nodes):
-        if node.op == "placeholder" and node.target not in ("owner", "extra", "n"):
+        # The optional fragment count is a size hint. Outside the VJP the
+        # suffix can infer it again and needs no new differentiable input.
+        if node.op == "placeholder" and node.target not in ("owner", "extra", "n", "fragment_count"):
             if node.users:
                 if node.target not in ("i", "j", "unit"):
                     return None

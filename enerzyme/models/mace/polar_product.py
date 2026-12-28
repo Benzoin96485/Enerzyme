@@ -4,6 +4,8 @@ import triton
 import triton.language as tl
 from torch.autograd.function import once_differentiable
 
+from ..mp.ops.triton_support import resolve_neg
+
 
 @torch.no_grad()
 def product_tables(contraction):
@@ -55,7 +57,7 @@ class ScalarProduct(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, pairs, weight):
         """Evaluate the scalar cubic and retain its Jacobian for the force calculation."""
-        x = x.contiguous()
+        x, pairs, weight = resolve_neg(x, pairs, weight, contiguous=True)
         out = x.new_empty(x.shape[:2])
         jac = torch.empty_like(x)
         n = out.numel()

@@ -19,6 +19,7 @@ import torch
 from torch import Tensor
 from ..molecular_blocks import sparse_pair_tiles
 from ...mp.nn.md_kernels import md_edge_limit
+from ...mp.nn.guards import needs_device_check
 from ...mp.ops import scatter_sum
 
 from ...mp.basis.envelope import CUTOFF_REGISTER
@@ -106,7 +107,7 @@ class TSQDODispersionEnergyLayer(BaseFFLayer):
         """Reject Z outside free-atom table (avoids silent CUDA OOB)."""
         if Za.numel() == 0:
             return
-        if torch.compiler.is_compiling():
+        if needs_device_check(Za):
             torch._assert_async(((Za >= 1) & (Za <= MAX_ZA_TSQDO)).all(),
                                 f"TS–QDO free-atom tables cover Z=1..{MAX_ZA_TSQDO}")
             return

@@ -1,14 +1,16 @@
 # Source checkout utilities
 
-For a model or checkpoint, start with the installed commands. The [user guide](../docs/user_guide/models/recipe_certification.rst) explains how to choose a check and read its result.
+Start with the installed commands. The [design assessment guide](../docs/user_guide/models/recipe_assessment.rst) shows how to interpret a verdict and its limits. See [matched upstream benchmarks](benchmarks/architectures/README.md) for fixed-graph timings, training, periodic images and memory measurements.
 
 | Goal | Command |
 | --- | --- |
 | Start from a packaged example | `enerzyme examples --match schnet` |
+| Check any fixed recipe against application budgets | `enerzyme assess --help` |
+| Reproduce a paired training experiment | [MD17 exchange recipes](uno_real_contacts.md#新架构的匹配对照) |
 | Inspect the symmetry of a named model | `enerzyme certify schnet --gradient-consistency` |
 | Find the largest errors in saved results | `enerzyme audit reports trace.jsonl` |
 | Check for conflicting rotation and change limits | `enerzyme precision --check-budgets --help` |
-| Estimate rotation risk or try local precision changes | `enerzyme certify --help` and `enerzyme precision --help` |
+| Estimate rotation risk or try local precision changes | `enerzyme certify --method risk --help` and `enerzyme precision --help` |
 | Time or profile energy and forces | `enerzyme benchmark --help` |
 | Time a trained ASE calculator on saved geometries | `enerzyme benchmark-ase --help` |
 | Compare fusion strategies or isolate numerical errors | `enerzyme calibrate --help` and `enerzyme diagnose --help` |
@@ -21,7 +23,7 @@ The following directories contain controlled experiments, upstream comparisons a
 
 | Directory | Contents |
 | --- | --- |
-| [audits](audits/) | Minimal reproductions for particular implementations and a fixed roundoff comparison |
+| [audits](audits/) | Reproduce numerical issues, including [periodic image summation order](audits/contacts/check_image_order.py) |
 | [rotation_orbit](rotation_orbit/README.md) | Reproducible inputs, trained ethanol example and controlled changes of grids, masks and tables |
 | [benchmarks/architectures](benchmarks/architectures/) | Architecture-specific comparisons of complete models and submodules |
 | [benchmarks/operators](benchmarks/operators/) | Projections, bases, order-wise products, gates and attention |
@@ -54,6 +56,7 @@ Historical measurements under `test/fixtures` retain their original commands and
 
 | Former file under `scripts/` | Installed entry point |
 | --- | --- |
+| `audits/audit_recipe_roundoff.py` | [`enerzyme certify <source> --method roundoff`](../docs/user_guide/models/recipe_numerics.rst) on a chosen graph or `enerzyme audit roundoff` on synthetic inputs |
 | `audit_coverage.py`, `audit_recipe_migration.py`, `audit_recipe_search.py` | `enerzyme audit coverage`, `enerzyme audit migration`, `enerzyme audit search` |
 | `check_compiled_forces.py`, `check_e3nn_dispatch.py` | `enerzyme audit forces`, `enerzyme audit e3nn` |
 | `calibrate_periodic_mesh.py`, `calibrate_layers.py` | `enerzyme audit mesh`, `enerzyme calibrate` |

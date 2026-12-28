@@ -163,11 +163,9 @@ training mode. Start with both switches off, then try each independently
 and together. Compare energies, forces and force-loss gradients. Time the
 first call separately from steady state and include memory use.
 
-For one fixed molecule, :doc:`recipe_precision_report` shows how to
-compare a built model with a reference. It reports measured energy and
-force discrepancies, confidence limits for random orientations and an
-optional CPU arithmetic check. The sampling interface works directly
-with an evaluation model, including a named Core with its layer stack.
+To test the edited layer stack, pass your training file and ``--ff`` to
+:doc:`recipe_assessment`. For a rotation budget on one molecule, see
+:doc:`recipe_precision_report`.
 
 For a quick check of the **configured layers and Core arguments**, run
 the calibration script from the checkout. It initializes fresh weights

@@ -315,6 +315,64 @@ operations in the training graph. On CPU also use ``backend="aot_eager"``.
 For joint energy and charge training, the ordinary compilation wrapper
 keeps independent charge parameters outside the energy derivative.
 
+Single-thread CPU reductions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On PyTorch 2.5 and 2.6, the CPU Inductor vector store can overwrite
+earlier messages sent to the same node. The same reduction occurs
+when differentiating a gather. Ordinary ``torch.compile(model)``
+uses the dynamic-thread option on the affected CPU path. An explicit
+full-graph call needs the option on the compiler itself so that a
+parameter backward compiled later sees it too.
+
+.. code-block:: python
+
+   runner = torch.compile(model, fullgraph=True,
+                          options={"cpp.dynamic_threads": True})
+
+This option controls kernel generation. It does not add CPU threads
+or enable dynamic tensor shapes. If you already pass Inductor options,
+include this setting too. Ordinary compilation falls back to native
+execution when the options leave the affected reduction exposed. A
+custom backend that calls Inductor must pass its own options. Other
+preset restrictions still apply.
+
+With PyTorch 2.5.1 on one thread, four messages of value one produced
+one in both a forward sum and a gather backward. The guarded version
+gave four. On DPA4 in FP64 with zero matrices activated, the maximum
+force error fell from 5.28 to :math:`5.33\times10^{-15}`. The same
+four-message probe passed on PyTorch 2.7.1 and 2.13 without the option.
+The ``--activate-zero-matrices`` control below exposes the
+attention path that a zero final projection would otherwise hide.
+
+.. code-block:: bash
+
+   OMP_NUM_THREADS=1 enerzyme audit forces dpa4 --dtype float64 \
+       --mode inference --activate-zero-matrices 0.04 --match-rng
+
+Dynamic output shapes
+~~~~~~~~~~~~~~~~~~~~~
+
+A strict cutoff selects a variable number of edges. With PyTorch 2.5.1
+and an explicit ``torch.compile(model, fullgraph=True)``, enable dynamic
+output shapes before importing PyTorch. For example, the following
+command exercises two different neighbor counts, parameter gradients
+through forces and the graph batch interface.
+
+.. code-block:: bash
+
+   TORCHDYNAMO_CAPTURE_DYNAMIC_OUTPUT_SHAPE_OPS=1 TORCHDYNAMO_CAPTURE_SCALAR_OUTPUTS=1 \
+     python -m pytest test/compiler/test_compiled_forces.py \
+       -k 'compiled_energy_force_and_parameter_gradients or compiled_force_graph_batch'
+
+For the standard distance and range layers the 2.5 trace selects
+neighbors on the current input before differentiating the energy.
+Displacements, distances and windows are evaluated on the gradient
+tape. This does not fix the topology across calls. The same tests
+on PyTorch 2.13 require no environment overrides. This is a check of
+SchNet on two software stacks. Other models can have additional
+dynamic selections inside the Core.
+
 DPA3, AllScAIP, SpinConv and Cartesian HyFF use joint energy and force
 inference with Inductor for the bound defaults and the corresponding
 standalone examples. Use ``cuda_force_inference: split`` in
@@ -346,7 +404,10 @@ radial basis layer before the Core. Inspect ``bound.embed.fn.code`` and
 ``bound.block_recipe["embedding_bindings"]`` to see how the initial
 features use the original modules.
 
-MatterSim alternates M3GNet updates with Graphormer attention. Use
+For the MP release and the two MatterSim v1.0.0 configurations use
+:doc:`recipe_public_variants`. Their smooth pair and angular bases are
+separate layers. The original hybrid MatterSim preset alternates M3GNet
+updates with Graphormer attention. Use
 ``num_blocks`` and ``num_attn_layers`` to set their depths independently.
 Extra layers of either kind run at the end. The Gaussian expansion feeds
 both the optional centrality encoder and the per-head distance biases.

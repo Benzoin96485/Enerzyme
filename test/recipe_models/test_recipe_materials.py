@@ -28,7 +28,7 @@ def _standalone(name):
     return dict(params.recipe, channels=params.dim_embedding, num_rbf=params.num_rbf, cutoff=params.cutoff_sr)
 
 
-@pytest.mark.parametrize("name", ["m3gnet", "mattersim", "dimenetpp"])
+@pytest.mark.parametrize("name", ["m3gnet", "mattersim", "dimenetpp", "m3gnet_mp", "mattersim_v1_1m", "mattersim_v1_5m"])
 def test_triplet_schema(name):
     jsonschema = pytest.importorskip("jsonschema")
     path = Path(__file__).resolve().parents[2] / "enerzyme/config/recipes/recipe.schema.json"
@@ -57,6 +57,17 @@ def test_geometry_validation():
         invalid["blocks"]["init"]["ops"].insert(0, op)
         with pytest.raises(ValueError, match=reason):
             check_recipe(invalid)
+
+
+def test_zonal_source_is_typed_and_independent_of_the_pair_width():
+    spec = _standalone("m3gnet_mp")
+    for name, width in (("other", 9), ("zonal_rbf", 3)):
+        with pytest.raises(ValueError, match="zonal radial input"):
+            check_recipe(dict(spec, radial_inputs=[dict(name=name, width=width)]))
+    ff = _config("m3gnet_mp")
+    ff.layers[2].setdefault("params", {})["max_l"] = 2
+    with pytest.raises(ValueError, match="zonal_rbf SphericalBesselRBF"):
+        build_model(ff.architecture, ff.layers, ff.build_params, verbose=0)
 
 
 def test_geometry_layers(tmp_path, monkeypatch, capsys):
@@ -194,6 +205,7 @@ def _match(native, recipe):
         "edge_embed": "edge_embed.0",
         "centrality": "centrality.linear",
         "coeff": "atom_to_basis",
+        "node_projection": "node_weight",
         "hidden": "ffn.0",
         "ffn": "ffn.2",
     }
@@ -313,3 +325,30 @@ def test_material_recipe_search(models, device):
     assert [e["workload"] for e in events if e["selected"]] == [winner["workload"]]
     torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-10)
     torch.testing.assert_close({name: p.grad for name, p in model.named_parameters()}, gradients)
+
+
+@pytest.mark.parametrize("name", ["m3gnet_mp", "mattersim_v1_1m", "mattersim_v1_5m"])
+def test_released_material_graphs(name):
+    from scripts.audits.contacts.audit_public_variants import build as released
+    from enerzyme.models.mp.recipe import analyze_symmetry, explain_continuity, require_gradient_consistency, require_symmetry
+
+    native = released(name).double()
+    bound = released(name, bound=True).double()
+    bound.load_state_dict(native.state_dict(), strict=True)
+    ff = _config(name)
+    recipe = build_model(ff.architecture, ff.layers, ff.build_params, verbose=0).double()
+    pairs = _match(native, recipe)
+    for model in (native, bound, recipe):
+        assert explain_continuity(model)["status"] == "guarded"
+        contract = analyze_symmetry(model)
+        require_symmetry(contract, "E(3)", "permutation")
+        require_gradient_consistency(contract)
+    for case in ("images", "empty"):
+        batch = _batch(case)
+        target = torch.cos(batch["Ra"].detach())
+        ref = _evaluate(native, batch, target)
+        for model in (bound, recipe):
+            actual = _evaluate(model, batch, target)
+            torch.testing.assert_close(actual, ref, atol=1e-10, rtol=1e-10)
+        for p, q in pairs:
+            torch.testing.assert_close(p.grad, q.grad, atol=1e-10, rtol=1e-10)

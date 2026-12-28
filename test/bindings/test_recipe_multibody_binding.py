@@ -266,7 +266,14 @@ def test_mattersim_compiled_dropout_preserves_last_bond_draw():
     native.float()
     bound.float()
     batch = make_batch(random_molecules(107, [5, 4], density=0.12), torch.float32)
-    recorder = GraphRecorder(torch._inductor.compile)
+    # An explicit custom backend owns the options of its lazy backward.
+    from functools import partial
+    from enerzyme.models.layers.compiled_grad import _DROPOUT_CPU_OPTIONS
+
+    compiler = torch._inductor.compile
+    if torch.__version__ < (2, 6):
+        compiler = partial(compiler, options=_DROPOUT_CPU_OPTIONS)
+    recorder = GraphRecorder(compiler)
     torch.compiler.reset()
     try:
         with config.patch(fallback_random=False):
@@ -438,6 +445,22 @@ def test_joint_inference_retains_energy_gradients(name, backend, device):
                     assert gradient is None
                 else:
                     torch.testing.assert_close(gradient, -expected["Fa"])
+        from torch._functorch import config as autograd_config
+        if (getattr(model, f"_{device}_force_inference_option", None)
+                and not hasattr(autograd_config, "force_non_lazy_backward_lowering")):
+            # Unrecognized backends may lower to Inductor. Check the fallback above,
+            # then run the same retained joint graph with an explicitly FX-only backend.
+            from enerzyme.models.layers.compiled_grad import retained_inference
+            assert not graphs
+            sample = {k: v.to(device) if torch.is_tensor(v) else v for k, v in _batch("images").items()}
+            expected = forward(native, sample, torch.double)
+            sample["Ra"].requires_grad_()
+            actual = retained_inference(model, sample, joint=True, backend=capture)
+            for key in ("E", "Fa"):
+                torch.testing.assert_close(actual[key], expected[key])
+            for retain in (True, False):
+                grad, = torch.autograd.grad(actual["E"].sum(), sample["Ra"], retain_graph=retain)
+                torch.testing.assert_close(grad, -expected["Fa"])
         assert any({"linear", "embedding"} <= ops for ops in graphs)
     finally:
         torch.compiler.reset()

@@ -1,0 +1,85 @@
+# M3GNet MP-2021.2.8-EFS architecture. Load fitted weights separately.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 64
+        num_rbf: 3
+        max_l: 3
+        max_Za: 94
+        cutoff_sr: 5.0
+        Hartree_in_E: 1
+        Bohr_in_R: 0.5291772108
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          triplets:
+            kind: receiver
+            cutoff: 4.0
+            window_exponent: 3
+            basis: {kind: zonal, degrees: 3, radial: zonal_rbf}
+          radial_inputs: [{name: zonal_rbf, width: 9}]
+          state:
+            bond: {domain: edge, irrep: 0e, width: C}
+          blocks:
+            init:
+              ops:
+                - [edge_embed, linear_no_bias, rbf, C]
+                - [bonds, silu, edge_embed]
+              returns: {x: x, bond: bonds}
+            material1: &material
+              ops:
+                - [coeff, linear, x, 9]
+                - [gates, sigmoid, coeff]
+                - [neighbors, sender, gates]
+                - [other, incoming, neighbors]
+                - [oriented, mul, angular, other]
+                - [weighted, mul, oriented, triplet_window]
+                - [three_body, sum_triplets, weighted]
+                - [bond_update, gated_mlp, three_body, {widths: [C], bias: false, activate_last: true}]
+                - [bond3, add, bond, bond_update]
+                - [center, receiver, x]
+                - [neighbor, sender, x]
+                - [atoms, concat, center, neighbor]
+                - [bond_inputs, concat, atoms, bond3]
+                - [edge_weight, linear_no_bias, rbf, C]
+                - [edge_mlp, gated_mlp, bond_inputs, {widths: [C, C], bias: true, activate_last: true}]
+                - [edge_delta, mul, edge_mlp, edge_weight]
+                - [new_bond, add, bond3, edge_delta]
+                - [node_inputs, concat, atoms, new_bond]
+                - [node_projection, linear_no_bias, rbf, C]
+                - [node_weight, silu, node_projection]
+                - [node_mlp, gated_mlp, node_inputs, {widths: [C, C], bias: true, activate_last: true}]
+                - [message, mul, node_mlp, node_weight]
+                - [update, sum_receiver, message]
+                - [new_x, add, x, update]
+              returns: {x: new_x, bond: new_bond}
+            material2: *material
+            material3: *material
+          schedule: [init, material1, material2, material3]
+      layers:
+        - name: RangeSeparation
+        - name: SmoothBesselRBF
+        - name: SphericalBesselRBF
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: gated
+            num_hidden_layers: 2
+            activate_last: false
+            use_bias: true
+        - name: AtomicAffine
+          params:
+            order: scale_then_shift
+            scales: {Ea: {values: 1.0, learnable: false}}
+            shifts: {Ea: {values: 0.0, learnable: false}}
+        - name: EnergyReduce
+        - name: Force

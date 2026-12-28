@@ -367,7 +367,10 @@ def _v3_values(ops, paths, ga):
 def _attention(core, layer):
     ga, ffn = layer.ga, layer.ffn
     v3 = core.architecture == "equiformer_v3"
-    if v3 and (ga.activation != "sep-merge_gates2_swiglu" or ffn.activation != ga.activation or not ffn.use_grid_mlp):
+    # Both attention schedules borrow ga.act. The checkpointed variant
+    # recomputes the same gated product in backward and owns the same tables.
+    gate = "sep-merge_gates2_swiglu"
+    if v3 and (ga.activation not in (gate, gate + "_mem") or ffn.activation != gate or not ffn.use_grid_mlp):
         raise ValueError("EquiformerV3 recipe requires sep-merge_gates2_swiglu attention and grid FFN")
     if (
         layer.proj_drop is not None
@@ -491,7 +494,7 @@ def make_template(core, cutoff):
     sphere = dict(
         lmax=core.lmax if v3 else core.lmax_list[0],
         mmax=core.mmax if v3 else core.mmax_list[0],
-        edge_sign=1 if smooth else -1,
+        edge_sign=core.requires.rotations[0].edge_sign,
     )
     spec = dict(
         schema=2,

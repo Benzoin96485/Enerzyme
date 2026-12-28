@@ -346,7 +346,11 @@ def test_modelhub_search_and_cli_options(monkeypatch, capsys):
     # choices and two uvw choices. Prefixes and hybrids are offered on
     # the reference and greedy roots without multiplying all descendants.
     schedules = {"project_uvu", "factor_uvu", "project_uvw"}
-    candidates = variants["candidates"]
+    # The CPU reverse-edge schedule is an isolated alternative on the
+    # reference, independent of the choices inside the two blocks.
+    paired = [c for c in variants["candidates"] if "reciprocal_projection" in c["operations"]]
+    assert len(paired) == 1 and paired[0]["operations"] == ["reciprocal_projection"]
+    candidates = [c for c in variants["candidates"] if c not in paired]
     assert len([c for c in candidates if schedules.isdisjoint(c["operations"])]) == 17
     assert len(candidates) == 18 * 3 * 2 - 1 + 2 * 4
     assert any({"project_uvu", "factor_uvu"} <= set(c["operations"]) for c in candidates)

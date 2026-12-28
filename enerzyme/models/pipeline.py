@@ -33,7 +33,9 @@ def build_layer(layer: Callable, layer_params: Dict[str, Any], build_params: Dic
 
 
 # Adding only execution settings to a preset must keep its physical defaults.
-_EXECUTION_SETTINGS = frozenset({"block_backend", "fuse_layers", "e3nn_codegen", "cuda_force_inference"})
+_EXECUTION_SETTINGS = frozenset({
+    "block_backend", "fuse_layers", "e3nn_codegen", "cuda_force_inference", "precision_spans", "distance_reduction",
+})
 
 
 def build_model(
@@ -43,10 +45,12 @@ def build_model(
     verbose: int=1
 ) -> Module:
     from .ff import get_ff_core
+    from .mp.recipe.ir import check_recipe_placement
     from .presets import get_architecture
 
     Core, default_build_params, default_layer_params = get_ff_core(architecture)
     preset = get_architecture(architecture).name
+    check_recipe_placement(dict(build_params=build_params, layers=layer_params), preset, named=preset != "recipe")
     if build_params is None:
         build_params = default_build_params
     elif preset != "recipe" and build_params and build_params.keys() <= _EXECUTION_SETTINGS:
@@ -56,12 +60,9 @@ def build_model(
     if layer_params is None:
         layer_params = default_layer_params
         if preset == "recipe" and isinstance(build_params.get("recipe"), dict):
-            from .presets.recipe import default_layers
+            from .presets.recipe import pipeline_layers
 
-            layer_params = default_layers({
-                "channels": build_params["dim_embedding"], "num_rbf": build_params["num_rbf"],
-                "cutoff": build_params["cutoff_sr"], **build_params["recipe"],
-            })
+            layer_params = pipeline_layers(build_params)
     codegen = build_params.get("e3nn_codegen", "default")
     if codegen not in ("default", "dual", "fx"):
         raise ValueError("e3nn_codegen must be 'default', 'dual' or 'fx'")
@@ -73,6 +74,15 @@ def build_model(
             from .preset_source import record_source
 
             record_source(core, preset, build_params.get("cutoff_sr"))
+        # Generated e3nn kernels change the module tree and the workload
+        # signature. Plan against the same finished model as calibration.
+        if hasattr(core, "build") and "fuse_layers" in build_params:
+            from .mp.fusion import FusionPolicy, compile_layers
+            options = build_params["fuse_layers"]
+            if isinstance(options, dict):
+                compile_layers(core, policy=FusionPolicy(**options))
+            else:
+                compile_layers(core, enabled=options)
         return core
 
     with construction_lock:
@@ -90,6 +100,10 @@ def build_model(
             from .mp.equivariant.e3nn.dispatch import install_generated_kernels
 
             install_generated_kernels(core)
+            if preset == "recipe":
+                from .preset_source import record_recipe
+
+                record_recipe(core)
     if preset == "mace" and codegen != "default":
         from .mace.compile import prepare_edge_tensor_products
 
@@ -116,7 +130,7 @@ def _build_layers(Core, layer_params, build_params, verbose, preset=None):
         params = layer_param.get("params", dict())
         if layer_name == "Core":
             params = dict(params)
-            precision_spans = params.pop("precision_spans", None)
+            precision_spans = params.pop("precision_spans", build_params.get("precision_spans"))
             block_backend = params.pop("block_backend", build_params.get("block_backend", "native"))
             if block_backend not in ("native", "recipe"):
                 raise ValueError("block_backend must be native or recipe")
@@ -159,6 +173,15 @@ def _build_layers(Core, layer_params, build_params, verbose, preset=None):
 
     if hasattr(core, "build"):
         core.build(built_layers)
+        if "distance_reduction" in build_params:
+            # Some Cores insert their own radius prefix. Explicit layers
+            # received this setting through build_layer, with local precedence.
+            distances = [m for m in getattr(core, "pre_sequence", ()) if isinstance(m, Layers.DistanceLayer)]
+            if not distances:
+                raise ValueError("distance_reduction requires a Distance layer before the Core")
+            if not any(isinstance(m, Layers.DistanceLayer) for m in built_layers[:built_layers.index(core)]):
+                for layer in distances:
+                    layer._set_reduction(build_params["distance_reduction"])
         if precision_spans is not None:
             from .mp.precision_core import bind_precision_spans
             bind_precision_spans(core, precision_spans)
@@ -170,11 +193,4 @@ def _build_layers(Core, layer_params, build_params, verbose, preset=None):
         for unit in ("Hartree_in_E", "Bohr_in_R"):
             if unit in build_params:
                 setattr(core, unit, float(build_params[unit]))
-        if "fuse_layers" in build_params:
-            from .mp.fusion import FusionPolicy, compile_layers
-            options = build_params["fuse_layers"]
-            if isinstance(options, dict):
-                compile_layers(core, policy=FusionPolicy(**options))
-            else:
-                compile_layers(core, enabled=options)
     return core

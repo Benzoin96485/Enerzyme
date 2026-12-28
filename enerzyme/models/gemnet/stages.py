@@ -16,6 +16,7 @@ Forces of the conservative model are ``Fa = -∇E``.
 
 from __future__ import annotations
 
+from ..mp.backend_precision import full_precision_matmul
 from ..mp.block import BlockState
 from ..mp.core import Embed
 from ..mp.message.triplet_graph import check_gemnet_edges
@@ -37,7 +38,7 @@ def _use_md_batched_sums(module, tensor):
     # The explicit angular-message products accumulate in their input dtype.
     # A bmm under autocast or TF32 would change that precision on newer GPUs.
     return (not module.training and not torch.compiler.is_compiling() and md_cuda_enabled(tensor)
-            and (tensor.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest"))
+            and (tensor.dtype != torch.float32 or full_precision_matmul()))
 
 
 def _triplet_angles(vec, edge, other, order, angular_basis):

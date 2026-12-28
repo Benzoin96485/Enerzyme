@@ -27,7 +27,7 @@ def test_species_moments_values_and_vjp(lengths):
     def random(*shape):
         return torch.randn(*shape, generator=rng, device=device, dtype=torch.float64, requires_grad=True)
 
-    h, y = random(len(groups), 64), random(len(groups), 16)
+    h, y = torch._neg_view(random(len(groups), 64)), random(len(groups), 16)
     actual = SpeciesMoments.apply(h, y, groups, offsets, n_species)
     edge = y[:, :, None] * torch.nn.functional.pad(h, (0, 1), value=1)[:, None, :]
     summed = h.new_zeros(len(lengths), 16, 65).index_add(0, groups.long(), edge)
@@ -86,6 +86,11 @@ def test_grouped_allocation_failure_retries_direct(monkeypatch):
     assert calls == [True, False, False]
     assert calc._grouped_failed_edges == 2
 
+    from enerzyme.diagnostics import benchmark_ase
+
+    report = benchmark_ase(calc, a, rounds=1)
+    assert report["dtype"] == "float64" and report["skin"] == 0.0
+
 
 def test_sparse_cubic_and_coordinate_derivative():
     from types import SimpleNamespace
@@ -106,7 +111,7 @@ def test_sparse_cubic_and_coordinate_derivative():
                          U_tensors=lambda degree: blocks[degree - 1])
     pairs, coeff = product_tables(op)
     x = torch.randn(3, 7, 16, dtype=torch.float64, generator=rng).to(device).requires_grad_()
-    result = ScalarProduct.apply(x, pairs, coeff)
+    result = ScalarProduct.apply(x, pairs, torch._neg_view(-coeff))
     expected = (torch.einsum("ip,pc,bci->bc", blocks[0], weights[0][0], x)
                 + torch.einsum("ijp,pc,bci,bcj->bc", blocks[1], weights[1][0], x, x)
                 + torch.einsum("ijkp,pc,bci,bcj,bck->bc", blocks[2], weights[2][0], x, x, x))

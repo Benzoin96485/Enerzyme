@@ -10,6 +10,7 @@ from enerzyme.models.mp.calibration import _stress, calibrate_layers
 from enerzyme.models.mp.fusion import compile_layers, explain_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
+from enerzyme.models.mp.stress import energy_forces_stress
 from enerzyme.diagnostics.audit import mesh as calibrate_periodic_mesh
 from enerzyme.diagnostics.harness import build
 
@@ -40,14 +41,11 @@ def _model(device="cpu"):
 
 def _step(model, data, stress=False):
     fields = {**data, "Ra": data["Ra"].detach().requires_grad_()}
-    if stress:
-        for key in ("cell", "offsets"):
-            fields[key] = data[key].detach().requires_grad_()
     with trace_fusions() as events:
-        out = model(fields)
+        out = energy_forces_stress(model, fields) if stress else model(fields)
     values = tuple(out[k] for k in ("E", "Fa", "drude_offset", "E_pol_a"))
     if stress:
-        sigma = _stress(fields, out, True)
+        sigma = out["stress"]
         loss = out["E"].square().mean() + out["Fa"].square().mean() + sigma.square().sum()
         values += (sigma, *torch.autograd.grad(loss, tuple(model.parameters())))
     return values, events
@@ -89,6 +87,15 @@ def test_stress_calibration_and_new_geometry_replay(device):
     compile_layers(model, policy=_profitable(row))
     fast, (chosen,) = _step(model, data, stress=True)
     assert chosen["selected"] and not layer.analytic_mesh_field
+    # Asking for an independent lattice VJP is a different workload,
+    # even when exactly the same leaves require gradients.
+    fields = dict(data)
+    for k in ("Ra", "cell", "offsets"):
+        fields[k] = fields[k].detach().requires_grad_()
+    with trace_fusions() as events:
+        separate = model(fields)
+    assert events[0]["reason"] == "unmeasured workload"
+    torch.testing.assert_close(_stress(fields, separate, True), fast[4], atol=1e-9, rtol=1e-9)
     torch.testing.assert_close(fast, base, atol=1e-8, rtol=1e-8)
     assert _step(model, data)[1][0]["reason"] == "unmeasured workload"
 

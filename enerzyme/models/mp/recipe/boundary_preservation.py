@@ -190,6 +190,12 @@ def specialize(program, core, owner, name, paths, fn):
     boundary = binding["boundary"]
     _check(boundary.keys() <= {"neighbor_scale", "ordered_dyads", "smooth_direction", "gram_tables",
                                "dense_activations"}, "Unknown native input contract.")
+    if name == binding.get("embedding_program"):
+        # The seed precedes the native substitutions in the interaction.
+        # Its own typed operands, order and generated graph must still agree.
+        _check(owner is core.embed and tuple(binding["embedding_ports"][0]) == fn.meta["enerzyme_extra_inputs"],
+               "Different embedding inputs.")
+        return program, []
     extra = list(binding["interaction_ports"][name][0])
     steps = []
     if "neighbor_scale" in boundary:

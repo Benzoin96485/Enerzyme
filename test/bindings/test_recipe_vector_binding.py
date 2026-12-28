@@ -8,6 +8,7 @@ import torch
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites, load_recipe
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_line import CONFIG, binding_pair, schema
 from ..helpers.recipe_polynomial import batch_for, check_graph, check_initial_vectors, check_parity, evaluate, exported_attention
 
@@ -81,7 +82,8 @@ def test_replay(name):
     data = batch_for("directed")
     expected = evaluate(native, data, vectors=True)
     compile_layers(model, policy=FusionPolicy(algebra=True))
-    assert model.layer_plan.recipe_search.describe() == explain_rewrites(model, algebra=True)
+    assert_basis_search(model.layer_plan.recipe_search.describe(), explain_rewrites(model, algebra=True),
+                        range(2) if name == "et" else (), reads=2)
     with trace_fusions() as events:
         evaluate(model, data, vectors=True)
     event = next(row for row in events if row["workload"].get("sites") == ["layer0.transported:transport_sum"])

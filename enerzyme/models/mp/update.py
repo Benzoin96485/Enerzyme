@@ -19,4 +19,4 @@ class ResidualUpdate(nn.Module):
 
     def forward(self, state: BlockState, aggregated: Tensor, ctx: GraphContext) -> BlockState:
         delta = aggregated if self.net is None else self.net(aggregated)
-        return state._replace(scalar=state.scalar + delta)
+        return BlockState(state.scalar + delta, state.equi, state.edge, state.aux)

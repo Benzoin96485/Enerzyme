@@ -7,8 +7,8 @@ from torch import nn
 
 from ...equflash.interaction_v2 import BiLinearGate, NequIPInteractionBlock, ScalarGate, SymmetricContraction
 from ..equivariant.e3nn.channelwise import IrrepsEmbed
-from .bind import _fn, _instrumented, _radial_cache, bind_interactions
-from .irreps_templates import harmonics, lower_products, make_spec, radial
+from .bind import _fn, _instrumented, bind_interactions
+from .irreps_templates import harmonics, lower_products, make_spec
 from .optimize import subprogram
 
 
@@ -83,7 +83,7 @@ def _activation(ops, paths, layer, source, path, prefix=""):
                     left,
                     right,
                     coeff,
-                    dict(out=str(layer.produced), mode="uuu", min_dim=True),
+                    dict(out=str(layer.scalar + layer.higher), mode="uuu", min_dim=True, merge=False),
                 ],
                 [joint, "irreps_pack", act, higher],
             ]
@@ -102,12 +102,13 @@ def _interaction(block, source):
         ops.append(["norm", "irreps_rms_norm", source])
     _map(ops, paths, "mix", source if nequip else "norm", layer.linear_in, "interaction.linear_in")
     ops.append(["src", "sender", "mix"])
-    radial(ops, paths, conv.radial, "interaction.conv.radial")
+    paths["weights"] = "interaction.conv.radial"
+    ops.append(["weights", "radial_mlp", "rbf", dict(widths=conv.radial.net.hs[1:], style="e3nn")])
     paths.update(message="interaction.conv.tp", conv="interaction.conv.denominator")
     divisor = dict(value=conv.denominator.item(), trainable=conv.denominator.requires_grad, skip_empty=True)
     ops.extend(
         [
-            ["message", "irreps_channelwise", "src", "sh", "weights", dict(out=str(conv.irreps_out), mode="uvu")],
+            ["message", "irreps_channelwise", "src", "sh", "weights", dict(out=str(conv.target), mode="uvu", merge=False)],
             ["pooled", "sum_receiver", "message"],
             ["conv", "divide", "pooled", divisor],
         ]
@@ -186,7 +187,6 @@ def step(block, state, ctx):
         i=ctx.receiver,
         j=ctx.sender,
         n=ctx.num_nodes,
-        radial_cache=_radial_cache(ctx),
         **options,
     )
-    return state._replace(equi=value)
+    return state.with_equi(value)

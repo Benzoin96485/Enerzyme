@@ -173,8 +173,9 @@ def step(block, state, ctx, graph, env):
             batch = ctx.batch if ctx.batch is not None else ctx.receiver.new_zeros(ctx.num_nodes)
             stats = ctx.inputs["graph_state"]
             extra += (stats.index_select(0, batch),)
-            options.update(batch=batch, num_graphs=len(stats))
+            options["batch"] = batch
+            options["num_graphs"] = len(stats)
     s, v, t = _fn(block, ctx)(
         block, x=state.scalar, extra=(*extra, state.aux["groups"], state.aux["stf"]), n=graph.num_nodes, **options,
     )
-    return state._replace(scalar=s, equi=(v, t))
+    return state.with_updates(scalar=s, equi=(v, t))

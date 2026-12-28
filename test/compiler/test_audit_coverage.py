@@ -103,12 +103,13 @@ def test_preset_coverage_counts_and_probe():
     assert summary["named"] == summary["built"] == summary["composable"] == 3
     assert rows["recipe"]["recipe"] and not summary["recipe_cores"]
     backends = rows["dimenet"]["force_guards"]["training_backends"]
-    assert backends["cpu_torch.float32"] == "aot_eager"
+    assert backends["cpu_torch.float32"] == ("eager" if torch.__version__ < (2, 6) else "aot_eager")
     assert backends["cuda_torch.float32"] == "eager"
     assert summary["layer_matches"] == ["dimenet", "schnet"]
     assert summary["projection_groups"] == ["dimenet", "schnet"]
     assert list(summary["projection_requires_calibration"]) == ["dimenet"]
-    assert summary["calibration_candidates"] == ["penne"]
+    assert summary["calibration_candidates"] == ["schnet", "penne"]
+    assert "dense_pair_scores" in rows["schnet"]["calibration"].values()
     assert not summary["no_layer_candidate"]
     assert summary["basis_probes"] == 3
     assert not summary["ungrouped_basis_reads"]
@@ -131,6 +132,8 @@ def test_pipeline_recipes_contribute_to_coverage():
     examples = report["modelhub"]
     index = report["by_architecture"]
     assert index["dimenet++"] == ["recipe_dimenetpp"]
+    assert index["m3gnet"] == ["recipe_m3gnet", "recipe_m3gnet_mp"]
+    assert index["mattersim"] == ["recipe_mattersim", "recipe_mattersim_v1_1m", "recipe_mattersim_v1_5m"]
     assert index["newtonnet"] == ["recipe_newtonnet", "recipe_newtonnet_repo"]
     assert index["e2former_lsr"] == ["recipe_e2former_lsr"]
     assert index["cace"] == ["recipe_cace", "recipe_cace_ethanol"]
@@ -293,7 +296,7 @@ def test_pipeline_recipes_contribute_to_coverage():
     assert "prune_irreps_sum" in examples["recipe_equiformer"]["explored"]
     assert "prune_irreps_sum" not in examples["recipe_equiformer"]["greedy"]
     assert examples["recipe_equiformer"]["force_guards"] == {"native_cpu": True}
-    for name in ("escn", "equflashv2", "tece", "visnet_lsrm"):
+    for name in ("escn", "tece", "visnet_lsrm"):
         row = examples[f"recipe_{name}"]
         assert [len(g) for g in row["projections"]] == [2]
         assert row["projection_fields"] == ("rbf",)
@@ -301,7 +304,8 @@ def test_pipeline_recipes_contribute_to_coverage():
     escn = examples["recipe_escn"]
     assert {"so2_split", "so2_complex", "so2_merge", "s2_grid", "s2_project"} <= set(escn["ops"])
     assert "grid_after_concat" in escn["explored"] and "grid_after_concat" not in escn["greedy"]
-    assert {"irreps_channelwise", "irreps_bilinear_split", "irreps_rms_norm", "irreps_unpack"} <= set(
+    assert not examples["recipe_equflashv2"]["projections"]
+    assert {"radial_mlp", "irreps_channelwise", "irreps_bilinear_split", "irreps_rms_norm", "irreps_unpack"} <= set(
         examples["recipe_equflashv2"]["ops"]
     )
     tece = examples["recipe_tece"]

@@ -1,7 +1,8 @@
 """Unsigned GemNet dihedral Fourier factors and their coordinate derivative."""
 import torch
 
-from ..mp.ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ..mp.nn.guards import recompute_vjp
+from ..mp.ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, toolchain_unavailable
 from ..mp.quadruplets import angle_between
 
 try:
@@ -111,29 +112,33 @@ class _DihedralPhase(torch.autograd.Function):
     def backward(ctx, grad):
         left, right, c, d = ctx.saved_tensors
         higher = torch.is_grad_enabled()
-        if not higher and (left.device, left.dtype) not in _unavailable:
+        if (not higher and not requires_tensor_path(left, right, c, d, grad)
+                and (left.device, left.dtype) not in _unavailable):
             try:
+                left, right, c, d, grad = resolve_neg(left, right, c, d, grad, contiguous=True)
                 dl = torch.zeros_like(left)
                 dr = torch.zeros_like(right)
-                _launch(left, right, c, d, ctx.order, grad, grad.contiguous(), dl, dr, True)
+                _launch(left, right, c, d, ctx.order, grad, grad, dl, dr, True)
                 return dl, dr, None, None, None
             except LAUNCH_ERRORS as exc:
                 if not toolchain_unavailable(exc):
                     raise
                 _unavailable.add((left.device, left.dtype))
-        with torch.enable_grad():
-            x, y = (v.view_as(v).requires_grad_(True) for v in (left, right))
-            phase = _torch_phase(x, y, c, d, ctx.order)
-            dl, dr = torch.autograd.grad(phase, (x, y), grad, create_graph=higher)
+
+        def phase(x, y):
+            return (_torch_phase(x, y, c, d, ctx.order),)
+
+        dl, dr = recompute_vjp(phase, (left, right), (grad,))
         return dl, dr, None, None, None
 
 
 def dihedral_phase(left, right, c, d, order):
     if (triton is not None and left.is_cuda and left.dtype in (torch.float32, torch.float64)
             and 1 < order <= 8 and not torch.are_deterministic_algorithms_enabled()
-            and (left.device, left.dtype) not in _unavailable):
+            and (left.device, left.dtype) not in _unavailable and not requires_tensor_path(left, right, c, d)):
         try:
-            return _DihedralPhase.apply(left.contiguous(), right.contiguous(), c.contiguous(), d.contiguous(), order)
+            # Keep materialization in the autograd graph for force training.
+            return _DihedralPhase.apply(*resolve_neg(left, right, c, d, contiguous=True), order)
         except LAUNCH_ERRORS as exc:
             if not toolchain_unavailable(exc):
                 raise

@@ -42,19 +42,20 @@ def edge_rotation(unit, lmax, backend="cg", *, frame=None, mmax=None):
     elif backend.lmax != lmax:
         raise ValueError(f"rotation module has lmax={backend.lmax}, requested {lmax}")
 
+    cg = isinstance(backend, str) and backend == "cg"
     internal = frame is None
     if internal:
         if isinstance(backend, WignerDCalculator):
             frame = backend.cartesian_frame(build_edge_quaternion(unit))
         elif isinstance(backend, WignerD):
             frame = backend.edge_frame(unit)
-        elif backend == "cg":
+        elif cg:
             frame = init_edge_rot_mat_quaternion(unit)
         else:
             frame = init_edge_rot_mat(unit)
     else:
         frame = frame.to(unit)
-    if backend == "cg":
+    if cg:
         wigner = wigner_from_cg(frame, lmax)
     elif (
         internal and type(backend) is SO3RotationFused

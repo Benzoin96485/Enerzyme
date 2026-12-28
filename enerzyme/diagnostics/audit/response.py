@@ -36,14 +36,16 @@ def records(preset, *, steps=(1.e-5,)):
                 for layer in layers:
                     layer.scf_tol = tolerance
 
-            def run(rotated=False, step=None):
+            def run(rotated=False, **options):
                 torch.manual_seed(20)
                 batch = dict(data, Ra=data["Ra"] @ rotation.T) if rotated else data
-                return measure_force_response(model, batch, **(dict(direction=direction, step=step) if step else {}))
+                return measure_force_response(model, batch, **options)
 
-            reference = run(step=steps[0])
-            controls = [reference["slope"]] + [run(step=h)["slope"] for h in steps[1:]]
-            rotated = run(True)
+            # Check the Jacobian envelope once per pose. The step only affects the slope probes.
+            reference = run(direction=direction, step=steps[0])
+            controls = [reference["slope"]]
+            controls.extend(run(direction=direction, step=h, jacobians=False)["slope"] for h in steps[1:])
+            rotated = run(rotated=True)
 
             def defect(include_gap):
                 def force(row):

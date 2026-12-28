@@ -27,7 +27,7 @@ def calculator(**options):
 
 def assert_matches_collator(calc, atoms):
     features = dict(N=len(atoms), Za=atoms.numbers, Ra=atoms.positions,
-                    Q=atoms.info.get("charge", 0), S=atoms.info.get("spin", 0) - 1)
+                    Q=atoms.info.get("charge", 0), S=atoms.info.get("spin", 1) - 1)
     expected, _ = _decorate_batch_input([(features, None)], calc.dtype, calc.device)
     supplied = calc._prepare_input(atoms)
     assert supplied.keys() == expected.keys()
@@ -71,6 +71,66 @@ def test_static_inputs_follow_atom_identity_metadata_precision_and_count():
     calc.dtype = torch.float32
     assert_matches_collator(calc, atoms)
     assert_matches_collator(calc, Atoms("He"))
+
+
+@pytest.mark.parametrize("first", ["forces", "energy"])
+def test_internal_force_and_energy_share_one_model_evaluation(first, monkeypatch):
+    from unittest.mock import Mock
+
+    atoms = Atoms("H2", positions=[[0., 0., 0.], [1., 0., 0.]])
+    atoms.calc = calc = calculator()
+    run = Mock(wraps=calc._calculate_internal)
+    monkeypatch.setattr(calc, "_calculate_internal", run)
+    calc.get_property(first, atoms)
+    f = atoms.get_forces()
+    assert atoms.get_potential_energy() == 2. and run.call_count == 1
+    atoms.positions[1, 0] = 2.
+    assert atoms.get_potential_energy() == 8.
+    np.testing.assert_allclose(atoms.get_forces(), 2. * f)
+    assert run.call_count == 2
+
+
+def test_electronic_state_changes_invalidate_cached_properties():
+    atoms = Atoms("H2", positions=[[0., 0., 0.], [1., 0., 0.]])
+    atoms.calc = calc = calculator()
+    assert atoms.get_potential_energy() == 2.
+    atoms.info["multiplicity"] = 3
+    assert atoms.get_potential_energy() == 4.
+    atoms.info["spin"] = np.int64(3)
+    assert not calc.check_state(atoms)
+    del atoms.info["multiplicity"]
+    atoms.info["spin"] = 2.
+    assert atoms.get_potential_energy() == 3.
+    atoms.info["charge"] = np.array(.5)
+    assert atoms.get_potential_energy() == 3.5
+    atoms.info["charge"][...] = -.25
+    assert atoms.get_potential_energy() == 2.75
+    atoms.info["multiplicity"] = 1
+    with pytest.raises(ValueError, match="Inconsistent spin and multiplicity"):
+        atoms.get_potential_energy()
+    del atoms.info["spin"]
+    assert atoms.get_potential_energy() == 1.75
+    atoms.info["multiplicity"] = 2
+    calc.calculate(atoms, properties=["forces"])
+    assert atoms.get_potential_energy() == 2.75
+
+
+@pytest.mark.parametrize("pairs", ["full", "cutoff"])
+def test_so3lr_matches_graph_spin_at_fixed_geometry(pairs):
+    from enerzyme.certification import load_model
+    from enerzyme.certification.inputs import molecular_graph
+
+    net = load_model("so3lr", init_seed=241, dtype=torch.float64).requires_grad_(False)
+    atoms = Atoms("H2O", positions=[[.9, .1, 0.], [-.3, .9, 0.], [0., 0., 0.]])
+    atoms.calc = ASECalculator(net, device="cpu", dtype=torch.float64, Hartree_in_E=Hartree,
+                               neighbor_list_type=pairs, neighbor_list_cutoff=12., use_fused_kernels=False)
+    for info, spin in (({}, 0), ({"multiplicity": 3}, 2), ({"spin": 1}, 0)):
+        atoms.info = info
+        graph = molecular_graph(dict(Ra=atoms.positions, Za=atoms.numbers, S=spin))
+        graph["Ra"].requires_grad_()
+        expected = net(graph)
+        assert atoms.get_potential_energy() == pytest.approx(expected["E"].item(), abs=1.e-10)
+        np.testing.assert_allclose(atoms.get_forces(), expected["Fa"].numpy(), rtol=1.e-10, atol=1.e-10)
 
 
 def test_switching_away_from_full_pairs_bypasses_cache():

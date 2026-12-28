@@ -21,4 +21,7 @@ def fullgraph_forces(model, batch):
         assert topology is not None
     post_pairs = _post_pair_indices(model, data)
     compiled = torch.compile(forward_with_coordinate_gradients, backend="eager", fullgraph=True)
-    return compiled(model, data, edges, topology, post_pairs)
+    # The production VJP enables dynamic cutoff lengths and molecule counts
+    # locally. Fullgraph mode on 2.5 otherwise rejects even a segment sum.
+    with torch._dynamo.config.patch(capture_dynamic_output_shape_ops=True, capture_scalar_outputs=True):
+        return compiled(model, data, edges, topology, post_pairs)

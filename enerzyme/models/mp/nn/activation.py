@@ -3,7 +3,7 @@ from abc import ABC, abstractmethod
 from functools import partial
 from typing import Any, Callable, Dict, Literal, Mapping, Optional, Union
 import torch
-from .md_kernels import md_cuda_enabled, md_swish
+from .md_kernels import scaled_swish
 import torch.nn.functional as F
 from torch import Tensor
 from torch.nn import Module, Parameter
@@ -120,7 +120,7 @@ class ShiftedSoftplus(BaseScaledTemperedActivation):
         f(x) = alpha/beta * (softplus(beta*x) - log(2))
         softplus(x) = log(exp(x) + 1)
         For beta -> 0  : f(x) -> 0.5*alpha*x
-        For beta -> inf: f(x) -> max(0, alpha*x)
+        For beta -> inf: f(x) -> alpha * max(0, x)
 
         Arguments:
             num_features (int):
@@ -205,7 +205,7 @@ class Swish(BaseScaledTemperedActivation):
     f(x) = alpha*x * sigmoid(beta*x)
     sigmoid(x) = 1/(1 + exp(-x))
     For beta -> 0  : f(x) -> 0.5*alpha*x
-    For beta -> inf: f(x) -> max(0, alpha*x)
+    For beta -> inf: f(x) -> alpha * max(0, x)
 
     Arguments:
         num_features (int):
@@ -243,8 +243,8 @@ class Swish(BaseScaledTemperedActivation):
                 Activated features.
         """
         if not torch.jit.is_scripting():
-            if not self.training and not torch.compiler.is_compiling() and md_cuda_enabled(x):
-                return md_swish(x, self.alpha, self.beta)
+            if x.is_cuda and not torch.compiler.is_compiling():
+                return scaled_swish(x, self.alpha, self.beta, self.training)
         return self.alpha * x * torch.sigmoid(self.beta * x)
 
 

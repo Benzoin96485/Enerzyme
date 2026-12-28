@@ -1,0 +1,31 @@
+# Two-hop coupling with five radial gates and scalar, polar and axial outputs.
+schema: 2
+channels: 16
+num_rbf: 32
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+blocks:
+  update:
+    ops:
+      - [atoms, sender, x]
+      - [angular, irreps_harmonics, 1]
+      - [basis, mul, rbf, window]
+      - [seed, degree_modulate, basis, atoms, angular]
+      - [environment, sum_receiver, seed]
+      - [source, sender, environment]
+      - [target, receiver, environment]
+      - [radial, radial_mlp, rbf, [C, 5C]]
+      - [weights, mul, radial, window]
+      - [messages, irreps_channelwise, source, target, weights,
+         {out: Cx0e + Cx1o + Cx1e, mode: uuu}]
+      - [pooled, sum_receiver, messages]
+      - [[scalar, polar, axial], irreps_unpack, pooled]
+      - [p, norm, polar, 1.0e-8]
+      - [a, norm, axial, 1.0e-8]
+      - [higher, add, p, a]
+      - [combined, add, scalar, higher]
+      - [delta, linear_no_bias, combined, C]
+      - [updated, add, x, delta]
+    returns: {x: updated}
+schedule: [update]

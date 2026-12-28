@@ -138,27 +138,6 @@ def test_recenter_charges_are_included_in_new_block():
         assert v[0].ball.contains(2.5) and v[0].ball.contains(-.5)
 
 
-def test_posterior_caps_are_a_separate_named_condition():
-    def square(x):
-        for _ in range(4):
-            x = torch.nn.functional.silu(x) + x
-        return x.square()
-
-    report = analyze(square, elementary_units=8, adjoint_caps=True, adjoint_transfer=True)
-    saved = report["saved_forward"]
-    primary = _check(report)
-    posterior = saved["capped_transfer"]
-    assert posterior["status"] == "conditional_on_saved_forward_and_adjoint_caps"
-    assert "internal_caps" not in primary and "internal_caps" in posterior
-    assert "this run" in posterior["assumption"]
-    for metric in ("max_abs", "frobenius"):
-        assert posterior["reverse"][metric] >= saved["reverse"][metric]
-    only = analyze(square, elementary_units=8, adjoint_caps=True)["saved_forward"]
-    assert "transfer" not in only and only["capped_transfer"] == posterior
-    with pytest.raises(ValueError, match="elementary_units"):
-        analyze(square, adjoint_caps=True)
-
-
 def test_fp64_accumulation_and_two_downcasts_have_separate_budgets():
     def fn(x):
         return (x.double()*(1+2.**-25)).float()
@@ -490,11 +469,10 @@ def test_zero_norm_pullback_does_not_expose_its_masked_quotient():
     def fn(x):
         return torch.linalg.vector_norm(torch.stack((x, x-x)), dim=-1)
 
-    report = analyze(fn, elementary_units=4, adjoint_block_size=2, adjoint_caps=True)
+    report = analyze(fn, elementary_units=4, adjoint_block_size=2)
     assert report["real_reference"]["masked_ratios"]
     _check(report)
     assert report["saved_forward"]["propagated"]["status"] == "conditional_on_saved_forward"
-    assert report["saved_forward"]["capped_transfer"]["status"].endswith("adjoint_caps")
 
 
 def test_masked_quotient_rejects_wrong_or_modified_guard_and_unmasked_uses():

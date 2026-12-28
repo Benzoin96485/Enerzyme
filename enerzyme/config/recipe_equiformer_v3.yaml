@@ -17,7 +17,7 @@ Modelhub:
           schema: 2
           edge_convention: swap
           vectors: false
-          sphere: {lmax: 2, mmax: 2, edge_sign: -1}
+          sphere: {lmax: 2, mmax: 2, edge_sign: 1}
           window_exponent: 5
           window_input: edge_envelope_weight
           blocks:

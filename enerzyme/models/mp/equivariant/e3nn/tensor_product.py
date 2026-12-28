@@ -37,6 +37,10 @@ class TensorProductRescale(torch.nn.Module):
             instructions=instructions, normalization=normalization,
             internal_weights=internal_weights, shared_weights=shared_weights, 
             path_normalization='none')
+        # e3nn serializes its generated kernels even during deepcopy.
+        # Keep scaled Clebsch–Gordan paths tied to the registered tables.
+        from .dispatch import preserve_buffer_keys
+        preserve_buffer_keys(self.tp)
         
         self.init_rescale_bias()
     
@@ -268,6 +272,16 @@ def external_tensor_product(left, right, output, instructions):
     )
 
 
+def shared_tensor_product(left, right, output, instructions):
+    """Internal shared weights and a stamp of the generated bilinear program."""
+    from .dispatch import _shared_signature, preserve_buffer_keys
+
+    tp = o3.TensorProduct(left, right, output, instructions, shared_weights=True, internal_weights=True)
+    if tp.weight_numel and all(i.connection_mode == "uuu" and i.has_weight for i in tp.instructions):
+        tp._shared_program = _shared_signature(tp, getattr(tp, "_compiled_main_left_right", None))
+    return preserve_buffer_keys(tp)
+
+
 class UUUTensorProduct(torch.nn.Module):
     """Channel-coupled (uuu) tensor product (TACE CgtpACE body-order recursion)."""
 
@@ -297,6 +311,10 @@ class UUUTensorProduct(torch.nn.Module):
         self.tp = external_tensor_product(irreps_in1, irreps_in2, actual_out, instructions)
         self.irreps_out = actual_out
         self.weight_numel = self.tp.weight_numel
+        if not self.tp.weight_numel:
+            from ...nn.guards import generated_signature
+
+            self._uuu_program = generated_signature(getattr(self.tp, "_compiled_main_left_right", None))
         if warning:
             warnings.warn(
                 "UUUTensorProduct correlation>=3 uses pure e3nn "

@@ -283,6 +283,44 @@ def test_irreps_projection_group_keeps_output_layout_and_local_choices():
         torch.testing.assert_close(actual, reference, rtol=1e-8, atol=1e-9)
 
 
+def test_reciprocal_recipe_execution_is_measured_and_rechecked():
+    from enerzyme.models.mp.nn.radial_projection import reciprocal_projection_bytes
+
+    spec = recipe("scalar")
+    spec["blocks"]["other"] = deepcopy(spec["blocks"]["filter"])
+    spec["schedule"] = ["filter", "other", "filter"]
+    net, fields = network(spec), batch()
+    fusion.compile_layers(net, policy=FusionPolicy(algebra=True))
+    reference, events = step(net, fields)
+    rule = "reciprocal_projection"
+    candidate, = [e for e in events if rule in e["workload"]["operations"]]
+    ordinary = events[0]
+    assert candidate["workload"]["sites"] == ["rbf:" + rule]
+    assert candidate["workload"]["graph_id"] != ordinary["workload"]["graph_id"]
+    rbf = fields["Ra"].new_empty(len(fields["idx_i"]), 5)
+    workspace = reciprocal_projection_bytes(rbf, 16, bias=True)
+    assert candidate["workspace_bytes"] == workspace
+    profile = dict(measured(candidate), algebra=True, max_variants=2)
+    fusion.compile_layers(net, policy=FusionPolicy(profile))
+    actual, events = step(net, fields)
+    torch.testing.assert_close(actual, reference)
+    assert [e["workload"] for e in events if e["selected"]] == [candidate["workload"]]
+
+    # Preserve shape but replace one edge with a duplicate. The profile
+    # still matches the workload, but the reverse-pair bijection no longer holds.
+    changed = dict(fields, idx_j=fields["idx_j"].clone())
+    changed["idx_j"][0] = changed["idx_j"][1]
+    guarded, events = step(net, changed)
+    assert not any(e["selected"] for e in events)
+    fusion.compile_layers(net, policy=FusionPolicy(profile, workspace_bytes=workspace - 1))
+    _, events = step(net, fields)
+    assert not any(e["selected"] for e in events)
+    fusion.compile_layers(net, policy=FusionPolicy(algebra=False))
+    expected, events = step(net, changed)
+    torch.testing.assert_close(guarded, expected)
+    assert all(rule not in e["workload"]["operations"] for e in events)
+
+
 def test_global_decision_and_atomic_projection_group(monkeypatch):
     spec = recipe("scalar")
     spec["blocks"]["other"] = deepcopy(spec["blocks"]["filter"])

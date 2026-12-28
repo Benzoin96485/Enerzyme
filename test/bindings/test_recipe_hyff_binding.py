@@ -1,5 +1,6 @@
 """HyFF schedules, frame transport and conditional updates on the native parameters."""
 
+from dataclasses import replace
 import json
 
 import pytest
@@ -96,11 +97,30 @@ def test_cartesian_layers_and_export(preset, options):
         _compare(_evaluate(native, batch), _evaluate(exported, batch), pairs)
 
 
-def test_compact_expert_order_in_export():
+def test_compact_expert_order_in_export(monkeypatch):
+    from enerzyme.models.layers import compiled_grad
+
     native, bound = _pair("moderato", atomic_numbers=[8, 6, 1])
     exported, pairs = _export(native, bound)
     batch = sample()
     check_values(native, [(bound, list(zip(native.parameters(), bound.parameters(), strict=True)))], batch)
+    # Older coordinate VJPs need both the expert order and the root graph
+    # selections. Keeping just one forces a new nonzero() inside the VJP.
+    with monkeypatch.context() as local:
+        local.setattr(compiled_grad, "_SEPARATE_NONZERO", True)
+        _, prepared = compiled_grad._prepare_radius_graph(exported, batch)
+        assert prepared.root["element_groups"].keys == ("1", "6", "8")
+        assert {("edge_indices", r, True) for r in (3.5, 6.)} <= prepared.root.keys()
+
+        def rescale(module, args):
+            state, graph = args
+            return state, replace(graph, dist=graph.dist * 2)
+
+        with exported.blocks[0].register_forward_pre_hook(rescale):
+            expected = compiled_grad.native_forces(exported, batch)
+            actual = compiled_grad.compiled_coordinate_vjp(exported, batch, backend="eager")
+            for field in ("E", "Fa"):
+                torch.testing.assert_close(actual[field], expected[field])
     _compare(_evaluate(native, batch), _evaluate(exported, batch), pairs)
     try:
         torch.compiler.reset()

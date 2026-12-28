@@ -12,6 +12,8 @@ import triton
 import triton.language as tl
 from torch.autograd.function import once_differentiable
 
+from ..mp.ops.triton_support import resolve_neg
+
 
 @triton.jit
 def _switch(r, on: tl.constexpr, off: tl.constexpr):
@@ -62,7 +64,9 @@ def _pairs(
         dy = py - tl.load(P + 3 * j + 1, live, 0.0)
         dz = pz - tl.load(P + 3 * j + 2, live, 0.0)
         r2 = dx * dx + dy * dy + dz * dz
-        active = live & (i != j) & (r2 < RC * RC)
+        # Decide membership before rounding distances to the charge dtype.
+        cutoff2 = tl.full((), RC ** 2, r2.dtype)
+        active = live & (i != j) & (r2 < cutoff2)
         r = tl.sqrt(tl.where(active, r2, 1.0)).to(Q.dtype.element_ty)
         qb, ab, cb = (
             tl.load(Q + j, live, 0.0),
@@ -149,10 +153,7 @@ class TauriMolecularPairs(torch.autograd.Function):
             - math.erf(rc / 4.0)
         ) / rc**2
         _pairs[(n, stripes)](
-            pos.contiguous(),
-            q.contiguous(),
-            a.contiguous(),
-            c.contiguous(),
+            *resolve_neg(pos, q, a, c, contiguous=True),
             work,
             n,
             rc,

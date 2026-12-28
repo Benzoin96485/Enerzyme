@@ -326,7 +326,9 @@ class CloudBlock(nn.Module):
 
     def forward(self, state, ctx):
         args = (state.scalar, *state.equi, *state.edge, *ctx.cache["cloud_fixed"])
-        if hasattr(self, "fn"):
+        if hasattr(self, "_live_rows"):
+            result = self._live_rows(self, ctx, *args)
+        elif hasattr(self, "fn"):
             from ..mp.recipe.bind import _fn
 
             result = _fn(self, ctx)(self, *args)

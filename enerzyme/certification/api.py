@@ -6,7 +6,8 @@ from contextlib import contextmanager
 from os import PathLike
 from threading import RLock
 
-from .inputs import load_model, model_digest, molecular_graph, tensor_digest
+from .inputs import (_embedding_graph, _fixed_scope, _load_model, embedding_inputs, load_model as load_model,
+                     model_digest, tensor_digest)
 from .report import CertificationReport
 
 METHOD_OPTIONS = {
@@ -18,18 +19,18 @@ METHOD_OPTIONS = {
              "max_probability", "frame_sampling", "fp64_tolerance", "fp64_mode"),
     "response": ("direction", "step", "seed"),
     "sensitivity": ("rotations", "seed", "resolution"),
-    "rigorous": ("bits", "witness", "search_rotations", "max_response"),
+    "rigorous": ("bits", "witness", "search_rotations", "max_response", "witness_only"),
     "trace": ("split_vjp", "fp64_mode"),
     "vjp": ("bits", "max_reference_bits", "elementary_units", "adjoint_transfer",
-            "adjoint_caps", "adjoint_block_size"),
+            "adjoint_block_size"),
     "roundoff": ("bits", "max_reference_bits", "elementary_units", "split_vjp", "adjoint_transfer",
-                 "adjoint_caps", "adjoint_block_size", "joint_block_size", "compare_device",
+                 "adjoint_block_size", "joint_block_size", "compare_device",
                  "compare_repeats", "compare_fp64", "fp64_mode"),
 }
 METHODS = tuple(METHOD_OPTIONS)
 _BOOLEAN_OPTIONS = {"permutation", "assume_spherical_activation", "gradient_consistency", "verify_rewrites",
-                    "bound_spherical_products", "max_response", "split_vjp", "adjoint_transfer",
-                    "adjoint_caps", "compare_fp64"}
+                    "bound_spherical_products", "max_response", "witness_only", "split_vjp", "adjoint_transfer",
+                    "compare_fp64"}
 _LOCK = RLock()
 
 
@@ -44,6 +45,9 @@ def _validate_options(method, options):
     for key in _BOOLEAN_OPTIONS.intersection(options):
         if type(options[key]) is not bool:
             raise ValueError(f"Expected a boolean for {key}.")
+    if options.get("witness_only") and (options.get("max_response") or
+            (options.get("witness") is None and not options.get("search_rotations"))):
+        raise ValueError("witness_only needs witness seeds or search_rotations and excludes max_response.")
     for key in ("spherical_radius", "frame_min_length"):
         x = options.get(key)
         if x is not None and (type(x) not in (int, float) or not 0 <= x <= sys.float_info.max
@@ -96,12 +100,13 @@ def _precision(bits):
 def _static(model, fields, group, *, assume_spherical_activation=False, permutation=False,
             gradient_consistency=False, verify_rewrites=False, bound_spherical_products=False,
             spherical_radius=None, frame_min_length=None):
-    from ..models.mp.recipe import (analyze_rewrites, analyze_symmetry, proof_obligations,
-                                    require_gradient_consistency, require_rewrites, require_symmetry)
+    from ..models.mp.recipe import (analyze_symmetry, proof_obligations, require_gradient_consistency,
+                                    require_rewrites, require_symmetry, symmetry_obligations)
     from ..models.mp.recipe.symmetry import GROUPS
 
     with _LOCK:
-        report = analyze_symmetry(model, assume_spherical_activation=assume_spherical_activation,
+        report = analyze_symmetry(model, stress="stress" in fields, verify_rewrites=verify_rewrites,
+                                  assume_spherical_activation=assume_spherical_activation,
                                   bound_spherical_products=bound_spherical_products,
                                   spherical_radius=spherical_radius, frame_min_length=frame_min_length)
     actions = GROUPS[group] + (("permutation",) if permutation else ())
@@ -117,10 +122,22 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
         else:
             status = "conditional" if "assumed" in statuses.values() else "certified"
             checks[field] = dict(status=status, actions=statuses, sites=item.get("assumption_sites", []))
+        if item and checks[field]["status"] != "certified":
+            # Keep one live path per distinct premise. A client should
+            # never have to interpret the text of require_symmetry().
+            issues = []
+            for cause in symmetry_obligations(report, output=field):
+                affected = [k for k in actions if k in cause["actions"]]
+                if affected:
+                    issues.append(dict(cause, actions=affected))
+            if issues:
+                checks[field]["issues"] = issues
     derivative = report["derivatives"]
     evidence = dict(gradient_consistency=derivative["gradient_consistency"],
                     derivative_diagnostics=derivative["diagnostics"], continuity=derivative["continuity"],
                     spherical_assumptions=report.get("spherical_activation_assumptions", {}))
+    if "source_branch_risks" in report:
+        evidence["source_branch_risks"] = report["source_branch_risks"]
     if report["outputs"]:
         evidence["obligations"] = [
             item for item in proof_obligations(report, actions=actions)
@@ -133,24 +150,37 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
             bound_spherical_products=bound_spherical_products,
             spherical_quadrature=report.get("spherical_quadrature", {}), frames=report.get("frame_bounds", []),
         )
-    assumptions = list(report["assumptions"])
     if gradient_consistency:
-        assumptions.extend(derivative["assumptions"])
         try:
             require_gradient_consistency(report)
         except ValueError as error:
             checks["gradient_consistency"] = dict(status="undetermined", reason=str(error))
+            groups = {}
+            for issue in derivative["diagnostics"]:
+                key = issue["kind"], issue["operation"], issue["reason"]
+                groups.setdefault(key, dict(issue, occurrences=0))["occurrences"] += 1
+            if groups:
+                checks["gradient_consistency"]["issues"] = list(groups.values())
         else:
             checks["gradient_consistency"] = dict(status="certified")
+    assumptions = list(report["assumptions"])
+    if gradient_consistency:
+        assumptions.extend(derivative["assumptions"])
     if verify_rewrites:
-        proof = evidence["rewrites"] = analyze_rewrites(model)
+        proof = evidence["rewrites"] = report["preservation"]
         try:
             require_rewrites(proof)
         except ValueError as error:
             checks["rewrites"] = dict(status="undetermined", reason=str(error))
+            sites = [{"block": k, "reason": v.get("reason")} for k, v in proof.get("blocks", {}).items()
+                     if v.get("status") != "certified"]
+            if sites:
+                checks["rewrites"]["issues"] = sites
         else:
             checks["rewrites"] = dict(status="certified")
             assumptions.extend(proof.get("assumptions", []))
+            if proof.get("source_transfer"):
+                checks["rewrites"]["layer_transfers"] = sorted(proof["layer_transfers"])
     status = _overall(checks) if report["outputs"] else "unsupported"
     if "unsupported" in report:
         evidence["reason"] = report["unsupported"]
@@ -258,11 +288,11 @@ def _arithmetic(model, data, bits, **options):
 
 
 def _vjp(model, data, *, bits=320, max_reference_bits=None, elementary_units=None,
-         adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None):
-    """Keep posterior caps separate from bounds requiring only the recorded forward values."""
+         adjoint_transfer=False, adjoint_block_size=None):
+    """Bound the executed reverse pass conditional on the saved forward values."""
     report = _arithmetic(model, data, bits, reverse_only=True, max_reference_bits=max_reference_bits,
                          elementary_units=elementary_units, adjoint_transfer=adjoint_transfer,
-                         adjoint_caps=adjoint_caps, adjoint_block_size=adjoint_block_size)
+                         adjoint_block_size=adjoint_block_size)
     observed = report["observed"]["reverse_Fa"]
     check = {"observed": observed}
     saved = report["saved_forward"]
@@ -281,11 +311,11 @@ def _vjp(model, data, *, bits=320, max_reference_bits=None, elementary_units=Non
 
 
 def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp=False,
-              adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None,
+              adjoint_transfer=False, adjoint_block_size=None,
               joint_block_size=None, max_reference_bits=None, compare_device=None, compare_repeats=None,
               compare_fp64=False, fp64_mode="model"):
     report = _arithmetic(model, data, bits, elementary_units=elementary_units, split_vjp=split_vjp,
-                         adjoint_transfer=adjoint_transfer, adjoint_caps=adjoint_caps,
+                         adjoint_transfer=adjoint_transfer,
                          adjoint_block_size=adjoint_block_size, joint_block_size=joint_block_size,
                          max_reference_bits=max_reference_bits, compare_device=compare_device,
                          compare_repeats=compare_repeats, compare_fp64=compare_fp64, fp64_mode=fp64_mode)
@@ -356,12 +386,12 @@ def _response(model, data, fields, *, direction=None, step=None, seed=None):
                    "Replay the finite isolated solver, hold singular interpolation rows fixed, keep the same branch."]
     try:
         target = cpu_source(model)
-        with _fixed_execution(models=(target,)):
-            evidence = measure_force_response(target, data, direction=direction, step=step)
+        with _fixed_execution(models=(target,)) as (digest,):
+            evidence = measure_force_response(target, data, direction=direction, step=step, jacobians=False)
     except (ValueError, NotImplementedError) as error:
         return CertificationReport("response", "unsupported", scope, evidence=dict(reason=str(error)),
                                    assumptions=assumptions)
-    evidence["reference_sha256"] = model_digest(target)
+    evidence["reference_sha256"] = digest
     if direction is not None:
         evidence["slope"].update(direction=direction.tolist(), seed=seed)
     checks = {"E": {"value": evidence["energy"]}} if "E" in fields else {}
@@ -387,7 +417,25 @@ def _graph_metadata(data):
                 graph_sha256=tensor_digest((k, v) for k, v in data.items() if torch.is_tensor(v)))
 
 
-def _metadata(model, data):
+def _loaded_tensors_match(model, digest):
+    expected = getattr(model, "_certification_tensors_sha256", digest)
+    if digest == expected:
+        return True
+    # Keep the full evaluation digest in the report. Recheck the original
+    # weights and buffers separately when the compiler added derived tables.
+    from ..models.mp.precision_tables import evaluation_buffers
+    from ..models.mp.recipe.cubic import FrozenCubic, _SymmetricCubic
+
+    tables = {f"{name}.{key}" for name, layer in model.named_modules()
+              if type(layer) in (FrozenCubic, _SymmetricCubic)
+              for key, _ in layer.named_buffers(recurse=False)}
+    if not tables:
+        return False
+    buffers = [(name, t) for name, t in evaluation_buffers(model) if name not in tables]
+    return tensor_digest([*model.named_parameters(), *buffers]) == expected
+
+
+def _metadata(model, data, checked_digest=None):
     import torch
 
     from ..models.mp.precision_identity import runtime
@@ -407,7 +455,17 @@ def _metadata(model, data):
         meta.update(architecture=model._preset_source[0],
                     block_backend="recipe" if hasattr(model, "block_recipe") else "native",
                     core=type(model).__name__)
-    meta["tensors_sha256"] = model_digest(model)
+    if data is None:
+        digest = model_digest(model, parts=meta)
+    else:
+        digest = (checked_digest or model_digest)(model)
+    meta["tensors_sha256"] = digest
+    # A live module may have been fine-tuned or loaded with a different
+    # state_dict. Its original seed, split IDs and label units no longer apply.
+    if not _loaded_tensors_match(model, digest):
+        meta.pop("fit", None)
+        meta.pop("normalization", None)
+        meta.update(weights="caller supplied (changed since loading)", weights_changed=True)
     if data is not None:
         floats = [v for v in (*model.parameters(), *model.buffers()) if v.is_floating_point()]
         meta.update(force_norm="frobenius", units="model",
@@ -422,14 +480,14 @@ def _metadata(model, data):
 def _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode):
     from torch.nn import Module
 
-    if isinstance(model, (str, PathLike)):
+    if isinstance(model, (str, PathLike, dict)):
         if method == "static" and init_seed is None and checkpoint is None:
             init_seed = 105
-        return load_model(model, checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed,
-                          dtype=dtype, device=device or "cpu", weights=weights, block_backend=block_backend,
-                          test_mode=test_mode)
+        return _load_model(model, checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed,
+                           dtype=dtype, device=device or "cpu", weights=weights, block_backend=block_backend,
+                           test_mode=test_mode)
     if not isinstance(model, Module):
-        raise ValueError("Use a built model, preset name or YAML path.")
+        raise ValueError("Use a built model, preset name, YAML path or definition mapping.")
     if (checkpoint is not None or init_seed is not None or ff_id != "FF01" or block_backend is not None
             or dtype is not None or device is not None or weights != "inference" or test_mode is not False):
         raise ValueError("Choose weights, backend, dtype, device, ff_id and test_mode when loading a preset or file.")
@@ -439,7 +497,7 @@ def _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights
 def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=...,
             tolerance=None, checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device=None,
             weights="inference", block_backend=None, test_mode=False, **options):
-    """Check a built model, preset name, or path to a Modelhub or recipe YAML file.
+    """Check a built model, preset name, or Modelhub or recipe definition (path or mapping).
 
     Static checks inspect the current mode. Numerical methods require eval
     mode and a single graph. The risk method also accepts a list or tuple
@@ -450,6 +508,9 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     and/or Fa to absolute thresholds in model output units. A rigorous
     report without a threshold provides bounds without a pass decision.
     Observables default to E and Fa, except for vjp which only accepts Fa.
+
+    Sampled, risk and trace accept declared per-atom and per-graph embedding
+    scalars. Coordinate derivatives hold these external inputs fixed.
 
     Additional options depend on the method. Static checks accept
     assume_spherical_activation, permutation, gradient_consistency and
@@ -470,15 +531,17 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     to limit effects of the additional dispatch change with eager_trace.
     Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
-    accept bits, witness, search_rotations and max_response. Trace estimates
+    accept bits, witness, search_rotations and max_response. Set witness_only
+    to verify a pair without pursuing an all-rotation upper bound. This can
+    establish a violation and cannot establish compliance. Trace estimates
     FP32 gaps on CPU or CUDA with optional split_vjp. Its default fp64_mode
     is "trace". The eager variant measures the dispatch change separately.
     Shallow ensembles use the maximum member norm. Vjp isolates CPU
     reverse arithmetic at the measured saved operands and reports
     reverse_Fa. It accepts bits, max_reference_bits, elementary_units,
-    adjoint_transfer, adjoint_block_size and adjoint_caps. Roundoff accepts
+    adjoint_transfer and adjoint_block_size. Roundoff accepts
     bits, max_reference_bits, elementary_units, split_vjp, adjoint_transfer, adjoint_block_size,
-    joint_block_size, adjoint_caps, compare_fp64, compare_device and compare_repeats. See the certification guide for
+    joint_block_size, compare_fp64, compare_device and compare_repeats. See the certification guide for
     assumptions and supported source programs.
     """
     _validate_options(method, options)
@@ -488,7 +551,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
                      tolerance=tolerance, **options)
 
 
-def _evaluate(model, data, method, control, /, *, loading=None, symmetry="SO(3)", observables=...,
+def _evaluate(model, data, method, control, /, *, loading=None, checked_digest=None, symmetry="SO(3)", observables=...,
               tolerance=None, **options):
     """Validate the request before reading a checkpoint or running a loaded model."""
     import torch
@@ -505,8 +568,9 @@ def _evaluate(model, data, method, control, /, *, loading=None, symmetry="SO(3)"
         fields = (observables,) if isinstance(observables, str) else tuple(observables)
     except TypeError:
         raise ValueError("Select E, Fa or both.") from None
-    if not fields or any(k not in ("E", "Fa") for k in fields) or len(set(fields)) != len(fields):
-        raise ValueError("Select E, Fa or both.")
+    supported = ("E", "Fa", "stress") if method == "static" else ("E", "Fa")
+    if not fields or any(k not in supported for k in fields) or len(set(fields)) != len(fields):
+        raise ValueError("Select distinct observables from " + ", ".join(supported) + ".")
     if method == "vjp" and fields != ("Fa",):
         raise ValueError("The vjp method evaluates only reverse arithmetic for Fa.")
     limits = _tolerances(fields, tolerance)
@@ -522,11 +586,14 @@ def _evaluate(model, data, method, control, /, *, loading=None, symmetry="SO(3)"
     else:
         if any(m.training for m in model.modules()) or torch.is_inference_mode_enabled():
             raise ValueError("Use model.eval() outside inference_mode for numerical checks.")
+        scalars = embedding_inputs(model)
+        if scalars and method not in ("sampled", "risk", "trace"):
+            raise ValueError("Use sampled, risk or trace for fixed scalar embedding inputs.")
         if method == "risk" and isinstance(data, (list, tuple)):
-            data = tuple(molecular_graph(g) for g in data)
+            data = tuple(_embedding_graph(g, scalars, index=i) for i, g in enumerate(data))
         else:
-            data = molecular_graph(data)
-        meta = _metadata(model, data)
+            data = _embedding_graph(data, scalars)
+        meta = _metadata(model, data, checked_digest)
         with torch.enable_grad():
             if method == "sampled":
                 report = _sampled(model, data, fields, limits, group=symmetry, **options)
@@ -545,6 +612,9 @@ def _evaluate(model, data, method, control, /, *, loading=None, symmetry="SO(3)"
             else:
                 from .orbit import rigorous
                 report = rigorous(model, data, fields, limits, **options)
+        if scalars:
+            meta["embedding_inputs"] = scalars
+            report.scope = report.scope.rstrip(".") + "." + _fixed_scope(scalars)
         if options.get("reference") is not None:
             ref = options["reference"]
             meta["reference_sha256"] = model_digest(ref)

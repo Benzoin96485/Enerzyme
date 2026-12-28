@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from torch.fx.experimental.symbolic_shapes import statically_known_true
+from ..nn.guards import statically_known_true
 
 from ..basis.radial import ExpNormalBasis
 from ..ops import scatter_mean, scatter_sum
@@ -83,9 +83,10 @@ def _residual(base, update, atoms):
     return base + update
 
 
-def emit(graph, kind, inputs, index, n, centers=None):
+def emit(graph, kind, inputs, index, n, centers=None, count=None):
     if kind == "fragment_mean":
-        count = None if centers is None else graph.call_method("size", (centers, 0))
+        if centers is not None:
+            count = graph.call_method("size", (centers, 0))
         return graph.call_function(scatter_mean, (*inputs, index, count))
     if kind == "sum_fragment_edges":
         return graph.call_function(scatter_sum, (*inputs, index, n))
@@ -124,7 +125,9 @@ def prepare(ctx, options):
     positions = ctx.inputs["Ra"].to(ctx.rbf.dtype)
     args = _args(options, positions, ctx.inputs.get("Za"), ctx.batch, ctx.inputs.get("cluster_ids"))
     if ctx.num_nodes:
-        ids, atoms, groups, distance, direction = fragment_geometry(*args, ctx.cache.get("lsrm_fragment_indices"))
+        ids, atoms, groups, distance, direction = fragment_geometry(
+            *args, ctx.cache.get("lsrm_fragment_indices"), ctx.cache.get("lsrm_fragment_count"),
+        )
     else:
         ids = atoms = groups = ctx.receiver.new_empty(0)
         distance = positions.new_empty(0)

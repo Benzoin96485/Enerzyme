@@ -4,6 +4,7 @@ import math
 import torch
 from torch.autograd.function import once_differentiable
 
+from ...mp.backend_precision import full_precision_matmul
 from ...mp.nn.md_kernels import md_cuda_enabled
 from ..geometry import radial_distance
 from ..molecular_blocks import molecular_block_rows
@@ -14,7 +15,7 @@ def _matmul(left, right):
     dtype = torch.promote_types(left.dtype, right.dtype)
     # These contractions replace explicit elementwise FP32 products. Reduced
     # precision matmul would also change the coordination-dependent forces.
-    if dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest":
+    if dtype == torch.float32 and not full_precision_matmul():
         return (left.double() @ right.double()).float()
     return left.to(dtype) @ right.to(dtype)
 
@@ -210,7 +211,7 @@ def molecular_d4_energy(layer, positions, numbers, charges, parameters):
     species = torch.unique(numbers)
     ntypes = len(species)
     width = ntypes * zeta.size(-1)
-    table = layer.refc6[species[:, None], species].transpose(1, 2).reshape(width, width)
+    table = layer._refresh_refc6()[species[:, None], species].transpose(1, 2).reshape(width, width)
     same_element = numbers[:, None] == species
     basis = (zeta[:, :, None, :] * same_element[:, None, :, None]).reshape(len(numbers), -1, width)
     projected = _matmul(basis, table)

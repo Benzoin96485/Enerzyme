@@ -1,7 +1,6 @@
 """HyFF V1 and Flash. All rank-two channels use five orthonormal STF coordinates."""
 
 import math
-from dataclasses import replace
 
 import torch
 from torch import nn
@@ -44,7 +43,7 @@ class CartesianInput(FieldEmbed):
         if self.chem is not None:
             p = self.chem(inputs["element_embedding"])
             rbf = torch.cat((rbf, gather(p, ctx.sender) + gather(p, ctx.receiver)), -1)
-        graph = replace(ctx, rbf=rbf, cache={})
+        graph = ctx.with_rbf(rbf)
         for radius, indices in inputs.get("_layer_indices", {}).items():
             graph.cache[("edge_indices", radius, True)] = indices
         return BlockState(s, edge=graph, aux={"groups": groups, "stf": self.stf.to(s)})

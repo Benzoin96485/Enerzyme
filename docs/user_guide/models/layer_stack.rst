@@ -159,6 +159,43 @@ Layer ordering matters
 7. Optional ensemble statistics
 8. Analytic forces via autograd (:code:`Force`)
 
+Predicting an energy with a fixed reference
+---------------------------------------------
+
+``EnergyReduce`` accepts two optional constants. For a learned atomic
+output :math:`e_i` (``Ea``), other atomic contributions :math:`u_{ki}`
+(fields such as ``E_zbl_a``), and a structure :math:`b`, it returns
+
+.. math::
+
+   \tilde e_i = s e_i + \sum_k u_{ki},\qquad
+   E_b = m + \sum_{i\in b}\tilde e_i,\qquad
+   F_j = -\nabla_{R_j} E_b.
+
+The returned ``Ea`` contains :math:`\tilde e_i`. The scale :math:`s`
+(``atomic_scale``) applies only to the incoming ``Ea``. The offset
+:math:`m` (``molecular_shift``) is added once per structure and output
+channel. It leaves forces unchanged. A nonzero offset breaks additivity
+when two independent structures are represented as one. Reserve it for
+weights fitted with that convention. Use ``AtomicAffine`` for reference
+energies per element.
+
+.. code-block:: yaml
+
+   - name: EnergyReduce
+     params:
+         atomic_scale: 5.807830333709717
+         molecular_shift: -406737.53125
+   - name: Force
+
+These constants reproduce the published TorchMD-ET aspirin convention.
+Omitting both preserves the original sum and checkpoint layout. Explicit
+constants are fixed scalar buffers. With ``accumulation_precision: float64``
+the reduction also evaluates the scaling and shift in double precision
+before casting the result. A large offset can still hide a small residual
+on the final cast. If the layer already produces the target units, leave
+the assessment scale and shift at their defaults.
+
 Shared :code:`build_params`
 ---------------------------
 
@@ -262,6 +299,17 @@ the Core require independent checks.
 Shared :code:`so3` primitives provide component-normalized
 grids, :code:`mmax < lmax` rotate-back rescale, and EquiformerV3 additions
 (merged LN, SwiGLU-S², :code:`PolynomialEnvelope` / :code:`GraphSoftmax`).
+
+**EquiformerV3 checkpoint compatibility.** The default ``edge_sign: 1``
+uses the displacement from the target to the source image, matching the
+`published periodic graph <https://github.com/atomicarchitects/equiformer_v3/blob/a7300c58df683dc99cb48027d5bfd4c887486c48/src/fairchem/core/common/utils.py#L586-L594>`__.
+Earlier Enerzyme configurations reversed that vector a second time after
+swapping endpoints. The sign affects predictions and is absent from the
+weight tensors. For a model trained with the earlier Enerzyme default,
+set ``edge_sign: -1`` in the named Core's ``params`` for either block backend.
+For a standalone recipe, retain ``sphere.edge_sign: -1`` in its definition.
+Keep the edge indices, image offsets and checkpoint tensors unchanged.
+
 E2Former additionally ports Wigner-6j tensor products under
 :code:`enerzyme/models/e2former/` and reuses EquiformerV2's S² FFN inside its
 transformer blocks. E2Former-V2 keeps the same package and Core class, switching
@@ -316,6 +364,31 @@ Allegro
 -------
 
 With :code:`architecture: allegro`, pre-core layers are :code:`RangeSeparation`, :code:`BesselRBF` (``flavor: nequip``), and :code:`PairChemicalRadial`. The pair layer embeds the center species and the neighbor species separately and multiplies them by a linear map of the Bessel basis. The Core returns per-edge :code:`edge_feature`. Energy uses :code:`EdgeReadout` (``head_type: variance_preserving``, output ``Eij``) → :code:`EdgeEnergyReduce` (center-atom sum, ``sqrt(avg_num_neighbors)`` and optional ``sqrt(2)``) → :code:`AtomicAffine` → :code:`EnergyReduce` → :code:`Force`. Set :code:`avg_num_neighbors` on :code:`build_params` so the Core and the edge sum share it. Optional Core :code:`preset` is ``tutorial``. Example: :code:`enerzyme/config/allegro_layers_example.yaml`.
+
+Fixed short-range repulsion
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For the LAMMPS metal ZBL screen used by Allegro-OAM-S 0.2, insert this
+layer after ``AtomicAffine`` and before ``EnergyReduce``. It works with other
+directed pair models too. Include both directions and nonzero periodic
+self-images. Exclude zero-distance pairs.
+
+.. code-block:: yaml
+
+   - name: StandardZBLRepulsionEnergy
+     params:
+       flavor: lammps_metal
+       cutoff_sr: 5.0
+       envelope_p: 8
+
+Use Å and eV. This flavor fixes the Coulomb constant independently of
+``Bohr_in_R`` and ``Hartree_in_E``. The graph radius must cover the chosen
+cutoff :math:`R` (``cutoff_sr``). To match OAM-S, set the Bessel layer's
+``polynomial_p`` to 8 and use ``order: scale_then_shift`` in ``AtomicAffine``.
+The learned scale applies only to the neural energy. See
+:ref:`the ZBL equation <eq-layer-energy>` for the fixed coefficients.
+
+The default ``flavor: orb`` uses the sum of covalent radii for its cutoff.
 
 EquFlashV2
 ----------
@@ -415,6 +488,37 @@ The reusable :code:`EquivariantScalar` layer reads :code:`atom_feature` and
 width and the second emits :code:`Ea`, with an optional
 :code:`shallow_ensemble_size` axis. Follow it with :code:`EnergyReduce` and
 :code:`Force`. Add any species reference energies separately.
+
+Use this head after a Core that returns both degree-one and degree-two
+features. This example reproduces the structure of the Microsoft ViSNet
+scalar head. For TorchMD-ET omit ``include_l2``.
+
+.. code-block:: yaml
+
+   - name: EquivariantScalar
+     params:
+       include_l2: true
+       keep_terminal_gate: true
+   - name: EnergyReduce
+   - name: Force
+
+For each atom stack the three vector rows and, if requested, the five
+degree-two rows into :math:`V`. Both blocks must have the same channel
+width as the scalar :math:`s`. Each gate acts by
+
+.. math::
+
+   n_c &= \left\|(VW_n)_{:c}\right\|_2, \qquad
+   (s',g) = \operatorname{MLP}([s,n]),\\
+   V'_{:c} &= g_c (VW_v)_{:c} .
+
+The first gate applies SiLU to :math:`s'`. The second emits the scalar
+energy. Both :math:`W` maps have no bias. Rotating either angular block
+preserves :math:`n`. The default drops the final vector output. Use
+``keep_terminal_gate`` when importing weights that carry its projection
+and gate. Their contribution :math:`0\sum_{m,c} V'_{mc}` keeps zero
+derivatives connected to those parameters, which matters for optimizers
+with weight decay. The switches default to false.
 
 With :code:`architecture: freecg` (aliases :code:`free-cg` and :code:`free_cg`), the pre-core layers are the same :code:`ExpNormalSmearing` and :code:`RandomAtomEmbedding`. The preset uses the ViSNet embedding and keeps ``lmax: 2``. ``num_groups: 8`` splits the 256 channels into groups before the sparse ``1o`` / ``2e`` product. ``shuffle_scale: 1.5`` rolls channels forward by ``1.5 * F / G``. ``attention_enhancer: linear`` is the released head projection; ``max`` is the channel maximum in Eq. 8. Energy still uses :code:`SimpleReadout` (``head_type: two_layer``, ``pyramidal: true``) → :code:`EnergyReduce` → :code:`Force`. The Cartesian ``l = 1`` slice stays in :code:`atom_vector_feature`, so :code:`EquivariantDipole` and :code:`EquivariantPolarizability` apply. Example: :code:`enerzyme/config/freecg_layers_example.yaml`.
 

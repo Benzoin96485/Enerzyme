@@ -1,4 +1,4 @@
-"""Fixed-shape CUDA Graph execution of moving cloud potentials."""
+"""Frozen cloud interactions with changing or captured pair domains."""
 
 import copy
 from contextlib import ExitStack
@@ -10,6 +10,59 @@ from ..mp.replay import EnergyForceReplay
 from ..mp.nn.guards import can_inline
 from ..mp.ops.sites import split_support
 from . import CloudCore, CloudLiftLayer
+
+
+def _lower(block, program, pairs=None, *, triton):
+    from ..mp.recipe.clouds import lower_clouds
+    from .kernels import CloudLowering
+
+    if not hasattr(block, "fn") or block.fn.code != lower_clouds(program).code:
+        raise ValueError("TUCIP kernels require a live, unmodified recipe graph")
+    return lower_clouds(program, fixed=CloudLowering(block, pairs, triton=triton))
+
+
+def _on_pairs(fn, block, subset, x, v, q, mu, sigma, w, b, mu0, movable, r0, *, rows=None):
+    # The subset is the entire domain inside the lowered block. Restore both
+    # edge memories once, keeping their input derivatives across dormant steps.
+    a, c = w, b
+    if subset.active is not None:
+        a, c, r0 = (t.index_select(0, subset.active) for t in (w, b, r0))
+    args = (x, v, q, mu, sigma, a, c, subset._replace(active=None), mu0, movable, r0)
+    if rows is not None:
+        out = fn(rows, block, *args)
+    else:
+        out = block.eager(*args) if fn is None else fn(block, *args)
+    return (*out[:5], subset.restore(w, out[5]), subset.restore(b, out[6]))
+
+
+class _LiveInteraction(torch.nn.Module):
+    """Reuse frozen projections and scalar coefficients across fresh pair lists."""
+
+    def __init__(self, block, program, triton, compact):
+        super().__init__()
+        pairs = [op for op in program.ops if op.kind == "cloud_pairs"]
+        if len(pairs) != 1 or (compact and (pairs[0].literal is not True or block.dropout)):
+            raise ValueError("missing a common pair domain or a C3 support rule")
+        self.triton = triton
+        self.compact = compact
+        self.fn = _lower(block, program, triton=triton)
+
+    def forward(self, block, ctx, x, v, q, mu, sigma, w, b, graph, mu0, movable, r0):
+        from ..mp.recipe.fixed import _runtime_rows
+
+        if graph.active is not None:
+            raise ValueError("expected unfiltered cloud candidates")
+        if self.compact:
+            with torch.no_grad():
+                d2 = graph.displacement(mu).square().sum(-1)
+                subset = graph.subset(torch.where(d2 < (block.r_max + 1e-4)**2)[0])
+            rows = _runtime_rows(block, ctx, subset=subset, triton=self.triton)
+        else:
+            subset = graph
+            rows = _runtime_rows(block, ctx, triton=self.triton)
+        if not subset.i.numel():
+            return block.fn(block, x, v, q, mu, sigma, w, b, graph, mu0, movable, r0)
+        return _on_pairs(self.fn, block, subset, x, v, q, mu, sigma, w, b, mu0, movable, r0, rows=rows)
 
 
 class _FixedInteraction(torch.nn.Module):
@@ -25,22 +78,14 @@ class _FixedInteraction(torch.nn.Module):
             self.subset, self.omitted = split_support(
                 graph, trajectory, self.cutoff + margin
             )
-        # The compact graph is the entire domain inside the block. Restore
-        # only once at its outer boundary, using the original row indices.
-        self.graph = self.subset._replace(active=None)
-        if program is not None and self.graph.i.numel():
-            from ..mp.recipe.clouds import lower_clouds
-            from .kernels import CloudLowering
-
-            if not hasattr(block, "fn") or block.fn.code != lower_clouds(program).code:
-                raise ValueError(
-                    "TUCIP kernels require a live, unmodified recipe graph"
-                )
-            self.fn = lower_clouds(
-                program, fixed=CloudLowering(block, self.graph, triton=True)
-            )
+        if program is not None and self.subset.i.numel():
+            self.fn = _lower(block, program, self.subset, triton=True)
         else:
             self.fn = getattr(block, "fn", None)
+
+    @property
+    def graph(self):
+        return self.subset._replace(active=None)
 
     def forward(self, block, x, v, q, mu, sigma, w, b, graph, mu0, movable, r0):
         rows = self.subset.active
@@ -48,16 +93,7 @@ class _FixedInteraction(torch.nn.Module):
             with torch.no_grad():
                 d2 = self.omitted.displacement(mu).square().sum(-1)
                 self.expired.logical_or_((d2 < self.cutoff**2).any())
-            we, be, r0 = (t.index_select(0, rows) for t in (w, b, r0))
-        else:
-            we, be = w, b
-        args = (x, v, q, mu, sigma, we, be, self.graph, mu0, movable, r0)
-        out = block.eager(*args) if self.fn is None else self.fn(block, *args)
-        return (
-            *out[:5],
-            self.subset.restore(w, out[5]),
-            self.subset.restore(b, out[6]),
-        )
+        return _on_pairs(self.fn, block, self.subset, x, v, q, mu, sigma, w, b, mu0, movable, r0)
 
 
 class MolecularReplay(EnergyForceReplay):
@@ -84,6 +120,10 @@ class MolecularReplay(EnergyForceReplay):
             not can_inline(m) for m in model.blocks.modules()
         ):
             raise ValueError("Replay specialization requires uninstrumented blocks")
+        from ..mp.recipe.clouds import support_mismatch
+
+        if mismatch := support_mismatch(model, getattr(model, "recipe_spec", None), compact=pair_skin is not None):
+            raise ValueError(f"Unverified cloud support at {mismatch}")
         pos = batch["Ra"]
         if pos.dtype not in (torch.float32, torch.float64) or not pos.is_cuda:
             raise ValueError("expected float32 or float64 CUDA positions")

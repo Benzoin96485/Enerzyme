@@ -186,7 +186,7 @@ def alignn_update(layer, state, ctx, line=None):
         if not src.numel() or _instrumented(layer.node_update, layer.edge_update):
             return None
         extra += (state.equi,)
-        args.update(incoming=src, outgoing=dst, ne=ctx.num_edges)
+        args = dict(incoming=src, outgoing=dst, ne=ctx.num_edges)
     atom, bond, *angle = _fn(layer, ctx)(layer, extra=extra, i=ctx.receiver, j=ctx.sender, n=ctx.num_nodes, **args)
     return BlockState(scalar=atom, edge=bond, equi=angle[0] if angle else None)
 

@@ -7,6 +7,10 @@ below assumes a differentiable invariant energy. The implemented
 backward pass needs a separate check. A model can satisfy one
 property and fail the other.
 
+These derivative checks keep the graph fixed. Its changing membership
+requires a separate :doc:`boundary check <recipe_continuity_sources>`.
+:doc:`recipe_assessment` reports the two results independently.
+
 Why the gradient transforms correctly
 ----------------------------------------
 

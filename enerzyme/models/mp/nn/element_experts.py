@@ -13,6 +13,12 @@ class ElementGroups(NamedTuple):
     order: torch.Tensor
     inverse: torch.Tensor
 
+    force_cache_key = "element_groups"
+
+    def with_species(self, species):
+        """Remap only the expert IDs. Keep the atom order and split sizes."""
+        return ElementGroups(species, self.sizes, self.order, self.inverse)
+
     def apply(self, graph):
         """Install the discrete routing plan prepared outside the coordinate VJP."""
         graph.cache["element_groups"] = self
@@ -24,6 +30,8 @@ class NumberedGroups(NamedTuple):
     keys: tuple[str, ...]
     groups: ElementGroups
 
+    force_cache_key = ElementGroups.force_cache_key
+
     def apply(self, graph):
         graph.cache["element_groups"] = self
 
@@ -31,7 +39,7 @@ class NumberedGroups(NamedTuple):
         # Tensor banks index species 1..max_Za at rows 0..max_Za-1.
         if self.keys and self.keys[0] == "0":
             raise ValueError("Element absent from the configured atomic_numbers")
-        return self.groups._replace(species=self.groups.species - 1)
+        return self.groups.with_species(self.groups.species - 1)
 
 
 def element_groups(z, *, numbered=False):

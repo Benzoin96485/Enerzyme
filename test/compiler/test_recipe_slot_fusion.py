@@ -55,7 +55,10 @@ def test_measured_replay_preserves_forces_and_training(name, site, device):
     mols[0]["Q"], mols[1]["S"] = 1.0, 2.0
     data = {k: v.to(device) if torch.is_tensor(v) else v for k, v in make_batch(mols).items()}
     assert all(RULE not in c["operations"] for c in explain_rewrites(net)["candidates"])
-    compile_layers(net, policy=FusionPolicy(algebra=True, max_variants=8))
+    # Leave room for the two lowered CPU basis schedules as well as
+    # the individual seed rewrite, following the all-sites candidate.
+    limit = 10 if name == "tensornet2" and device == "cpu" else 8
+    compile_layers(net, policy=FusionPolicy(algebra=True, max_variants=limit))
     expected, selected, rows = _step(net, data)
     assert not selected
     sites = [f"{site}:{RULE}"]
@@ -63,7 +66,7 @@ def test_measured_replay_preserves_forces_and_training(name, site, device):
         sites.append("moments.sum1:packed_moment_sum")
     event = next(r for r in rows if r["workload"].get("sites") == sites)
     synthetic = dict(event, verified=True, plain_ms=[2.0] * 3, candidate_ms=[1.0] * 3, first_ms=1.0)
-    profile = dict(format=FORMAT, records=[synthetic], algebra=True, max_variants=8)
+    profile = dict(format=FORMAT, records=[synthetic], algebra=True, max_variants=limit)
     policy = FusionPolicy(profile)
     compile_layers(net, policy=policy)
     actual, selected, _ = _step(net, data)

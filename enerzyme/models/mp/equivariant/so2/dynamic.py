@@ -111,7 +111,7 @@ class DynamicRadialDegreeMixer(nn.Module):
         kernel_flat = radial_m0.reshape(x_local.shape[0], self.input_dim) @ self.weight
 
         if self.mode == "degree" or basis_applied:
-            kernel = self._scatter_degree_kernel(kernel_flat)
+            kernel = self._scatter_kernel(kernel_flat)
             return torch.matmul(kernel, x_local)
 
         if self.rank > 0:
@@ -123,55 +123,20 @@ class DynamicRadialDegreeMixer(nn.Module):
         compact = kernel_flat.reshape(
             x_local.shape[0], self.degree_kernel_size, self.channels
         )
-        kernel = self._scatter_channel_kernel(compact)
+        kernel = self._scatter_kernel(compact)
         return (kernel * x_local[:, None, :, :]).sum(dim=2)
 
-    def _scatter_degree_kernel(self, compact: Tensor) -> Tensor:
-        n_edge = compact.shape[0]
-        source = compact.index_select(1, self.kernel_compact_index)
-        dense = torch.zeros(
-            self.reduced_dim * self.reduced_dim,
-            n_edge,
-            dtype=compact.dtype,
-            device=compact.device,
-        )
-        dense.index_add_(0, self.kernel_dense_index, source.transpose(0, 1))
-        return dense.transpose(0, 1).reshape(
-            n_edge, self.reduced_dim, self.reduced_dim
-        )
-
-    def _scatter_rank_kernel(self, compact: Tensor) -> Tensor:
-        n_edge = compact.shape[0]
-        source = compact.index_select(1, self.kernel_compact_index)
-        dense = torch.zeros(
-            self.reduced_dim * self.reduced_dim,
-            n_edge,
-            self.rank,
-            dtype=compact.dtype,
-            device=compact.device,
-        )
-        dense.index_add_(0, self.kernel_dense_index, source.permute(1, 0, 2))
-        return dense.permute(1, 0, 2).reshape(
-            n_edge, self.reduced_dim, self.reduced_dim, self.rank
-        )
-
-    def _scatter_channel_kernel(self, compact: Tensor) -> Tensor:
-        n_edge = compact.shape[0]
-        source = compact.index_select(1, self.kernel_compact_index)
-        dense = torch.zeros(
-            self.reduced_dim * self.reduced_dim,
-            n_edge,
-            self.channels,
-            dtype=compact.dtype,
-            device=compact.device,
-        )
-        dense.index_add_(0, self.kernel_dense_index, source.permute(1, 0, 2))
-        return dense.permute(1, 0, 2).reshape(
-            n_edge, self.reduced_dim, self.reduced_dim, self.channels
-        )
+    def _scatter_kernel(self, compact: Tensor) -> Tensor:
+        """Expand the two degree axes, preserving any rank or channel axis."""
+        source = compact.index_select(1, self.kernel_compact_index).transpose(0, 1)
+        d = self.reduced_dim
+        dense = compact.new_zeros((d * d,) + source.shape[1:])
+        dense.index_add_(0, self.kernel_dense_index, source)
+        # Split the static degree axis before moving the symbolic edge count.
+        return dense.unflatten(0, (d, d)).movedim(2, 0)
 
     def _mix_rank_compact(self, compact: Tensor, x_local: Tensor) -> Tensor:
-        kernel = self._scatter_rank_kernel(compact)
+        kernel = self._scatter_kernel(compact)
         kernel_or = kernel.permute(0, 1, 3, 2).reshape(
             x_local.shape[0], self.reduced_dim * self.rank, self.reduced_dim
         )

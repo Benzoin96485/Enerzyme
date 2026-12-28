@@ -8,6 +8,7 @@ from torch.nn.functional import linear
 from torch.nn.modules import module as nn_module
 from torch.utils.checkpoint import checkpoint
 
+from ..mp.backend_precision import full_precision_matmul
 from ..mp.graph import receiver_csr
 from ..mp.nn.md_kernels import md_cuda_enabled
 
@@ -22,7 +23,7 @@ def grouped_md_enabled(ctx):
             and ctx.vec is not None and md_cuda_enabled(ctx.vec)
             and not (nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks
                      or nn_module._global_backward_hooks or nn_module._global_backward_pre_hooks)
-            and (ctx.vec.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest")
+            and (ctx.vec.dtype != torch.float32 or full_precision_matmul())
             # A zero-length incident edge has no unit vector. Preserve the
             # explicit atan2 convention (and its singular derivative) there.
             and not (ctx.vec == 0).all(dim=-1).any())

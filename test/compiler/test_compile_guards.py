@@ -91,6 +91,60 @@ def test_float64_cuda_forces_compile_without_mix_order_reductions():
             assert config.triton.mix_order_reduction == default
 
 
+def test_compiled_dropout_preserves_unused_draw_and_rng_after_backward():
+    from enerzyme.models.mp.nn.drop import NativeDropout
+
+    dropout = NativeDropout(0.5)
+    edge = torch.ones(32, 12, requires_grad=True)
+    node = torch.ones(9, 12, requires_grad=True)
+
+    def update(edge, node):
+        dropout(edge)
+        return dropout(node).square()
+
+    def step(run):
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(22)
+            out = run(edge, node)
+            rng = torch.get_rng_state()
+            gradients = torch.autograd.grad(out.sum(), (edge, node), allow_unused=True)
+            assert torch.equal(torch.get_rng_state(), rng)
+            return out, gradients, rng
+
+    expected = step(update)
+    actual = step(torch.compile(update, backend="aot_eager", fullgraph=True))
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+def test_compiled_dropout_respects_checkpoint_replay_and_deterministic_limits():
+    from torch.utils.checkpoint import checkpoint
+    from enerzyme.models.mp.nn.drop import NativeDropout
+
+    d = NativeDropout(.3)
+    drop_all, keep_all = NativeDropout(1.), NativeDropout(0.)
+
+    def body(x):
+        return d(x.sin()) * d(x.cos())
+
+    def update(x):
+        d(x[:2])  # An unused draw outside the checkpoint remains ordered.
+        return drop_all(x) + checkpoint(body, x, use_reentrant=False) + d(keep_all(x))
+
+    def step(run):
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(7)
+            x = torch.linspace(.1, 2., 80, dtype=torch.double).reshape(10, 8).requires_grad_()
+            y = run(x)
+            state = torch.get_rng_state()
+            grad, = torch.autograd.grad(y.sum(), x)
+            assert torch.equal(torch.get_rng_state(), state)
+            return y, grad, state
+
+    expected = step(update)
+    actual = step(torch.compile(update, backend="aot_eager", fullgraph=True))
+    torch.testing.assert_close(actual, expected)
+
+
 def test_preserve_dropout_order_only_for_stochastic_force_training():
     from types import SimpleNamespace
     from torch._inductor import config

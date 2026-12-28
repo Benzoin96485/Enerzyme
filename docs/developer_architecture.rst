@@ -45,11 +45,12 @@ implementations, including controls that activate the affected paths.
 The EquFlashV2 preset and recipe select the copy-major order explicitly. In a
 seeded FP64 check, rotating the same ten atoms changed the historical
 model's energy by up to 0.00937. With both gates in copy-major order the
-maximum difference was below 9 × 10⁻¹². Both recipe layouts reproduce
-their corresponding native outputs and derivatives. Keep the layout
-with the weights when comparing checkpoints. See
-:file:`test/fixtures/validation/recipe_so2_flash.json` for the rotation,
-reflection and force checks.
+maximum difference was below 9 × 10⁻¹². The two layouts in
+:file:`test/fixtures/validation/recipe_so2_flash.json` describe a
+historical comparison. The current native and recipe models use
+copy-major order only. Follow the
+:doc:`GGNN weight conversion <user_guide/models/recipe_public_variants>`
+to repack a published checkpoint before comparing forces.
 
 The paired GPU measurements in :code:`test/fixtures/bench_gpu/` cover the
 three acceptance systems in both precisions. Run
@@ -132,6 +133,13 @@ original :code:`ForceLayer` whenever that layer has hooks. Use ordinary
 after the first call. When a forward hook changes a layer inside the ordinary
 energy/force training graph, the next call uses the current hooks. This also
 applies when removing a hook from a running model.
+
+If you first trace a strict graph and later plan to change module hooks,
+set :code:`skip_nnmodule_hook_guards=False` in the initial
+:code:`torch._dynamo.config.patch` where available. On PyTorch 2.5.1 and
+2.13.0, a later ordinary compile of the same model and backend can reuse
+the strict graph and miss newly installed hooks. Use ordinary compilation
+from the beginning for hooks that change force inputs.
 
 On CPU, ordinary Inductor compiles the CACE and GRACE force calculations with
 scalar C++ kernels. This preserves their coordinate and parameter derivatives
@@ -533,12 +541,37 @@ recipes and eight native pipelines on CPU Inductor. It covers both
 precisions, training with a force loss and inference with two subsequent
 energy derivatives. The only native control in these 40 checks is DPA4
 FP64 force training, which retains its mixed-precision normalization.
-The DPA4C checks excite initially zero matrices. Use ordinary
-``torch.compile`` when all edges might disappear at the radius filter.
-It prepares the discrete selection before tracing the coordinate VJP.
-With ``fullgraph=True`` and a symbolic edge count, an empty reduction can
-materialize zero gradients for otherwise unused weights, affecting optimizers
-that apply weight decay.
+The DPA4C checks excite initially zero matrices.
+
+Use ordinary ``torch.compile`` for force training if the radius filter may
+remove the last neighbor. A graph can still contain self pairs while the
+neighbor embedding or ``sum_other_receiver`` has no messages. Ordinary
+compilation checks the selected rows before the coordinate VJP and uses
+native autograd for such batches. This keeps unused gradients at ``None``.
+A symbolic ``fullgraph=True`` trace can turn them into zero tensors and
+allow AdamW to change those weights. The guarded reductions reject such
+batches during strict training.
+
+On PyTorch 2.5.1 and 2.13.0, compiling the same function again with the
+same backend can reuse the strict trace. If switching to ordinary
+compilation in the same process, call ``torch.compiler.reset()`` first.
+This also clears the compiler cache for other models in the process.
+
+The compiler keeps only discrete row numbers and fragment counts across
+the coordinate VJP boundary. Atom positions, distances, relative vectors
+and learned features remain live. In tiled PENNe each expert sees row
+numbers relative to its tile after cutoff filtering. The ordinary
+training loop can checkpoint a tile. Inside a functional VJP the saved
+tensor hooks needed for checkpointing are unavailable, so measure memory
+again for the compiled path.
+
+On PyTorch 2.5, CPU Inductor training with stochastic force updates uses
+scalar code generation and disables loop fusion where the backward can
+otherwise split a length-two loop into length-four tiles or request a
+vectorized strided atomic store. The options must reach the backend
+that compiles the weight backward after the original call returns.
+An explicit custom backend owns its lowering options. The MatterSim
+and ViSNet-LSRM tests show how to pass them to the compiler.
 
 DPA3 CPU force training and PENNe CPU force training and inference use
 ``cpp.max_horizontal_fusion_size=1`` and ``max_fusion_size=1`` during
@@ -604,6 +637,24 @@ independently of Dynamo's cache state. All eight presets using dual
 dispatch matched ordinary autograd on CPU and a Tesla V100. The largest
 absolute difference in an FP64 force-loss gradient was 4.1e-14.
 See :file:`test/fixtures/validation/recipe_so2_flash.json`.
+
+The same dispatcher recognizes a complete partition of an e3nn linear
+map's input and internal weights. For consecutive, disjoint slices
+:math:`P_1,\dots,P_k` covering the last dimension, the pullback is
+
+.. math::
+
+   \sum_{i=1}^k P_i^\mathsf{T} g_i
+     = \operatorname{concat}(g_1,\ldots,g_k).
+
+Replacing separate ``narrow`` calls with one ``split`` per tensor lets
+autograd concatenate the adjoints. This avoids a full zero-filled tensor
+for every slice. The contraction order and parameter names stay unchanged.
+The compiler checks the generated graph, slice widths and offsets against
+the irreducible representations and the weight instructions. Gaps,
+overlaps, bias, external weights and unrecognized consumers keep the
+original graph. Splitting changes the mutation rules for sibling views,
+so the rewrite requires read-only uses and a fresh output allocation.
 
 The following CPU example uses the same model, weights, two structures and
 squared loss as the recorded checks. Run it from the repository checkout.

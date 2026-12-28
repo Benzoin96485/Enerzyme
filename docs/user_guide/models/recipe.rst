@@ -8,9 +8,10 @@ If you want to keep a trained model and change how it executes, use :doc:`named_
 Learn by building
 -----------------
 
-After the first three lessons, :doc:`recipe_certification` uses the
-installed CLI to check a complete model, including its force outputs.
-See :doc:`recipe_rotation_selection` to select precision for inference.
+When the network runs, follow :doc:`recipe_assessment` to check the
+proposed interaction, test a checkpoint and compare two implementations
+under a common budget. The advanced verification chapters cover
+:doc:`recipe_symmetry` and :doc:`recipe_preservation` in detail.
 
 .. toctree::
    :maxdepth: 1
@@ -28,14 +29,6 @@ Use :doc:`recipe_language` for state, sharing, dimensions and Modelhub. The :doc
    :maxdepth: 1
 
    recipe_language
-   recipe_symmetry
-   recipe_spherical_bounds
-   recipe_wigner_bounds
-   recipe_nonpolynomial
-   recipe_precision_report
-   recipe_numerics
-   recipe_checkpoint_audit
-   recipe_preservation
    recipe_math
    recipe_operators
 
@@ -63,7 +56,9 @@ Reuse a model or optimize execution
    :maxdepth: 1
 
    recipe_examples
+   recipe_public_variants
    recipe_checkpoints
    recipe_bindings
    recipe_optimization
    recipe_inference
+   recipe_continuity_sources

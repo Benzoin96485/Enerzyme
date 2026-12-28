@@ -191,6 +191,22 @@ def test_penne_moving_sites(cutoffs, routed, hidden, chunk):
     _verify(native, [(bound, pairs), (recipe, matched)], empty, _sites)
 
 
+@pytest.mark.parametrize("routed", [False, True])
+def test_penne_tiled_fullgraph(routed):
+    from ..models.test_penne import _inputs
+
+    # Twelve edges span two tiles. A shorter radius in block two leaves just one.
+    native, bound = binding_pair(
+        "penne", build_params=dict(dim_embedding=8, num_rbf=4, vector_channels=3),
+        layer_cutoffs=[6., 4.], message_hidden=[7], route_experts=routed, chunk_size=8,
+    )
+    try:
+        torch.compiler.reset()
+        check_values(native, [(bound, _paired(native, bound))], _inputs(), compiled=True)
+    finally:
+        torch.compiler.reset()
+
+
 def _small(name):
     if name == "camp":
         return binding_pair(name, build_params=dict(dim_embedding=4), preset="custom", max_v=3, num_layers=2)

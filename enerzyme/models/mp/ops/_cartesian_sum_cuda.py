@@ -9,8 +9,10 @@ from torch.autograd.function import once_differentiable
 import triton
 import triton.language as tl
 
-
+from .cartesian_messages import _frozen_vjp, _harmonic, _quadrupole_sum
 from .csr import FrozenCSR
+from .sites import SitePairs
+from .triton_support import resolve_neg
 
 
 @triton.jit
@@ -214,16 +216,17 @@ class VectorSum(torch.autograd.Function):
         if E == 0 or M == 0:
             return torch.zeros((M, 3, C_TOT), device=u_soft.device, dtype=u_soft.dtype)
         out = torch.empty((M, 3, C_TOT), device=u_soft.device, dtype=u_soft.dtype)
+        vn_small = vn_small.resolve_neg()
         _l1_5basis_fwd_kernel[(M, 3)](
-            u_soft.contiguous(),
-            prec_d.contiguous(),
+            u_soft.contiguous().resolve_neg(),
+            prec_d.contiguous().resolve_neg(),
             vn_small,
             vn_small.stride(0),
             vn_small.stride(1),
             vn_small.stride(2),
-            qj_u.contiguous(),
-            B_next.contiguous(),
-            fv_scaled.contiguous(),
+            qj_u.contiguous().resolve_neg(),
+            B_next.contiguous().resolve_neg(),
+            fv_scaled.contiguous().resolve_neg(),
             graph.offsets,
             graph.j,
             out,
@@ -238,7 +241,7 @@ class VectorSum(torch.autograd.Function):
     @staticmethod
     @once_differentiable
     def backward(ctx, grad_out):
-        u_soft, prec_d, vn_small, qj_u, B_next, fv_scaled = ctx.saved_tensors
+        u_soft, prec_d, vn_small, qj_u, B_next, fv_scaled = resolve_neg(*ctx.saved_tensors)
         graph = ctx.graph
         Ev, Eq, Db = ctx.dims
         M = graph.size
@@ -254,7 +257,7 @@ class VectorSum(torch.autograd.Function):
                 torch.zeros_like(fv_scaled),
                 None,
             )
-        g_c = grad_out.contiguous()
+        g_c = grad_out.contiguous().resolve_neg()
         fv_c = fv_scaled.contiguous()
         du = torch.empty_like(u_soft, memory_format=torch.contiguous_format)
         dp = torch.empty_like(prec_d, memory_format=torch.contiguous_format)
@@ -438,7 +441,7 @@ class QuadrupoleSum(torch.autograd.Function):
             or gates.shape != (n, width)
         ):
             raise ValueError("incompatible quadrupole basis shapes")
-        fields = tuple(x.contiguous() for x in (u, q, v, b, gates))
+        fields = resolve_neg(u, q, v, b, gates, contiguous=True)
         ctx.save_for_backward(*fields)
         ctx.graph = graph
         ctx.opts = eq, db, width, triton.next_power_of_2(width)
@@ -450,8 +453,16 @@ class QuadrupoleSum(torch.autograd.Function):
     @staticmethod
     @once_differentiable
     def backward(ctx, dy):
-        u, q, v, b, gates = ctx.saved_tensors
         g = ctx.graph
+        if torch.are_deterministic_algorithms_enabled():
+            pairs = SitePairs(g.i, g.j, g.size)
+
+            def quadrupoles(u, q, v, b, gates):
+                return (_quadrupole_sum(pairs, gates, u.unsqueeze(-1), pairs.right(v), b,
+                                        _harmonic(u), pairs.right(q)),)
+
+            return *_frozen_vjp(ctx, quadrupoles, (dy,)), None
+        u, q, v, b, gates = resolve_neg(*ctx.saved_tensors, contiguous=True)
         gradients = (
             torch.empty_like(u),
             torch.zeros_like(q),
@@ -461,6 +472,6 @@ class QuadrupoleSum(torch.autograd.Function):
         )
         if len(g.i):
             _quad_grad[len(g.i),](
-                dy.contiguous(), u, q, v, b, gates, g.i, g.j, *gradients, *ctx.opts, num_warps=2
+                dy.contiguous().resolve_neg(), u, q, v, b, gates, g.i, g.j, *gradients, *ctx.opts, num_warps=2
             )
         return *gradients, None

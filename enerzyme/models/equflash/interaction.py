@@ -22,6 +22,7 @@ from e3nn import o3
 from e3nn.nn import Gate
 from torch import Tensor, nn
 
+from ..mp.backend_precision import full_precision_matmul
 from ..mp.equivariant.e3nn import tp_out_irreps_with_instructions
 from ..mp.message.irreps import irreps_convolution
 from ..mp.nn.activation import resolve_scalar_activation
@@ -166,7 +167,7 @@ class EquFlashConvolution(nn.Module):
     def stream_budget(self, features, num_edges):
         """Return the tile size only when this convolution will use the MD kernel."""
         if not self.training and md_cuda_enabled(features) and (
-                features.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest"):
+                features.dtype != torch.float32 or full_precision_matmul()):
             budget = self._edge_budget(features)
             if num_edges > budget and self._can_stream():
                 return budget

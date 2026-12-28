@@ -117,10 +117,14 @@ def test_late_interaction_hooks_receive_the_original_basis(variant):
     with owner.register_forward_pre_hook(shift, with_kwargs=True):
         with patch.object(fusion, "project_radial_group", wraps=fusion.project_radial_group) as grouped:
             actual = _train(model)
-        assert len(grouped.call_args.args[1]) == len(paths) - 1
+        # A hook on this interaction could also edit later projections.
+        grouped.assert_not_called()
         expected = _train(fusion.compile_layers(model, enabled=False))
     assert calls == [owner, owner]
     torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-9)
+    with patch.object(fusion, "project_radial_group", wraps=fusion.project_radial_group) as grouped:
+        _train(fusion.compile_layers(model))
+    assert len(grouped.call_args.args[1]) == len(paths)
 
 
 @pytest.mark.parametrize("variant", ["paper", "nonlinear"])

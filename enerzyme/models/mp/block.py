@@ -32,10 +32,27 @@ class BlockState(NamedTuple):
     edge: Any = None
     aux: Optional[Dict[str, Any]] = None
 
+    # Some graph compilers skip NamedTuple._replace in the stdlib.
+    def with_scalar(self, value: Optional[Tensor]) -> "BlockState":
+        return BlockState(value, self.equi, self.edge, self.aux)
+
+    def with_equi(self, value: Any) -> "BlockState":
+        return BlockState(self.scalar, value, self.edge, self.aux)
+
+    def with_updates(self, **fields: Any) -> "BlockState":
+        """Replace any subset of fields, including explicit `None` values."""
+        for name in fields:
+            if name not in ("scalar", "equi", "edge", "aux"):
+                raise ValueError(f"Unknown BlockState field {name!r}")
+        return BlockState(
+            fields.get("scalar", self.scalar), fields.get("equi", self.equi),
+            fields.get("edge", self.edge), fields.get("aux", self.aux),
+        )
+
     def with_aux(self, **items: Any) -> "BlockState":
         aux = dict(self.aux) if self.aux else {}
         aux.update(items)
-        return self._replace(aux=aux)
+        return BlockState(self.scalar, self.equi, self.edge, aux)
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.aux.get(key, default) if self.aux else default

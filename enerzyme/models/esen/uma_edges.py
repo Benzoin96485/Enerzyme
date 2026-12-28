@@ -53,6 +53,7 @@ class PackedConvolution:
 class _StreamEdges(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, rotation, radial, envelope, src, dst, plan, limit):
+        src, dst = src.resolve_neg(), dst.resolve_neg()
         ctx.save_for_backward(x, rotation, radial, envelope, src, dst)
         ctx.plan, ctx.limit = plan, limit
         out = torch.zeros_like(x)
@@ -65,6 +66,7 @@ class _StreamEdges(torch.autograd.Function):
     @torch.autograd.function.once_differentiable
     def backward(ctx, grad):
         x, rotation, radial, envelope, src, dst = ctx.saved_tensors
+        src, dst = src.resolve_neg(), dst.resolve_neg()
         dx = torch.zeros_like(x)
         dw, dr, de = (torch.empty_like(t) for t in (rotation, radial, envelope))
         for start in range(0, src.numel(), ctx.limit):
@@ -92,7 +94,11 @@ def stream_convolution(plan, x, state):
 class _FusedEdges(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, rotation, distance, envelope, pair, src, dst, plan, limit):
+        from ..mp.ops.triton_support import resolve_neg
         from .uma_so2_cuda import arrays, forward_tile
+        # Resolve shared inputs once, before slicing the interaction into tiles.
+        x, rotation, distance, envelope, pair, src, dst, table = resolve_neg(
+            x, rotation, distance, envelope, pair, src, dst, plan.table, contiguous=True)
         out = torch.zeros_like(x)
         retained = arrays(x, len(src), (640, 512, 256, 384, 512, 256))
         with torch.cuda.device(x.device):
@@ -100,22 +106,24 @@ class _FusedEdges(torch.autograd.Function):
                 sl = slice(start, start + limit)
                 pieces = [v[sl] for v in retained]
                 forward_tile(x, rotation[sl], src[sl], dst[sl], distance[sl], envelope[sl], pair[sl],
-                             plan, pieces[:3], pieces[3:], out)
-        ctx.save_for_backward(x, rotation, distance, envelope, pair, src, dst, *retained)
+                             plan, table, pieces[:3], pieces[3:], out)
+        ctx.save_for_backward(x, rotation, distance, envelope, pair, src, dst, table, *retained)
         ctx.plan, ctx.limit = plan, limit
         return out
 
     @staticmethod
     @torch.autograd.function.once_differentiable
     def backward(ctx, grad):
+        from ..mp.ops.triton_support import resolve_neg
         from .uma_so2_cuda import backward_tile
-        x, rotation, distance, envelope, pair, src, dst, *retained = ctx.saved_tensors
+        x, rotation, distance, envelope, pair, src, dst, table, *retained = resolve_neg(
+            *ctx.saved_tensors, contiguous=True)
         dx, dw, dr, de = (torch.zeros_like(v) for v in (x, rotation, distance, envelope))
-        grad = grad.contiguous()
+        grad = grad.resolve_neg().contiguous()
         with torch.cuda.device(x.device):
             for start in range(0, len(src), ctx.limit):
                 sl = slice(start, start + ctx.limit)
                 pieces = [v[sl] for v in retained]
                 backward_tile(x, rotation[sl], src[sl], dst[sl], distance[sl], envelope[sl], pair[sl],
-                              ctx.plan, pieces[:3], pieces[3:], grad, dx, dw[sl], dr[sl], de[sl])
+                              ctx.plan, table, pieces[:3], pieces[3:], grad, dx, dw[sl], dr[sl], de[sl])
         return dx, dw, dr, de, None, None, None, None, None

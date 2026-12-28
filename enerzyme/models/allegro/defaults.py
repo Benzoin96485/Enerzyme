@@ -13,8 +13,8 @@ raises the body order by one. The receptive field never grows past
 ``cutoff_sr``.
 
 The tensor product follows ``mir-group/allegro`` ``Allegro_Module`` (MIT).
-Strided, Triton, and cuequivariance kernels are not used, and checkpoints
-from that package are not loaded.
+The standard layers use Enerzyme operators. The recipe backend also
+supports optional channel schedules and local energy recomputation.
 """
 
 from __future__ import annotations

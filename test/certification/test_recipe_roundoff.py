@@ -323,6 +323,38 @@ def test_unknown_guard_and_unverified_kernel_are_never_zero():
     assert "propagated" not in _report(torch.exp, [1.])
 
 
+@pytest.mark.parametrize("trainable", [False, True])
+def test_implicit_narrowing_of_stored_double_scalars_is_rejected(trainable):
+    # A 0-d FP64 operand with an FP32 array can yield an FP32 result.
+    # Older FX captures omit meta["val"] on the stored operand.
+    scalar = torch.tensor(1 + 2.**-30, dtype=torch.double, requires_grad=trainable)
+    data = {"Ra": torch.ones((1, 1), dtype=torch.float32)}
+    with pytest.raises(ValueError, match="Mixed"):
+        analyze_roundoff(_Energy(lambda x: x * scalar).eval(), data, elementary_units=4)
+
+
+def test_joint_where_recovers_missing_stored_operand_metadata(monkeypatch):
+    from enerzyme.models.mp.recipe.roundoff import trace
+
+    table = torch.tensor([1.], dtype=torch.double)
+    capture = trace.capture_aten
+
+    def without_attributes(*args):
+        graph = capture(*args)
+        stored = [node for node in graph.graph.nodes if node.op == "get_attr"]
+        assert stored
+        for node in stored:
+            node.meta.pop("val", None)
+        return graph
+
+    monkeypatch.setattr(trace, "capture_aten", without_attributes)
+    report = _report(lambda x: torch.where(x.square() < 1., x, table), [1., 2., 1.],
+                     elementary_units=4, joint_block_size=2)
+    joint = report["propagated"]
+    assert joint["status"] == "conditional", joint
+    assert len(joint["selection_hulls"]) == 2
+
+
 def test_fixed_cast_table_is_the_operand_but_live_mixed_precision_is_rejected():
     table = torch.tensor([1 + 2.**-30], dtype=torch.double)
     data = {"Ra": torch.ones((1, 1))}
@@ -364,6 +396,37 @@ def test_branch_cut_lift_only_for_verified_periodic_observers():
             observed, observed_c, _ = harmonics(t, -torch.ones_like(t))
             assert s[0].contains(observed.item())
             assert all(v.contains(w.item()) for v, w in zip(c.flat, observed_c.flatten(), strict=True))
+        def packed(a, b):
+            alpha = torch.atan2(a, b)
+            return torch.stack([alpha, b, alpha])
+
+        def bank(a, b):
+            angles = packed(a, b)
+            m = torch.arange(-1, 2, 1, dtype=b.dtype)
+            return (angles.unsqueeze(-1) * m).cos()
+
+        for units in (None, 4):
+            batched = engine(bank, units)
+            assert len(batched.periodic) == 1
+            result = batched.run(y, x)
+            assert result[0, 0, 0].contains(-1) and result[0, 0, 0].rad() < 1.e-13
+            assert not engine(lambda a, b: (packed(a, b) * .5).sin(), units).periodic
+
+            def escape(a, b):
+                row = packed(a, b)
+                return row.sin(), row[0]
+
+            assert not engine(escape, units).periodic
+
+            def altered(a, b):
+                row = packed(a, b)
+                row.mul_(.5)
+                return row.cos()
+
+            assert not engine(altered, units).periodic
+            join = engine(lambda a, b: torch.cat([torch.atan2(a, b), b]).cos(), units)
+            assert len(join.periodic) == 1 and join.run(y, x)[0].contains(-1)
+
         raw = engine(lambda a, b: (torch.atan2(a, b), torch.atan2(a, b).sin()))
         assert raw.run(y, x)[0].item().rad() > 3
         half = engine(lambda a, b: (torch.atan2(a, b) * .5).sin())
@@ -668,17 +731,29 @@ def test_interval_overlap_is_not_a_tie_and_subnormal_error_is_charged():
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_lowered_network_pair(dtype):
-    from scripts.audits.audit_recipe_roundoff import audit
+    from pathlib import Path
 
+    from enerzyme.certification import molecular_graph
+    from enerzyme.models.mp.recipe import load_recipe
+    from example.compiler.verify import build
+
+    recipe = load_recipe(Path(__file__).resolve().parents[2] / "example/compiler/first_network.yaml")
+    data = molecular_graph(dict(Za=[8, 1, 6, 7], Ra=[
+        [.14, .67, .25], [1.41, .25, .17], [.25, 1.52, .5], [.15, .2, 1.44]]))
+    data = {k: v.to(dtype) if torch.is_tensor(v) and v.is_floating_point() else v for k, v in data.items()}
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(105)
+        a, b = [build(recipe, optimize, dtype).eval() for optimize in (False, True)]
+    b.load_state_dict(a.state_dict(), strict=True)
     precision = flint.ctx.prec
-    plain, optimized = audit("first", dtype=dtype, elementary_units=4, split_vjp=True)
+    reports = [analyze_roundoff(net, data, elementary_units=4, split_vjp=True) for net in (a, b)]
     assert flint.ctx.prec == precision
-    for row in (plain, optimized):
+    for row in reports:
         _check(row)
         assert row["observed"]["Fa"]["frobenius"] > 0
-    assert plain["operations"] != optimized["operations"]
-    assert optimized["observed_order_difference"]["Fa"] <= sum(
-        r["propagated"]["Fa"]["frobenius"] for r in (plain, optimized))
+    assert reports[0]["operations"] != reports[1]["operations"]
+    fa, fb = [net(dict(data, Ra=data["Ra"].clone().requires_grad_()))["Fa"] for net in (a, b)]
+    assert (fa.double()-fb.double()).norm() <= sum(r["propagated"]["Fa"]["frobenius"] for r in reports)
 
 
 def test_diagonal_permutation_and_index_offsets_keep_storage_aliases():
@@ -751,6 +826,19 @@ def test_dense_prefix_view_and_out_of_place_scatter_keep_storage_semantics():
     for unsupported in (unknown_base, offset):
         with pytest.raises(ValueError, match="strided"):
             Interpreter(make_fx(unsupported)(x), x.dtype, None).run(balls(x))
+
+
+def test_single_structure_reduction_rechecks_its_guard_on_replay():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.ops import structure_sum
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
+
+    x, seg = torch.tensor([.5, 1.5]), torch.zeros(2, dtype=torch.long)
+    graph = make_fx(lambda v, i: structure_sum(v, i, 1))(x, seg)
+    result = Interpreter(graph, x.dtype, 4).run(balls(x), balls(seg))
+    assert result[0].contains(2.)
+    with pytest.raises(ValueError, match="proved true"):
+        Interpreter(graph, x.dtype, 4).run(balls(x), balls(torch.tensor([0, 1])))
 
 
 def test_discrete_sequences_and_undecided_ne_guards():

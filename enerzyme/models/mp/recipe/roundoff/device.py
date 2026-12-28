@@ -8,6 +8,8 @@ from copy import deepcopy
 
 import torch
 
+from ....layers.gradient import energy_force_outputs
+
 
 def comparison_target(device, repeats=None):
     """Resolve the target for both execution and report resumption."""
@@ -61,13 +63,12 @@ def execute(model, data, device, repeats):
             inputs = {k: v.detach().to(device=dev, copy=True) if torch.is_tensor(v) else deepcopy(v)
                       for k, v in data.items()}
             inputs["Ra"].requires_grad_()
-            prediction = replica(inputs)
+            energy, force = energy_force_outputs(replica(inputs), data["Ra"].shape, data.get("N"), segment=data.get("batch_seg"))
             pair = []
             # The caller verifies the energy format against the CPU trace.
-            for field, allowed in (("E", (torch.float32, torch.float64)), ("Fa", (data["Ra"].dtype,))):
-                out = prediction[field]
-                if (not torch.is_tensor(out) or out.device != dev or out.dtype not in allowed
-                        or not torch.isfinite(out).all()):
+            for field, out, allowed in (("E", energy, (torch.float32, torch.float64)),
+                                        ("Fa", force, (data["Ra"].dtype,))):
+                if out.device != dev or out.dtype not in allowed or not torch.isfinite(out).all():
                     raise ValueError(f"Expected finite {field} in the requested device and format.")
                 pair.append(out.detach().to(device="cpu", copy=True))
             outputs.append(tuple(pair))
@@ -83,8 +84,8 @@ def promoted_observation(model, data):
     with _fixed_execution():
         copy, info = _promoted(model)
         fingerprint = _state(copy)
-        out = copy(_promoted_inputs(data))
-        values = tuple(out[k].detach().clone() for k in ("E", "Fa"))
+        out = energy_force_outputs(copy(_promoted_inputs(data)), data["Ra"].shape, data.get("N"), segment=data.get("batch_seg"))
+        values = tuple(t.detach().clone() for t in out)
         if any(t.dtype != torch.float64 or t.device.type != "cpu" or not torch.isfinite(t).all() for t in values):
             raise ValueError("Expected finite FP64 energies and forces from the promoted CPU control.")
         if _state(copy) != fingerprint:

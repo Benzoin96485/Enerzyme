@@ -215,6 +215,7 @@ class EuclideanAttentionBlock(Module):
         receivers: Tensor,
         senders: Tensor,
     ) -> Tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+        receivers, senders = receivers.resolve_neg(), senders.resolve_neg()
         q_inv = self.qk_non_linearity(
             torch.einsum("nhd,hde->nhe", inv_features_inv, self.W_q_inv)
         )[receivers]
@@ -261,6 +262,7 @@ class EuclideanAttentionBlock(Module):
 
     def _messages(self, inv_features, ev_features, rbf, senders, receivers, sh_vectors, cutoffs, return_att,
                   projected_rbf=None):
+        senders, receivers = senders.resolve_neg(), receivers.resolve_neg()
         ev_differences = ev_features[senders] - ev_features[receivers]
         ev_differences_invariants = self.so3_conv_invariants(ev_differences)
         if projected_rbf is None:

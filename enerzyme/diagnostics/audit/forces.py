@@ -242,12 +242,16 @@ def check(architecture, dtype, atol, rtol, device, *, e3nn_codegen=None, match_r
         model.load_state_dict(weights, strict=True)
 
     from torch._inductor import config
+    from enerzyme.models.layers.compiled_grad import cpu_scatter_risk, force_backend_for
+
     if backend == "auto":
-        key = "_force_training_backends" if mode == "training" else "_force_inference_backends"
-        backends = getattr(model, key, {})
-        backend = backends.get((device.type, dtype), "inductor")
+        backend = force_backend_for(model, device.type, dtype, training=mode == "training") or "inductor"
     recorder = GraphRecorder(lookup_backend(backend))
-    with config.patch(fallback_random=True) if match_rng else nullcontext():
+
+    options = {"fallback_random": True} if match_rng else {}
+    if backend == "inductor" and device.type == "cpu" and cpu_scatter_risk():
+        options["cpp.dynamic_threads"] = True
+    with config.patch(options) if options else nullcontext():
         runner = (PreparedEnergyForces(model, recorder.lower, device) if prepared_energy_forces
                   else recorder.compile(model))
         actual = step(model, runner, batch, dtype, mode, probe_magnetic=probe_magnetic)
@@ -266,7 +270,8 @@ def check(architecture, dtype, atol, rtol, device, *, e3nn_codegen=None, match_r
             "dtype": str(dtype), "atol": atol, "rtol": rtol, "graphs": recorder.graphs,
             "compile_attempts": recorder.attempts, "projection_graphs": projection_graphs(recorder.graphs),
             "e3nn_codegen": e3nn_codegen, "matched_rng": match_rng,
-            "mode": mode, "backend": backend, "prepared_energy_forces": prepared_energy_forces,
+            "mode": mode, "backend": backend, "inductor_options": options,
+            "prepared_energy_forces": prepared_energy_forces,
             "parameter_gradients_compared": len(errors) - 2 - int(probe_magnetic) if mode == "training" else 0,
             "changed_gradient_participation": changed_participation,
             "outside_tolerance": failed, "errors": errors}

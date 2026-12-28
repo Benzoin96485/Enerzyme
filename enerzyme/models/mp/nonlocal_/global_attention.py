@@ -12,6 +12,9 @@ from torch import Tensor
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 
+_LEGACY_SDPA = torch.__version__ < (2, 6)
+
+
 class GlobalAttention(nn.Module):
     """Multi-head attention with separate Q/K/V projections (fairchem AllScAIP layout)."""
 
@@ -69,16 +72,22 @@ class GlobalAttention(nn.Module):
             v = F.pad(v, (0, embed_dim - head_dim_v))
 
         # Force-loss training differentiates attention backward a second time.
-        backend = sdpa_kernel(SDPBackend.MATH) if self.training and torch.is_grad_enabled() else nullcontext()
-        with backend:
-            attn_output = F.scaled_dot_product_attention(
-                query=q,
-                key=k,
-                value=v,
-                attn_mask=attn_mask,
-                dropout_p=self.attn_dropout if self.training else 0.0,
-                scale=1.0 / math.sqrt(embed_dim),
-            )
+        force_math = self.training and torch.is_grad_enabled()
+        scale = 1.0 / math.sqrt(embed_dim)
+        dropout_p = self.attn_dropout if self.training else 0.0
+        if _LEGACY_SDPA and force_math and torch.compiler.is_compiling():
+            # 2.5 Dynamo cannot trace the SDPA context. Its math operator
+            # takes additive bias, whereas the public API also accepts bool.
+            if attn_mask is not None and attn_mask.dtype == torch.bool:
+                attn_mask = torch.zeros_like(attn_mask, dtype=q.dtype).masked_fill(~attn_mask, -math.inf)
+            attn_output = torch.ops.aten._scaled_dot_product_attention_math.default(
+                q, k, v, attn_mask, dropout_p, scale=scale,
+            )[0]
+        else:
+            with sdpa_kernel(SDPBackend.MATH) if force_math else nullcontext():
+                attn_output = F.scaled_dot_product_attention(
+                    q, k, v, attn_mask=attn_mask, dropout_p=dropout_p, scale=scale,
+                )
 
         if attn_output.shape[-1] != head_dim_v:
             attn_output = attn_output[..., :head_dim_v]

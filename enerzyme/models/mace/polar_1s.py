@@ -7,6 +7,8 @@ from e3nn import o3
 from e3nn.nn import Gate, Activation
 from torch.utils.checkpoint import checkpoint, set_checkpoint_early_stop
 
+from ..mp.equivariant.e3nn.construct import generated, reuse_e3nn_codegen
+from ..mp.ops import one_hot
 from ..layers.gto_electrostatics import (
     GaussianMultipoleEnergy,
     GaussianPotentialFeatures,
@@ -15,10 +17,13 @@ from .polar import PolarFieldLayer
 from .blocks import GatedIrrepsMLP
 from .interaction import EquivariantProductBasisBlock
 from ..mp.equivariant.e3nn import reshape_irreps, tp_out_irreps_with_instructions
-from ..mp.nn.md_kernels import md_inference_kernels
+from ..mp.equivariant.product_sum import product_sum
+from ..mp.nn.md_kernels import checkpoint_kernel_call, md_inference_kernels
 
 
 def recompute(function, *args):
+    if not torch.compiler.is_compiling():
+        function = checkpoint_kernel_call(function)
     with set_checkpoint_early_stop(False):
         return checkpoint(
             function, *args, use_reentrant=False, preserve_rng_state=False
@@ -44,40 +49,42 @@ class DensityInteraction(nn.Module):
 
     def __init__(self, angular, nodes, species, inputs, edges):
         super().__init__()
-        self.source_embedding = o3.Linear(species, angular[:1])
-        self.target_embedding = o3.Linear(species, angular[:1])
-        self.linear_up = o3.Linear(inputs, edges)
-        self.skip_tp = o3.Linear(inputs, nodes)
+        self.source_embedding = generated(o3.Linear, species, angular[:1])
+        self.target_embedding = generated(o3.Linear, species, angular[:1])
+        self.linear_up = generated(o3.Linear, inputs, edges)
+        self.skip_tp = generated(o3.Linear, inputs, nodes)
         sh = o3.Irreps.spherical_harmonics(3)
         mid, instructions = tp_out_irreps_with_instructions(edges, sh, angular)
-        self.conv_tp = o3.TensorProduct(
+        self.conv_tp = generated(
+            o3.TensorProduct,
             edges, sh, mid, instructions, shared_weights=False, internal_weights=False
         )
         self.conv_tp_weights = NormalizedMLP([1032, 64, 64, 64, self.conv_tp.weight_numel])
         self.density_fn = NormalizedMLP([1032, 64, 1])
         self.alpha = nn.Parameter(torch.empty(()))
         self.beta = nn.Parameter(torch.empty(()))
-        self.gate = Gate(
+        self.gate = generated(
+            Gate,
             angular[:1],
             [F.silu],
             o3.Irreps("512x0e+512x0e+512x0e"),
             [torch.sigmoid] * 3,
             angular[1:],
         )
-        self.linear_res = o3.Linear(edges, self.gate.irreps_in.simplify())
-        self.linear_1 = o3.Linear(mid, self.gate.irreps_in.simplify())
-        self.linear_2 = o3.Linear(angular, angular)
+        self.linear_res = generated(o3.Linear, edges, self.gate.irreps_in.simplify())
+        self.linear_1 = generated(o3.Linear, mid, self.gate.irreps_in.simplify())
+        self.linear_2 = generated(o3.Linear, angular, angular)
         self.reshape = reshape_irreps(angular)
 
     def forward(self, nodes, source, target, send, recv, sh, radial, cutoff, residual):
         edge = torch.cat([radial, source[send], target[recv]], dim=-1)
         density = torch.tanh(self.density_fn(edge).square()) * cutoff
-        messages = self.conv_tp(nodes[send], sh, self.conv_tp_weights(edge) * cutoff)
         n = len(residual)
-        rho = density.new_zeros(n, 1).index_add_(0, recv, density)
-        reduced = messages.new_zeros(n, messages.shape[-1]).index_add_(
-            0, recv, messages
+        reduced = product_sum(
+            self.conv_tp, nodes, sh, self.conv_tp_weights(edge) * cutoff,
+            recv, n, source=send, index_add=True,
         )
+        rho = density.new_zeros(n, 1).index_add_(0, recv, density)
         h = self.linear_1(reduced) / (self.alpha + self.beta * rho) + residual
         return self.reshape(self.linear_2(self.gate(h)))
 
@@ -86,11 +93,12 @@ class PublishedReadout(GatedIrrepsMLP):
     def __init__(self, src, hidden, out):
         super().__init__(src, hidden, out)
         if self.gate is None:
-            self.gate = Activation(self.hidden_irreps, [F.silu])
-        self.linear_mid = o3.Linear(
+            self.gate = generated(Activation, self.hidden_irreps, [F.silu])
+        self.linear_mid = generated(
+            o3.Linear,
             self.gate.irreps_out, self.gate.irreps_in, biases=True
         )
-        self.linear_2 = o3.Linear(self.gate.irreps_out, self.irreps_out, biases=True)
+        self.linear_2 = generated(o3.Linear, self.gate.irreps_out, self.irreps_out, biases=True)
 
 
 class ScalarSpinField(PolarFieldLayer):
@@ -119,6 +127,7 @@ class ScalarCoulomb(GaussianMultipoleEnergy):
 class Polar1(nn.Module):
     cutoff = 6.0
 
+    @reuse_e3nn_codegen()
     def __init__(self, path, rows=64, grouped_rows=None, model="mace-polar-1-s",
                  *, electrostatics_backend="displaced"):
         super().__init__()
@@ -141,7 +150,7 @@ class Polar1(nn.Module):
         angular = o3.Irreps("512x0e+512x1o+512x2e+512x3o")
         nodes, species = angular[:depth], o3.Irreps("83x0e")
         self.sh = o3.SphericalHarmonics(list(range(4)), True, normalization="component")
-        self.embed = o3.Linear(species, angular[:1])
+        self.embed = generated(o3.Linear, species, angular[:1])
         self.interactions = nn.ModuleList()
         self.products = nn.ModuleList()
         self.readouts = nn.ModuleList()
@@ -152,7 +161,7 @@ class Polar1(nn.Module):
             self.products.append(EquivariantProductBasisBlock(angular, nodes, 3, num_elements=1))
             final_mlp = depth > 1 and i == depth - 1
             self.readouts.append(PublishedReadout(nodes, "16x0e", "0e") if final_mlp
-                                 else o3.Linear(nodes, "0e"))
+                                 else generated(o3.Linear, nodes, "0e"))
         field_class = ScalarSpinField if depth == 1 else PolarFieldLayer
         self.field = field_class(
             82,
@@ -174,8 +183,8 @@ class Polar1(nn.Module):
                 nodes, "32x0e+32x1o", f.spin_irreps + o3.Irreps("2x0e")
             )
         h = f.nonlocal_head
-        h.embed_density = o3.Linear(f.spin_irreps, nodes, biases=True)
-        h.embed_potential = o3.Linear(f.potential_irreps, nodes, biases=True)
+        h.embed_density = generated(o3.Linear, f.spin_irreps, nodes, biases=True)
+        h.embed_potential = generated(o3.Linear, f.potential_irreps, nodes, biases=True)
         h.mlp = NormalizedMLP([1024, 128, 128, 128, 1])
         for dst, src in {
             "atomic_numbers": "atomic_numbers",
@@ -228,10 +237,19 @@ class Polar1(nn.Module):
                 t.copy_(state[key])
                 assigned.add(key)
             # The angular basis and electrostatic constants are part of the release.
+            # Reconstructing them in the current default dtype changes even
+            # a subsequent FP64 calculation with identical learned weights.
+            for key, buffer in self.interactions.named_buffers():
+                if "._w3j_" in key:
+                    buffer.copy_(state[f"interactions.{key}"])
             for i, product in enumerate(self.products):
                 for key, buffer in product.named_buffers():
                     if ".U_matrix_" in key:
                         buffer.copy_(state[f"products.{i}.{key}"])
+            for layer, source in ((f.potential, "electric_potential_descriptor.realspace_features"),
+                                  (f.coulomb, "coulomb_energy.realspace_energy")):
+                for axis in "xyz":
+                    layer.get_buffer(f"shift_{axis}").copy_(state[f"{source}.{axis}"])
             for dst, src in {
                 "total_width": "total_width_factors",
                 "l0_factors": "l0_factors",
@@ -283,8 +301,9 @@ class Polar1(nn.Module):
         ):
             raise ValueError("Element missing from the pretrained species table")
         if not grouped:
-            attrs = F.one_hot(ids, 83).to(pos)
+            attrs = one_hot(ids, 83, pos.dtype)
             x = self.embed(attrs)
+        send, recv = send.resolve_neg(), recv.resolve_neg()
         delta = pos[recv] - pos[send]
         dist = delta.norm(dim=-1, keepdim=True)
         sh = self.sh(delta[:, [1, 2, 0]])

@@ -35,7 +35,8 @@ def pair_covalent_radius(radii: Tensor, Za: Tensor, idx_i: Tensor, idx_j: Tensor
     """Sum ASE radii in model coordinates, keeping the checkpoint table in Å."""
     if bohr_in_R != Bohr:
         radii = radii * (bohr_in_R / Bohr)
-    return radii[Za[idx_i]] + radii[Za[idx_j]]
+    Za = Za.resolve_neg()
+    return radii[Za[idx_i.resolve_neg()]] + radii[Za[idx_j.resolve_neg()]]
 
 
 def constrained_attenuation_exponents(p_raw: Tensor, q_raw: Tensor) -> tuple[Tensor, Tensor]:

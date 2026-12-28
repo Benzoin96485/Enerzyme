@@ -9,6 +9,7 @@ import torch
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_line import CONFIG, binding_pair, check_values, evaluate, images, schema
 from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, recipe_pipeline
 
@@ -114,6 +115,7 @@ def _exported(native, bound):
             dict(mmax=1, use_rad_l_parametrization=False, use_envelope=False, norm_type="merge_rms_norm"),
         ),
         ("equiformer_v3", dict(use_fused_edges=True, use_fused_grid=True)),
+        ("equiformer_v3", dict(attn_activation="sep-merge_gates2_swiglu_mem")),
     ],
 )
 def test_exported_program(name, options):
@@ -162,7 +164,7 @@ def test_replay(name, site, strategy):
     expected = evaluate(native, batch)
     report = explain_rewrites(model, algebra=True, search_strategy=strategy)
     compile_layers(model, policy=FusionPolicy(algebra=True, search_strategy=strategy))
-    assert model.layer_plan.recipe_search.describe() == report
+    assert_basis_search(model.layer_plan.recipe_search.describe(), report, range(2) if name == "escn" else ())
     with trace_fusions() as events:
         evaluate(model, batch)
     if strategy == "breadth_first":
@@ -194,14 +196,23 @@ def test_replay_uses_unmodified_interactions_before_a_policy_is_installed(monkey
     _, model = _pair("equiformer_v2")
     plans = []
 
-    def measure(model, batch, training, repeats):
-        plans.append(model.layer_plan.recipe_search.describe())
-        return 1.0, None, (batch["Ra"], batch["Ra"])
+    timer = calibrate_layers._step_timer
 
-    monkeypatch.setattr(calibrate_layers, "measure_energy_forces", measure)
+    def observe(*args, **kwargs):
+        step = timer(*args, **kwargs)
+
+        def measure(model, *, check=True, promote=False):
+            if check:
+                plans.append(model.layer_plan.recipe_search.describe())
+            return step(model, check=check, promote=promote)
+
+        return measure
+
+    monkeypatch.setattr(calibrate_layers, "_step_timer", observe)
     policy = FusionPolicy(algebra=True, max_variants=2)
-    calibrate_layers._replay(model, _batch(), policy, repeats=3)
-    assert len(plans) == 2 and plans[0] == plans[1]
+    result = calibrate_layers._replay(model, _batch(), policy, repeats=3)
+    assert result["verified"]
+    assert len(plans) == 6 and all(p == plans[0] for p in plans[1:])
     assert len(plans[0]["candidates"]) == 2
 
 

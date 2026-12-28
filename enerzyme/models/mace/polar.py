@@ -30,6 +30,7 @@ from e3nn import o3
 from torch import Tensor, nn
 from torch.nn.modules import module as nn_module
 
+from ..mp.equivariant.e3nn.construct import generated
 from ..mp.ops import scatter_sum
 from ..mp.nn.guards import can_inline
 from ..layers._base_layer import BaseFFLayer
@@ -110,7 +111,7 @@ class _LayerLinearSum(nn.Module):
     def __init__(self, irreps_in, irreps_out, n_layers: int) -> None:
         super().__init__()
         self.linears = nn.ModuleList(
-            [o3.Linear(irreps_in, irreps_out) for _ in range(n_layers)]
+            [generated(o3.Linear, irreps_in, irreps_out) for _ in range(n_layers)]
         )
 
     def forward(self, layers: Tensor) -> Tensor:
@@ -143,10 +144,11 @@ class OneBodyFieldUpdate(nn.Module):
         self.node_irreps = o3.Irreps(node_irreps)
         self.spin_irreps = o3.Irreps(spin_irreps)
         self.n_channels = uniform_multiplicity(self.node_irreps)
-        self.embed_potential = o3.Linear(potential_irreps, self.node_irreps)
-        self.embed_features = o3.Linear(self.node_irreps, self.node_irreps)
-        self.embed_charges = o3.Linear(self.spin_irreps, self.node_irreps)
-        self.species = o3.Linear(
+        self.embed_potential = generated(o3.Linear, potential_irreps, self.node_irreps)
+        self.embed_features = generated(o3.Linear, self.node_irreps, self.node_irreps)
+        self.embed_charges = generated(o3.Linear, self.spin_irreps, self.node_irreps)
+        self.species = generated(
+            o3.Linear,
             o3.Irreps(f"{max_Za + 1}x0e"),
             o3.Irreps(f"{self.n_channels}x0e"),
         )
@@ -205,8 +207,8 @@ class NonlocalEnergyHead(nn.Module):
         super().__init__()
         self.node_irreps = o3.Irreps(node_irreps)
         n_channels = uniform_multiplicity(self.node_irreps)
-        self.embed_density = o3.Linear(spin_irreps, self.node_irreps)
-        self.embed_potential = o3.Linear(potential_irreps, self.node_irreps)
+        self.embed_density = generated(o3.Linear, spin_irreps, self.node_irreps)
+        self.embed_potential = generated(o3.Linear, potential_irreps, self.node_irreps)
         self.dot_density = InvariantChannelDot(self.node_irreps)
         self.dot_potential = InvariantChannelDot(self.node_irreps)
         width = int(hidden)
@@ -265,7 +267,7 @@ class PolarFieldLayer(BaseFFLayer):
     def _batch(positions: Tensor, batch: Optional[Tensor]) -> Tensor:
         if batch is None:
             return torch.zeros(positions.shape[0], dtype=torch.long, device=positions.device)
-        return batch.to(dtype=torch.long, device=positions.device)
+        return batch.to(dtype=torch.long, device=positions.device).resolve_neg()
 
     @staticmethod
     def _check_boundary(pbc: Optional[Tensor]) -> None:
@@ -578,10 +580,7 @@ class PolarFieldLayer(BaseFFLayer):
         raw = self.sources(layers).view(n_atoms, 2, self.nlm)
         initial_fukui = self.fukui(layers[:, :, -1])
         density = self._equilibrate(raw, initial_fukui, charge, spin, batch_seg)
-        if torch.compiler.is_compiling():
-            one_hot = one_hot_species(Za.long(), self.max_Za + 1, layers.dtype)
-        else:
-            one_hot = torch.nn.functional.one_hot(Za.long(), num_classes=self.max_Za + 1).to(layers.dtype)
+        one_hot = one_hot_species(Za.long(), self.max_Za + 1, layers.dtype)
         # Scalar node irreps generate only monopoles and consume only l=0 fields.
         # Keep the full public layout and self-overlap buffers for old checkpoints.
         scalar_only = (not torch.compiler.is_compiling() and type(self) is PolarFieldLayer

@@ -27,7 +27,8 @@ def _finite(tensor, shape):
 
 def layer_contract(layer):
     if type(layer) is L.GrimmeD4EnergyLayer:
-        helpers = {"_coordination", "_coordination_weights", "_charge_weights", "_explicit_c6", "_damping"}
+        helpers = {"_coordination", "_coordination_weights", "_charge_weights", "_explicit_c6",
+                   "_damping", "_reference_table", "_reference_key", "_refresh_refc6", "_compute_refc6"}
         return (not helpers.intersection(vars(layer))
                 and all(type(x) in (float, int) and 0 < x < math.inf for x in (layer.Hartree_in_E, layer.Bohr_in_R))
                 and ((layer.cutoff is None and layer.cuton is None)

@@ -245,6 +245,8 @@ def m3gnet(
     dim_edge_embedding: Optional[int] = None,
     dropout: float = 0.0,
     envelope_exponent: int = 3,
+    smooth_pair: bool = False,
+    triplet_atom: str = "sender",
 ) -> ComposableCore:
     if int(dim_embedding) < 1:
         raise ValueError(f"dim_embedding must be >= 1, got {dim_embedding}")
@@ -279,8 +281,9 @@ def m3gnet(
     if dim_edge < 1 or units < 1:
         raise ValueError("units and dim_edge_embedding must be >= 1")
     degree = max_l * num_rbf
-    embed = MaterialEmbed(max_l, num_rbf, dim_edge, threebody_cutoff, envelope_exponent)
-    blocks = [MaterialBlock(degree, dim_embedding, dim_edge, units, n_conv_hidden, dropout)
+    embed = MaterialEmbed(max_l, num_rbf, dim_edge, threebody_cutoff, envelope_exponent, smooth_pair=smooth_pair)
+    blocks = [MaterialBlock(degree, dim_embedding, dim_edge, units, n_conv_hidden, dropout,
+                            pair_width=embed.degree, triplet_atom=triplet_atom, activate_node_weight=smooth_pair)
               for _ in range(num_blocks)]
     return ComposableCore(
         embed, blocks, FeatureHead(), GraphRequires(optional_cutoff_values=False,
@@ -288,7 +291,8 @@ def m3gnet(
         builder=build_material_stack, architecture="m3gnet",
         _joint_cpu_force_inference=True, _joint_cuda_force_inference=True,
         _match_training_dropout=bool(dropout),
-        positional_fields=("atom_embedding", "rbf", "Dij_sr", "vij_sr", "idx_i_sr", "idx_j_sr"),
+        positional_fields=("atom_embedding", "rbf", "Dij_sr", "vij_sr", "idx_i_sr", "idx_j_sr")
+                          + (("recipe_zonal_rbf",) if smooth_pair else ()),
         dim_embedding=dim_embedding, dim_feature_out=dim_embedding, feature_irreps=f"{dim_embedding}x0e",
         units=units, readout_hidden_width=units, num_blocks=num_blocks, num_rbf=num_rbf, max_l=max_l,
         degree=degree, cutoff_sr=cutoff_sr, threebody_cutoff=threebody_cutoff, dim_edge=dim_edge,
@@ -315,6 +319,8 @@ def mattersim(
     attention_cutoff: Optional[float] = None,
     ffn_dim: Optional[int] = None,
     use_centrality: bool = True,
+    smooth_pair: bool = False,
+    triplet_atom: str = "sender",
 ) -> ComposableCore:
     if num_attn_layers is None:
         num_attn_layers = num_blocks
@@ -351,7 +357,8 @@ def mattersim(
     if resolved_ffn < 1:
         raise ValueError(f"ffn_dim must be >= 1, got {ffn_dim}")
     core = m3gnet(dim_embedding, num_rbf, cutoff_sr, max_l, num_blocks, threebody_cutoff,
-                  units, n_conv_hidden, dim_edge_embedding, dropout, envelope_exponent)
+                  units, n_conv_hidden, dim_edge_embedding, dropout, envelope_exponent,
+                  smooth_pair=smooth_pair, triplet_atom=triplet_atom)
     core.architecture = "mattersim"
     core.num_attn_layers = int(num_attn_layers)
     core.num_heads = int(num_heads)

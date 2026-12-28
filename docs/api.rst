@@ -4,6 +4,12 @@ API Documentation
 Offline model checks
 --------------------
 
+To evaluate one design, follow :doc:`user_guide/models/recipe_assessment`.
+
+.. autofunction:: enerzyme.assess
+
+.. autofunction:: enerzyme.diagnostics.compare_assessments
+
 For examples see :doc:`user_guide/models/recipe_certification`,
 :doc:`user_guide/models/recipe_trace` and
 :doc:`user_guide/models/recipe_rotation_selection`.

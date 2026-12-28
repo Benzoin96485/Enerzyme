@@ -81,7 +81,9 @@ class BaseFFModule(ABC, Module):
         relevant_input_fields = self._input_fields
         if torch.compiler.is_compiling():
             if type(self).get_relevant_input_fields is not BaseFFModule.get_relevant_input_fields:
-                relevant_input_fields = self._compiled_input_fields(tuple(net_input.keys()), id(self))
+                # Iterating homogeneous Data avoids list(PyG KeysView) on Dynamo 2.5.
+                keys = (name for name, _ in net_input) if isinstance(net_input, Data) else net_input.keys()
+                relevant_input_fields = self._compiled_input_fields(tuple(keys), id(self))
         elif not self.adapted_relevant_fields:
             self._get_relevant_input_fields(net_input.keys())
             relevant_input_fields = self._input_fields
@@ -93,7 +95,9 @@ class BaseFFModule(ABC, Module):
                 else:
                     relevant_input[k] = net_input.get(self._name_mapping.get(k, k), None)
         else:
-            net_output = net_input.copy()
+            # Dynamo 2.5 treats dict.copy() as the original source when
+            # reconstructing a returned dictionary, dropping added fields.
+            net_output = {**net_input} if torch.compiler.is_compiling() else net_input.copy()
             for k in relevant_input_fields:
                 relevant_input[k] = net_input.get(self._name_mapping.get(k, k), None)
         if extra_inputs is not None:
@@ -150,7 +154,20 @@ class BaseFFCore(BaseFFModule):
         self.post_sequence = Sequential()
         self.test_mode = False
 
-    def forward(self, net_input, *, _ase_force=None):
+    def _apply(self, fn, recurse=True):
+        # A configuration can install a measured policy on CPU before
+        # .to(device, dtype). The candidate graphs depend on both. Rebuild
+        # after child kernels have moved, keeping the original measurements
+        # and all runtime target checks. Static / receiver plans are separate.
+        result = super()._apply(fn, recurse=recurse)
+        policy = getattr(getattr(self, "layer_plan", None), "policy", None)
+        if policy is not None:
+            from ..mp.fusion import plan_layers
+
+            self.layer_plan = plan_layers(self, policy=policy)
+        return result
+
+    def forward(self, net_input, *, _readout=None):
         # An explicit mixed policy relies on receiving the original FP64
         # graph. Promoting already narrowed coordinates here loses that input.
         if getattr(self, "precision_input_dtype", None) is not None:
@@ -168,6 +185,7 @@ class BaseFFCore(BaseFFModule):
                 compiled_coordinate_vjp, compiling_fullgraph, forward_with_coordinate_gradients, retained_inference,
                 inductor_force_device, force_backend, native_forces, using_inductor,
                 compiled_forces_with_options, cpu_force_options, inductor_options, requires_native_force_training,
+                _LEGACY_CPU_SCATTER, _force_coordinates, compile_cpu_scatter, cpu_scatter_options,
             )
 
             if requires_native_force_training(self, net_input):
@@ -230,6 +248,26 @@ class BaseFFCore(BaseFFModule):
                     return compiled_forces_with_options(self, net_input, device, required)
                 else:
                     return native_forces(self, net_input)
+            if _LEGACY_CPU_SCATTER and using_inductor():
+                coords = _force_coordinates(self, net_input, ("cpu", "cuda"), True, None)
+                if coords is None:  # Also cover energy-only models.
+                    coords = net_input.get("Ra")
+                if coords is not None and coords.device.type == "cpu":
+                    dropout = (torch.__version__ < (2, 6) and self.training
+                               and getattr(self, "_match_training_dropout", False))
+                    unsafe, explicit, dynamic = cpu_scatter_options(dropout)
+                    if unsafe:
+                        reason = ("Fullgraph CPU dropout training on PyTorch 2.5 requires "
+                                  "an eager backend. Use ordinary torch.compile for Inductor." if dropout else
+                                  "Fullgraph single-thread CPU scatter requires "
+                                  "options={'cpp.dynamic_threads': True} on PyTorch 2.5 and 2.6.")
+                        torch._assert(not compiling_fullgraph(), reason)
+                        if explicit:
+                            return native_forces(self, net_input)
+                        # Dynamo 2.5 stores assume_constant_result in a
+                        # shared global that a nested trace can overwrite.
+                        shape_mode = None if dynamic is None else (True if dynamic else False)
+                        return compile_cpu_scatter(self, net_input, shape_mode, dropout)
             if compiling_fullgraph():
                 return forward_with_coordinate_gradients(self, net_input)
             if self.training:
@@ -247,25 +285,30 @@ class BaseFFCore(BaseFFModule):
                 )
                 joint = (cpu_joint and device == "cpu") or (cuda_joint and device == "cuda")
             return retained_inference(self, net_input, joint=joint)
-        if _ase_force is not None:
-            return self._run_layers(net_input, _ase_force=_ase_force)
+        if _readout is not None:
+            return self._run_layers(net_input, _readout=_readout)
         return self._run_layers(net_input)
 
-    def _run_layers(self, net_input, *, prepared_topology=None, _ase_force=None):
+    def _run_layers(self, net_input, *, prepared_topology=None, _readout=None):
         plan = None if torch.compiler.is_compiling() else getattr(self, "layer_plan", None)
-        if (plan is not None and plan.policy is not None and isinstance(net_input, dict)
-                and torch.is_tensor(net_input.get("cell"))):
-            from ..mp.fusion_cost import periodic_derivatives
-            with periodic_derivatives(self, net_input):
-                return self._execute_layers(net_input, plan, prepared_topology, _ase_force)
-        return self._execute_layers(net_input, plan, prepared_topology, _ase_force)
+        if plan is not None and plan.policy is not None:
+            from ..mp.fusion_cost import workload_inputs
+            with workload_inputs(self, net_input, readout=_readout):
+                return self._execute_layers(net_input, plan, prepared_topology, _readout)
+        return self._execute_layers(net_input, plan, prepared_topology, _readout)
 
-    def _execute_layers(self, net_input, plan, prepared_topology, _ase_force):
+    def _execute_layers(self, net_input, plan, prepared_topology, _readout):
         adaptive = plan is not None and plan.policy is not None
         projection = None
         boundary = getattr(self, "_precision_after_geometry", None)
         coordinates = net_input["Ra"] if boundary is not None else None
-        for layer in self.pre_sequence:
+        stages = self.pre_sequence
+        if getattr(self, "_precision_radial", False):
+            from ..mp.precision_core import execute_radial_prefix
+
+            net_input = execute_radial_prefix(self, net_input)
+            stages = tuple(stages)[3:]
+        for layer in stages:
             if layer.test_only and not self.test_mode:
                 continue
             elif layer.test_exclude and self.test_mode:
@@ -309,9 +352,12 @@ class BaseFFCore(BaseFFModule):
                         net_output = updated
                         skip = plan.pair_end(position)
                         continue
-                # ASE can combine the final ensemble force and its mean reduction.
-                if layer is _ase_force and position == len(self.post_sequence) - 2:
-                    return layer.reduce_mean_force(net_output, self.post_sequence[-1])
+                # An explicitly requested readout can combine a terminal
+                # derivative with its consumers (ensemble mean or stress).
+                if _readout is not None and layer is _readout[0] and position == _readout[1]:
+                    result = _readout[2](net_output)
+                    if result is not NotImplemented:
+                        return result
                 net_output = plan.invoke(self, layer, net_output) if adaptive else layer(net_output)
         return net_output
     
@@ -319,7 +365,7 @@ class BaseFFCore(BaseFFModule):
         """Place radius geometry, embeddings, and post-core heads around this Core.
 
         The Core inserts its own :class:`DistanceLayer` (``vij_lr``). A
-        ``DistanceLayer`` already listed in ``built_layers`` is skipped.
+        ``DistanceLayer`` before the Core supplies its reduction order.
         :class:`RangeSeparationLayer` index fields are renamed from the
         long-range names onto ``idx_i`` / ``idx_j``. Everything before the
         Core goes into ``pre_sequence``; everything after goes into
@@ -339,6 +385,7 @@ class BaseFFCore(BaseFFModule):
                 continue
             if pre_core:
                 if isinstance(layer, DistanceLayer):
+                    self.calculate_distance._set_reduction(layer.distance_reduction)
                     continue
                 if isinstance(layer, RangeSeparationLayer):
                     layer.reset_field_name(idx_i_lr="idx_i", idx_j_lr="idx_j")

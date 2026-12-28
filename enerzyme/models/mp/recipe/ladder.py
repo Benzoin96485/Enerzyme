@@ -156,4 +156,6 @@ def emit(graph, module, op, inputs, args, sphere, n, i):
         options = (opt["exchange"], True)
         opt = opt["lmax"]
     product = module(lambda: SparseCGProduct(width, left, right, opt), a, b, *options)
+    if kind == "sparse_cg" and left == right and 2 <= left <= 5 and opt <= left:
+        product.meta["packed_cg"] = args[0].domain
     return call(pack_features, (product,))

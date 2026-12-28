@@ -9,6 +9,12 @@ from torch.autograd.function import once_differentiable
 import triton
 import triton.language as tl
 
+from .triton_support import resolve_neg, row_input
+
+# A tuple of live tensors in a JIT helper needs tuple support in the
+# device language. Older frontends can silently take only its first item.
+DEVICE_TUPLES = hasattr(tl, "tuple")
+
 
 @triton.jit
 def _segment_sum(
@@ -323,7 +329,7 @@ def reduce_rows(x, graph, reverse=False):
     n = x.size(0)
     if not x.numel():
         return x.new_zeros((graph.size, *x.shape[1:]))
-    values = x.contiguous().view(n, -1)
+    values = x.contiguous().resolve_neg().view(n, -1)
     width = values.size(1)
     tile = min(triton.next_power_of_2(width), 256)
     offsets = graph.reverse_offsets if reverse else graph.offsets
@@ -346,7 +352,7 @@ class SegmentSum(torch.autograd.Function):
 
 def _matrix_args(*values):
     for x in values:
-        x = x if x.stride(-1) == 1 else x.contiguous()
+        x = row_input(x)
         yield x
         yield x.stride(0)
 
@@ -389,6 +395,9 @@ class EdgeSwiGLU(torch.autograd.Function):
 
 
 def _edge_scores(q, k, graph, features=None):
+    q, k = resolve_neg(q, k)
+    if features is not None:
+        features = features.contiguous().resolve_neg()
     _, h, d = q.shape
     score = q.new_empty((len(graph.i), h))
     _mh_edge_dot_fwd_kernel[len(graph.i),](
@@ -398,6 +407,8 @@ def _edge_scores(q, k, graph, features=None):
 
 
 def _node_sum(weights, values, graph, reverse=False, features=None, own=None, df=None):
+    weights, values = resolve_neg(weights, values)
+    features, own = resolve_neg(features, own, contiguous=True)
     m, h, d = values.shape
     out = values.new_empty((m, h, d))
     _weighted_node_sum_kernel[m, h](
@@ -421,8 +432,8 @@ class HeadDot(torch.autograd.Function):
     @once_differentiable
     def backward(ctx, dy):
         q, k, features = ctx.saved_tensors
-        df = torch.empty_like(features) if ctx.needs_input_grad[3] else None
-        dq = _node_sum(dy, k, ctx.graph, False, features, q.contiguous() if df is not None else None, df)
+        df = features.new_empty(features.shape) if ctx.needs_input_grad[3] else None
+        dq = _node_sum(dy, k, ctx.graph, False, features, q if df is not None else None, df)
         dk = _node_sum(dy, q, ctx.graph, True, features)
         return dq, dk, None, df
 
@@ -448,7 +459,7 @@ class FrozenRMS(torch.autograd.Function):
     def forward(ctx, x, weight, eps, mix):
         if weight.requires_grad:
             raise ValueError("FrozenRMS requires fixed weights")
-        x = x.contiguous()
+        x, weight = resolve_neg(x, weight, contiguous=True)
         ctx.save_for_backward(x, weight)
         width = x.numel() // x.size(0)
         ctx.opts = (width, weight.numel(), eps, mix, mix > 0, triton.next_power_of_2(width))
@@ -459,9 +470,9 @@ class FrozenRMS(torch.autograd.Function):
     @staticmethod
     @once_differentiable
     def backward(ctx, dy):
-        x, weight = ctx.saved_tensors
+        x, weight = resolve_neg(*ctx.saved_tensors, contiguous=True)
         dx = torch.empty_like(x)
-        _rms_norm_bwd1_kernel[x.size(0),](dy.contiguous(), x, weight, dx, *ctx.opts)
+        _rms_norm_bwd1_kernel[x.size(0),](dy.contiguous().resolve_neg(), x, weight, dx, *ctx.opts)
         return dx, None, None, None
 
 
@@ -470,7 +481,7 @@ class ScaleBanks(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, raw, weights, columns, widths):
-        raw, weights = raw.contiguous(), weights.contiguous()
+        raw, weights, columns = resolve_neg(raw, weights, columns, contiguous=True)
         ctx.save_for_backward(raw, weights, columns)
         n, d = raw.shape
         ctx.opts = (d, *widths, weights.size(1), triton.next_power_of_2(d))
@@ -481,9 +492,9 @@ class ScaleBanks(torch.autograd.Function):
     @staticmethod
     @once_differentiable
     def backward(ctx, *grads):
-        raw, weights, columns = ctx.saved_tensors
+        raw, weights, columns = resolve_neg(*ctx.saved_tensors, contiguous=True)
         dr, dw = torch.empty_like(raw), torch.empty_like(weights)
         _head_attn_scale_bwd1_kernel[raw.size(0),](
-            *(g.contiguous() for g in grads), raw, weights, columns, dr, dw, *ctx.opts
+            *resolve_neg(*grads, contiguous=True), raw, weights, columns, dr, dw, *ctx.opts
         )
         return dr, dw, None, None

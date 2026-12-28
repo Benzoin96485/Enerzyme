@@ -6,6 +6,7 @@ Displacements point from receiver to sender in both implementations.
 """
 
 import math
+from dataclasses import dataclass
 
 import torch
 from torch import Tensor, nn
@@ -46,7 +47,27 @@ def dense_operator(kernel: Tensor, i: Tensor, j: Tensor, n: int) -> Tensor:
     return pairs.view(n, n, d, d).transpose(1, 2).reshape(n * d, n * d)
 
 
-def prepare_multipoles(i, j, vij, n, dtype, cutoff, charges, backend, switch_width=0.0):
+@dataclass(frozen=True)
+class _MultipoleRows:
+    """Select the original long-range pairs, before the differentiable field."""
+
+    cutoff: float
+    before_vjp = True
+    force_input_fields = ("vij_lr",)
+
+    @property
+    def force_cache_key(self):
+        return "multipole_rows", self.cutoff
+
+    def prepare(self, ctx):
+        return _multipole_rows(ctx.inputs["vij_lr"], self.cutoff)
+
+
+def _multipole_rows(vij, cutoff):
+    return (vij.square().sum(-1) < cutoff ** 2).nonzero().flatten()
+
+
+def prepare_multipoles(i, j, vij, n, dtype, cutoff, charges, backend, switch_width=0.0, *, rows=None):
     """Build a reusable dipole or charge–dipole operator for one geometry."""
     # The same operator serves all response layers and integration. Bound the
     # dense workspace and avoid allocating quadratic storage on sparse graphs.
@@ -62,7 +83,7 @@ def prepare_multipoles(i, j, vij, n, dtype, cutoff, charges, backend, switch_wid
     if not dense:
         # A full neighbor list can extend far beyond the field radius.
         # Compact it before any [edges, components, channels] gather.
-        keep = (vij.square().sum(-1) < cutoff ** 2).nonzero().flatten()
+        keep = _multipole_rows(vij, cutoff) if rows is None else rows
         i, j, vij = i.index_select(0, keep), j.index_select(0, keep), vij.index_select(0, keep)
     kernel = multipole_kernel(vij, cutoff, charges, switch_width)
     operator = dense_operator(kernel, i, j, n) if dense else kernel
@@ -131,6 +152,7 @@ class PIMABlock(Block):
         self.cutoff = cutoff
         self.switch_width = validate_switch_width(switch_width, cutoff)
         self.backend = backend
+        self._vjp_rows = (_MultipoleRows(cutoff),) if backend != "dense" else ()
         self.pole = _projection(width)
         self.charge = _projection(width) if charges else None
         self.responses = nn.ModuleList(
@@ -144,8 +166,10 @@ class PIMABlock(Block):
         if i is None or j is None or vij is None:
             raise ValueError("PIMA requires the long-range idx_i, idx_j and vij_lr")
         n = x.shape[0]
+        rows = ctx.cache.get(("multipole_rows", self.cutoff))
         operator, i, j = prepare_multipoles(
-            i, j, vij, n, x.dtype, self.cutoff, self.charge is not None, self.backend, self.switch_width
+            i, j, vij, n, x.dtype, self.cutoff, self.charge is not None, self.backend, self.switch_width,
+            **({"rows": rows} if rows is not None else {}),
         )
         if hasattr(self, "fn"):
             from ..recipe.vector_long import polarization_step

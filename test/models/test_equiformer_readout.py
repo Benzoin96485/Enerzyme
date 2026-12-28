@@ -31,6 +31,20 @@ def test_extract_scalar_0e_from_mixed_irreps():
     assert scalar_0e_dim(irreps) == 4
 
 
+def test_compiled_scalar_extraction_tracks_equal_width_layout_changes():
+    x = torch.arange(15, dtype=torch.float32).reshape(3, 5).requires_grad_()
+    run = torch.compile(extract_scalar_0e, backend="eager", fullgraph=True)
+    for layout, columns in (("1x0e+1x1o+1x0e", [0, 4]), ("1x1o+2x0e", [3, 4])):
+        scalars = run(x, layout)
+        torch.testing.assert_close(scalars, x[:, columns])
+        weights, = torch.autograd.grad(scalars.sum(), x)
+        target = torch.zeros_like(x)
+        target[:, columns] = 1
+        torch.testing.assert_close(weights, target)
+    # Dynamo must keep the parser available after specializing a string.
+    torch.testing.assert_close(extract_scalar_0e(x, o3.Irreps("5x0e")), x)
+
+
 def test_simple_readout_two_layer_without_irreps():
     torch.manual_seed(0)
     n, d = 6, 8

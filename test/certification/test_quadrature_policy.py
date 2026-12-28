@@ -30,6 +30,10 @@ def test_refined_tables_update_source_contracts_without_editing_the_original(nam
     initial, rng = _identity(model), torch.get_rng_state()
     tuned, decisions = rebuild_precision_tables(model, quadrature_order=17)
     assert decisions["quadrature"]
+    if backend == "standalone":
+        from enerzyme.models.mp.recipe import explain_continuity
+
+        assert not any(r["reason"] == "live_recipe_mismatch" for r in explain_continuity(tuned)["checks"])
     assert _identity(model) == initial
     assert torch.equal(rng, torch.get_rng_state())
     assert model_digest(tuned) != initial["tensors_sha256"]
@@ -60,6 +64,20 @@ def test_quaternion_frame_recognizes_only_exact_and_widened_canonical_couplings(
     assert "_quadrupole_cg" in str(analyze_symmetry(kept)["unsupported"])
 
 
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_refinement_checks_old_settings_and_rebinds_only_the_checked_grid(backend):
+    from enerzyme.models.preset_source import checked_source
+
+    model = _model("equiformer_v2", backend)
+    owner = model.blocks[0].module.ffn.SO3_grid[2][2]
+    owner.lat_resolution += 1
+    with pytest.raises(ValueError, match="changed after construction"):
+        rebuild_precision_tables(model, quadrature_order=17)
+    owner.lat_resolution -= 1
+    tuned, _ = rebuild_precision_tables(model, quadrature_order=17, preserve_fp64=True)
+    assert checked_source(tuned) == checked_source(model)
+
+
 def test_grid_refinement_never_legitimizes_stale_metadata_or_custom_tables():
     shell = _model("equiformer_v2", "recipe")
     with torch.no_grad():
@@ -72,6 +90,12 @@ def test_grid_refinement_never_legitimizes_stale_metadata_or_custom_tables():
     stray = _model("escn", "standalone")
     block = next(name for name, info in stray.recipe_plan["blocks"].items()
                  if any(op["kind"] == "s2_grid" for op in info["program"]["ops"]))
+    owner = stray.blocks[stray.recipe_plan["blocks"][block]["index"]]
+    saved = owner._recipe_program
+    owner._recipe_program = {}
+    with pytest.raises(ValueError, match="differ"):
+        rebuild_precision_tables(stray, quadrature_order=17)
+    owner._recipe_program = saved
     stray.recipe_plan["blocks"][block]["program"]["ops"].clear()
     with pytest.raises(ValueError, match="differ"):
         rebuild_precision_tables(stray, quadrature_order=17)

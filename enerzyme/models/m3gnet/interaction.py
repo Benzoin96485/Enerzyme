@@ -32,9 +32,18 @@ class M3GNetBlock(Module):
         units: int,
         n_conv_hidden: int,
         dropout: float,
+        *,
+        pair_width: int | None = None,
+        triplet_atom: str = "sender",
+        activate_node_weight: bool = False,
     ) -> None:
         super().__init__()
         self.degree = int(degree)
+        if triplet_atom not in ("sender", "receiver"):
+            raise ValueError("triplet_atom must be sender or receiver")
+        self.triplet_atom = triplet_atom
+        self.node_activation = torch.nn.SiLU() if activate_node_weight else None
+        self.pair_width = self.degree if pair_width is None else pair_width
         self.dim_node = int(dim_node)
         self.dim_edge = int(dim_edge)
         hidden = [int(units)] * int(n_conv_hidden)
@@ -54,8 +63,8 @@ class M3GNetBlock(Module):
         self.node_mlp = GatedMLP(
             packed, hidden, self.dim_node, activate_last=True, use_bias=True
         )
-        self.edge_weight = Linear(self.degree, self.dim_edge, bias=False)
-        self.node_weight = Linear(self.degree, self.dim_node, bias=False)
+        self.edge_weight = Linear(self.pair_width, self.dim_edge, bias=False)
+        self.node_weight = Linear(self.pair_width, self.dim_node, bias=False)
         self.dropout = NativeDropout(float(dropout)) if float(dropout) > 0 else None
 
     def forward(
@@ -79,7 +88,8 @@ class M3GNetBlock(Module):
         aggregated = edge.new_zeros(edge.shape[0], self.degree)
         if idx_ij.numel() > 0:
             end_atom = self.atom_act(self.atom_to_basis(node))
-            neighbor = end_atom[idx_j[idx_ik]]
+            endpoint = idx_i if self.triplet_atom == "receiver" else idx_j
+            neighbor = end_atom[endpoint[idx_ik]]
             weight = envelope[idx_ij] * envelope[idx_ik]
             basis = joint * neighbor * weight.unsqueeze(-1)
             aggregated = scatter_sum(basis, idx_ij, edge.shape[0])
@@ -96,6 +106,8 @@ class M3GNetBlock(Module):
         message = self.node_mlp(packed)
         if radial_node is None:
             radial_node = self.node_weight(rbf)
+        if self.node_activation is not None:
+            radial_node = self.node_activation(radial_node)
         message = message * radial_node
         node = node + scatter_sum(message, idx_i, node.shape[0])
         if self.dropout is not None:

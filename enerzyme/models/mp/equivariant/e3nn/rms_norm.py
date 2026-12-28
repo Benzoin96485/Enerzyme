@@ -15,8 +15,23 @@ import torch
 from e3nn.o3 import Irreps
 from torch import Tensor, nn
 
-
+from ...nn.md_kernels import rms_trial
 from ...nn.norm import flat_rms_scale
+
+
+def _frozen_trial(module, x, owner, kind):
+    if not torch.compiler.is_compiling() and not torch.jit.is_tracing():
+        trial = rms_trial()
+        if trial is not None and not trial.get("unavailable"):
+            try:
+                from ._frozen_rms import attempt
+            except ImportError as ex:
+                if (ex.name or "").split(".")[0] != "triton":
+                    raise
+                trial["unavailable"] = True
+                return
+
+            return attempt(module, x, owner, kind, trial)
 
 
 def multiplicity_index(irreps):
@@ -88,6 +103,10 @@ class EquivariantRMSNormSH(nn.Module):
             self.register_parameter("affine_bias", None)
 
     def forward(self, features: Tensor) -> Tensor:
+        if not torch.jit.is_scripting():
+            trial = _frozen_trial(self, features, EquivariantRMSNormSH, 0)
+            if trial is not None:
+                return trial
         if features.shape[-1] != self.feature_width:
             raise ValueError(
                 f"feature width {features.shape[-1]} != irreps.dim {self.feature_width}"
@@ -183,6 +202,10 @@ class RMSLayerNorm(nn.Module):
             self.affine_bias = None
 
     def forward(self, node_input: Tensor) -> Tensor:
+        if not torch.jit.is_scripting():
+            trial = _frozen_trial(self, node_input, RMSLayerNorm, 1)
+            if trial is not None:
+                return trial
         if node_input.shape[-1] != self.feature_width:
             raise ValueError(
                 f"feature width {node_input.shape[-1]} != irreps.dim {self.feature_width}"
@@ -295,6 +318,10 @@ class EqnormRMSNorm(nn.Module):
         )
 
     def forward(self, node_input: Tensor) -> Tensor:
+        if not torch.jit.is_scripting():
+            trial = _frozen_trial(self, node_input, EqnormRMSNorm, 2)
+            if trial is not None:
+                return trial
         if node_input.ndim != 2 or node_input.shape[-1] != self.feature_width:
             raise ValueError(
                 f"EQNorm RMSNorm expects [N, {self.feature_width}], "

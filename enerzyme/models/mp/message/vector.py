@@ -1,5 +1,7 @@
 """Common operations for Cartesian-vector message-passing presets."""
 
+from dataclasses import dataclass
+
 import torch
 from torch import nn
 
@@ -28,12 +30,30 @@ class ScalarNormBlock(Block):
         self.norm = norm
 
     def forward(self, state, ctx):
-        return state._replace(scalar=self.norm(state.scalar))
+        return state.with_scalar(self.norm(state.scalar))
+
+
+@dataclass(frozen=True)
+class _NonselfRows:
+    # Dynamo 2.5 cannot infer boolean indexing shapes inside a coordinate VJP.
+    defer = True
+    force_cache_key = "nonself_rows"
+    before_vjp = True
+
+    @staticmethod
+    def training_mask(ctx):
+        return ctx.receiver != ctx.sender
+
+    def prepare(self, ctx):
+        return torch.where(self.training_mask(ctx))[0]
 
 
 def build_attention_stack(core, built_layers):
     core.adopt_radius_stack(built_layers)
     embed = core.embed
+    from ...et.interaction import ETNeighborEmbedding
+    rows = (_NonselfRows(),) if type(embed.neighborhood) is ETNeighborEmbedding else ()
+    embed._vjp_rows = rows + tuple(r for b in core.blocks for r in getattr(b, "_vjp_rows", ()))
     radial = None
     for layer in built_layers:
         if layer is core:
@@ -144,6 +164,7 @@ class VectorAttentionEmbed(SelfPairInput, Embed):
         if self.include_self and inputs.get("idx_added_self_sr") is None:
             receiver, sender, vec, dist, basis, window = insert_missing_self_pairs(
                 n, receiver, sender, vec, dist, basis, window, enabled=True,
+                missing=ctx.cache.get("missing_self_pairs"),
                 radial_basis=self._radial_holder[0] if self._radial_holder else None, num_rbf=self.num_rbf,
             )
         direction = unit_direction(vec, dist)
@@ -154,7 +175,10 @@ class VectorAttentionEmbed(SelfPairInput, Embed):
             if inputs.get("Za") is None:
                 raise ValueError("neighbor_embedding requires atomic numbers Za")
             args = inputs["Za"].long(), x, receiver, sender
-            if distance is None:
+            rows = ctx.cache.get("nonself_rows")
+            if rows is not None and distance is None:
+                x = self.neighborhood(*args, basis, window, rows=rows)
+            elif distance is None:
                 x = self.neighborhood(*args, basis, window)
             else:
                 x = self.neighborhood(*args, distance, window, projected=True)

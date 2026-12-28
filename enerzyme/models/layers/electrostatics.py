@@ -6,8 +6,9 @@ from . import BaseFFLayer
 from .molecular_blocks import intramolecular_pairs, sparse_pair_tiles
 from ..mp.nn.md_kernels import md_edge_limit
 from .molecular_coulomb import MolecularChargePotential, MolecularCoulombTail
-from ..mp.ops import batch_size_from_counts, scatter_sum
+from ..mp.ops import batch_size_from_counts, scatter_sum, structure_sum
 from ..mp.ops.attention import sparse_head_dot
+from ..mp.fusion_cost import planned_kernel
 from ..mp.ops.scatter import validate_accumulation_precision
 from ..mp.precision_regions import affine_sources, bind_affines
 from ..mp.ops.gaussian import gaussian_coulomb
@@ -110,7 +111,7 @@ class ChargeConservationLayer(BaseFFLayer):
         dtype = self._public_dtype.dtype if hasattr(self, "_public_dtype") else Qa.dtype
         if promote:
             Qa = Qa.double()
-        raw_Q = scatter_sum(Qa, batch_seg, size)
+        raw_Q = structure_sum(Qa, batch_seg, size)
         if Q is None: #assume desired total charge zero if not given
             Q = torch.zeros_like(N_per_batch)
         correction = (Q.view(view_shape) - raw_Q) / N_per_batch.view(view_shape).clamp_min(1)
@@ -498,14 +499,17 @@ def neutral_charge_equilibration(
             charges, weights, target = charges.float(), weights.float(), target.float()
         if not torch.finfo(weights.dtype).tiny <= eps <= torch.finfo(weights.dtype).max:
             raise ValueError("eps must be representable as a normal number in the accumulation dtype")
-    if mode != "damped":
-        counts = scatter_sum(charges.new_ones((n_atoms, 1)), batch_seg)
-        count = counts[batch_seg].clamp_min(1)
     raw_sum = scatter_sum(weights, batch_seg)
+    # Infer the graph count once. Repeating max(batch_seg) produces unrelated
+    # symbolic sizes in older compilers even for the very same segment tensor.
+    size = raw_sum.shape[0]
+    if mode != "damped":
+        counts = scatter_sum(charges.new_ones((n_atoms, 1)), batch_seg, size)
+        count = counts[batch_seg].clamp_min(1)
     if mode == "legacy":
         dead = raw_sum <= 0
         effective = torch.where(dead[batch_seg], torch.ones_like(weights) / count, weights)
-        summed_weights = scatter_sum(effective, batch_seg)
+        summed_weights = scatter_sum(effective, batch_seg, size)
         summed_weights = summed_weights + torch.where(
             dead,
             torch.zeros_like(summed_weights),
@@ -514,7 +518,7 @@ def neutral_charge_equilibration(
     else:
         effective = weights if mode == "damped" else weights + eps / count
         summed_weights = raw_sum + eps
-    summed_charges = scatter_sum(charges, batch_seg)
+    summed_charges = scatter_sum(charges, batch_seg, size)
     delta = target.unsqueeze(-1) - summed_charges[batch_seg]
     updated = charges + effective / summed_weights[batch_seg] * delta
     if mode != "legacy":
@@ -744,21 +748,22 @@ class WeightedCoulombEnergyLayer(BaseFFLayer):
             distance, self.cutoff, self.epsilon_solvent, self.reaction_field
         )
         pair = self.kehalf * damping * kernel
-        edge = _charge_pair_energy(pair, charge_channels, weights, left, right)
+        trial = None if torch.compiler.is_compiling() else planned_kernel(self)
+        edge = _charge_pair_energy(pair, charge_channels, weights, left, right, trial=trial)
         energy = energy.index_add(0, left, edge)
         if add_both:
             energy = energy.index_add(0, right, edge)
         return energy
 
 
-def _charge_pair_energy(pair, charges, weights, left, right):
+def _charge_pair_energy(pair, charges, weights, left, right, *, trial=None):
     """Move stage weights to the atoms and factor the scalar distance kernel out of the sum."""
     if (not torch.compiler.is_compiling() and charges.dtype == pair.dtype == weights.dtype
             and pair.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled(pair.device.type)
             and pair.numel() >= max(charges.shape[0], 256) and charges.shape[1] > 1
             and (not pair.is_cuda or pair.numel() * charges.shape[1] >= (1 << 20)
                  or (torch.is_grad_enabled() and (charges.requires_grad or pair.requires_grad)))):
-        scores = sparse_head_dot(charges * weights, charges, left, right, 1)
+        scores = sparse_head_dot(charges * weights, charges, left, right, 1, trial=trial)
         return pair * scores.squeeze(-1)
     channel = pair.unsqueeze(-1) * charges[left] * charges[right]
     return (channel * weights.unsqueeze(0)).sum(dim=-1)
@@ -973,7 +978,5 @@ class AtomicCharge2DipoleLayer(BaseFFLayer):
         super().__init__(input_fields={"Qa", "Ra", "batch_seg", "N"}, output_fields={"M2"})
 
     def get_M2(self, Qa: Tensor, Ra: Tensor, batch_seg: Optional[Tensor]=None, N=None) -> Tensor:
-        if batch_seg is None:
-            batch_seg = torch.zeros(Qa.shape[0], dtype=torch.long, device=Qa.device)
         Pa = Qa.unsqueeze(1) * Ra.view((-1, 3, 1) if Qa.dim() > 1 else (-1, 3))
-        return scatter_sum(Pa, batch_seg, batch_size_from_counts(N))
+        return structure_sum(Pa, batch_seg, batch_size_from_counts(N))

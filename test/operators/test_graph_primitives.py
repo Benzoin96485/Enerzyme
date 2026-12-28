@@ -21,16 +21,45 @@ def reproducible_inputs():
         yield
 
 
-def _compare(fn, reference, *inputs):
-    expected = reference(*inputs)
+def _compare(fn, reference, *inputs, tuple_kernel=None):
+    plain = tuple(x.detach().resolve_neg().requires_grad_() for x in inputs)
+    expected = reference(*plain)
     actual = fn(*inputs)
+    if tuple_kernel:
+        import triton.language as tl
+
+        # Verify the fast path is still exercised on a capable frontend.
+        selected = type(actual[0].grad_fn).__name__ == tuple_kernel + "Backward"
+        assert selected == hasattr(tl, "tuple")
     torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
-    weights = tuple(torch.randn_like(x) for x in expected)
+    # Seed the reverse pass with lazy signs too. Saved tensors and
+    # cotangents cross distinct raw-pointer boundaries.
+    weights = tuple(torch.randn_like(x)._neg_view() for x in expected)
 
-    def grad(outputs):
-        return torch.autograd.grad(outputs, inputs, weights)
+    grad = torch.autograd.grad(actual, inputs, weights)
+    oracle = torch.autograd.grad(expected, plain, tuple(w.resolve_neg() for w in weights))
+    torch.testing.assert_close(grad, oracle, atol=3e-5, rtol=2e-4)
 
-    torch.testing.assert_close(grad(actual), grad(expected), atol=3e-5, rtol=2e-4)
+
+def test_lazy_sign_is_not_a_contiguity_or_type_check():
+    from enerzyme.models.mp.ops.triton_support import resolve_neg, row_input
+
+    # A conjugated complex feature is a public way to obtain a strided
+    # lazy sign. Even an already contiguous view can carry one.
+    z = torch.tensor([[1+2j, 3-4j], [5-6j, 7+8j]], requires_grad=True)
+    x = z.conj().imag
+    index = torch.tensor([0, -1])._neg_view()
+    assert x.is_neg() and index.is_neg() and index.is_contiguous()
+    for dense in (False, True):
+        a, b, c = resolve_neg(x, index, None, contiguous=dense)
+        assert not a.is_neg() and not b.is_neg() and c is None
+        torch.testing.assert_close(a, -z.imag)
+        assert b.tolist() == [0, 1]
+        torch.testing.assert_close(torch.autograd.grad(a.sum(), z, retain_graph=True)[0], -1j * torch.ones_like(z))
+    plain = torch.randn(4, 5)[:, :3]
+    assert row_input(plain).data_ptr() == plain.data_ptr()
+    assert resolve_neg(plain)[0].data_ptr() == plain.data_ptr()
+    assert row_input(x).stride(-1) == 1
 
 
 def test_invalid_layouts():
@@ -67,23 +96,37 @@ def test_prebuilt_csr_checks_determinism_only_for_atomic_paths():
             graph.use_triton(values.double(), atomic=True)
 
 
+def test_csr_gates_tuple_kernels_independently_of_atomics_and_device_model():
+    from types import SimpleNamespace
+
+    x = torch.tensor([0, 1])
+    graph = FrozenCSR(x, x, 2)
+    graph.backend = SimpleNamespace(DEVICE_TUPLES=False)
+    assert graph.use_triton(x.float())
+    assert not graph.use_triton(x.float(), tuples=True)
+    graph.backend.DEVICE_TUPLES = True
+    assert graph.use_triton(x.float(), tuples=True)
+
+
 CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton CUDA")
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=CUDA)])
-@pytest.mark.parametrize("empty", [True, False])
-def test_csr_operations(device, empty):
+@pytest.mark.parametrize("empty,signed", [(True, False), (False, False), (False, True)])
+def test_csr_operations(device, empty, signed):
     if device == "cuda":
         pytest.importorskip("triton")
     # Receiver 1 is isolated. There are repeated pairs and a self edge.
     i = torch.tensor([0, 0, 0, 2, 3, 3], device=device)[: 0 if empty else 6]
     j = torch.tensor([3, 2, 2, 3, 0, 3], device=device)[: len(i)]
-    g = FrozenCSR(i, j, 4, triton=device == "cuda")
+    inputs = ((-i)._neg_view(), (-j)._neg_view()) if signed else (i, j)
+    g = FrozenCSR(*inputs, 4, triton=device == "cuda")
     ref = SitePairs(i, j, 4)
     n = len(i)
 
     def x(*shape):
-        return torch.randn(shape, device=device, requires_grad=True)
+        y = torch.randn(shape, device=device, requires_grad=True)
+        return y._neg_view() if signed else y
 
     _compare(lambda z: (g.sum(z),), lambda z: (ref.sum(z),), x(n, 3, 7))
     _compare(
@@ -151,7 +194,6 @@ def test_csr_operations(device, empty):
 @CUDA
 def test_gaussian_and_hybrid_fields():
     pytest.importorskip("triton")
-    from enerzyme.models.mp.ops._gaussian_cuda import GaussianPairs
     from enerzyme.models.mp.basis._hybrid_cuda import HybridPairs
 
     i, j = torch.tensor([[0, 0, 0, 2], [3, 2, 2, 1]], device="cuda")
@@ -177,22 +219,13 @@ def test_gaussian_and_hybrid_fields():
     a = torch.randn(4, 3, 3, device="cuda")
     shape = (a @ a.transpose(1, 2) + torch.eye(3, device="cuda")).requires_grad_()
 
-    def fused(s, d, u):
-        p, ld, tr, sa, sb, gaussian, overlap, cov = GaussianPairs.apply(s, d, u, g)
-        return (
-            p,
-            sa,
-            sb,
-            tr,
-            torch.stack((overlap, gaussian, ld * 0.1, sa, sb, cov), -1),
-        )
-
     _compare(
-        fused,
+        lambda *x: gaussian_overlap(g, *x),
         lambda *x: gaussian_overlap(ref, *x),
         shape,
         torch.randn(4, 3, device="cuda", requires_grad=True),
         torch.randn(4, 3, device="cuda", requires_grad=True),
+        tuple_kernel="GaussianPairs",
     )
 
 
@@ -201,7 +234,7 @@ def test_gaussian_and_hybrid_fields():
 def test_cartesian_sums(ev, eq, db):
     pytest.importorskip("triton")
     from enerzyme.models.mp.equivariant.cartesian import symmetric_traceless
-    from enerzyme.models.mp.ops._cartesian_sum_cuda import VectorSum, QuadrupoleSum
+    from enerzyme.models.mp.ops.cartesian_messages import projected_sum
 
     i, j = torch.tensor([[0, 0, 0, 2, 2, 2], [3, 2, 2, 1, 0, 1]], device="cuda")
     graph = FrozenCSR(i, j, 4, triton=True)
@@ -230,17 +263,6 @@ def test_cartesian_sums(ev, eq, db):
             ),
         )
 
-    _compare(
-        lambda *a: (VectorSum.apply(*a, graph),),
-        vector,
-        u,
-        x(n, 3),
-        v,
-        x(n, 3, eq),
-        b,
-        x(n, 4 * ev + db),
-    )
-
     def quad(u, q, v, b, g):
         def outer(left):
             return symmetric_traceless(left.unsqueeze(2) * u[:, None, :, None])
@@ -258,14 +280,21 @@ def test_cartesian_sums(ev, eq, db):
             ),
         )
 
+    def separate(u, p, v, q, qu, b, fv, fq):
+        return vector(u, p, v, qu, b, fv) + quad(u, q, v[:, :, :eq], b, fq)
+
     _compare(
-        lambda *a: (QuadrupoleSum.apply(*a, graph),),
-        quad,
+        lambda *a: projected_sum(graph, *a),
+        separate,
         u,
+        x(n, 3),
+        v,
         x(4, 3, 3, eq),
-        v[:, :, :eq],
+        x(n, 3, eq),
         b,
+        x(n, 4 * ev + db),
         x(n, 3 * eq + db),
+        tuple_kernel="VectorSum",
     )
 
 
@@ -276,8 +305,7 @@ def test_cartesian_sums(ev, eq, db):
 )
 def test_pair_moments(t, s, ev, eq, db, triple):
     pytest.importorskip("triton")
-    from enerzyme.models.mp.ops._pair_moments_cuda import PairMoments
-    from enerzyme.models.mp.ops.cartesian_messages import pair_moments
+    from enerzyme.models.mp.ops.cartesian_messages import pair_moments, projected_moments
     from enerzyme.models.mp.equivariant.cartesian import symmetric_traceless
 
     i, j = torch.tensor([[0, 0, 0, 2, 2, 2], [3, 2, 2, 1, 0, 1]], device="cuda")
@@ -300,13 +328,14 @@ def test_pair_moments(t, s, ev, eq, db, triple):
     ray = torch.nn.functional.normalize(torch.randn(len(i), 3, device="cuda"), dim=-1)
     ray = ray * torch.linspace(0, 1, len(i), device="cuda")[:, None]
     _compare(
-        lambda *xs: PairMoments.apply(*xs, graph, t, s, triple),
+        lambda *xs: projected_moments(graph, *xs, t, s, triple),
         native,
         x(4, 3, 4 * t + 2 * db + s + ev),
         x(4, 3, 3, 2 * eq + s),
         x(len(i), 3, db),
         x(len(i), 3, db),
         ray.requires_grad_(),
+        tuple_kernel="PairMoments",
     )
 
 
@@ -314,12 +343,14 @@ def test_pair_moments(t, s, ev, eq, db, triple):
 @pytest.mark.parametrize("width,qwidth", [(3, 5), (16, 16), (19, 21)])
 def test_vector_memory(width, qwidth):
     pytest.importorskip("triton")
-    from enerzyme.models.mp.ops._vector_memory_cuda import VectorMemory
+    from enerzyme.models.mp.ops.cartesian_messages import projected_update
 
     i, j = torch.tensor([[0, 0, 0, 2, 2, 2], [3, 2, 2, 1, 0, 1]], device="cuda")
     g = FrozenCSR(i, j, 4, triton=True)
     n = len(i)
     w = torch.randn((width, 4 * width), device="cuda") * 0.1
+    projection = torch.nn.Linear(4 * width, width, bias=False, device="meta")
+    projection.weight = torch.nn.Parameter(w, requires_grad=False)
 
     def x(*shape):
         return torch.randn(*shape, device="cuda", requires_grad=True)
@@ -336,7 +367,7 @@ def test_vector_memory(width, qwidth):
         return (b + z @ w.T,)
 
     _compare(
-        lambda *xs: (VectorMemory.apply(*xs, w, g),),
+        lambda *xs: (projected_update(g, *xs, projection),),
         native,
         x(n, 3, width),
         x(n, 4 * width + 3)[:, : 4 * width],
@@ -346,6 +377,7 @@ def test_vector_memory(width, qwidth):
         x(4, 3, width),
         x(n, 3, qwidth),
         x(n, 3, qwidth),
+        tuple_kernel="VectorMemory",
     )
 
 

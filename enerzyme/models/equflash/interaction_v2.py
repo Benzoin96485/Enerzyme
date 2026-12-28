@@ -8,7 +8,6 @@ interaction and feed-forward blocks. Radial weights use the shared
 
 from __future__ import annotations
 
-import warnings
 from typing import Optional, Sequence
 
 import torch
@@ -18,13 +17,16 @@ from e3nn import o3
 from torch import Tensor, nn
 
 from ..mp.nn.radial_mlp import RadialMLP
+from ..mp.equivariant.product_sum import channel_product
 from ..mp.equivariant.e3nn.channelwise import (
     IrrepsEmbed,
     bilinear_factors,
+    separate_paths,
     uuu_instructions as _uuu_instructions,
     uvu_instructions as _uvu_instructions,
 )
 from ..mp.equivariant.e3nn.rms_norm import EquivariantRMSNormSH
+from ..mp.equivariant.e3nn.tensor_product import shared_tensor_product
 from .irreps import scale_irreps
 
 
@@ -60,6 +62,8 @@ class ChannelwiseConv(nn.Module):
     ) -> None:
         super().__init__()
         instructions, actual = _uvu_instructions(irreps_x, irreps_filter, irreps_out)
+        self.target = actual
+        instructions, actual = separate_paths(instructions, actual)
         self.tp = o3.TensorProduct(
             o3.Irreps(irreps_x),
             o3.Irreps(irreps_filter),
@@ -69,14 +73,15 @@ class ChannelwiseConv(nn.Module):
             internal_weights=False,
         )
         self.irreps_in = o3.Irreps(irreps_x)
-        self.irreps_out = actual
+        self.irreps_out = actual.simplify()
         hidden = [int(width) for width in radial_hidden]
         if any(width < 1 for width in hidden):
             raise ValueError(f"radial_hidden must be positive, got {radial_hidden}")
         self.radial = RadialMLP(
             [int(num_rbf), *hidden, self.tp.weight_numel],
             use_layer_norm=False,
-            bias=True,
+            bias=False,
+            e3nn_style=True,
         )
         self.denominator = nn.Parameter(
             torch.tensor(float(denominator)),
@@ -90,11 +95,10 @@ class ChannelwiseConv(nn.Module):
         idx_j: Tensor,
         rbf: Tensor,
         edge_sh: Tensor,
-        radial_weights: Optional[Tensor] = None,
     ) -> Tensor:
         return irreps_convolution(
             self.tp, self.radial, features, idx_j, idx_i, edge_sh, rbf,
-            denominator=self.denominator, weights=radial_weights,
+            denominator=self.denominator,
         )
 
 
@@ -142,7 +146,7 @@ class BiLinearGate(nn.Module):
     ones, so the product contains both a gated linear term and a bilinear term.
     """
 
-    def __init__(self, irreps, *, copy_major=False) -> None:
+    def __init__(self, irreps, *, copy_major=True) -> None:
         super().__init__()
         irreps = o3.Irreps(irreps).simplify()
         for _, ir in irreps:
@@ -150,14 +154,15 @@ class BiLinearGate(nn.Module):
                 raise NotImplementedError("BiLinearGate does not support 0o features")
         if len(irreps) == 0 or irreps[0].ir != o3.Irrep("0e"):
             raise ValueError(f"BiLinearGate expects a leading 0e block, got {irreps}")
-        self.copy_major = bool(copy_major)
+        if copy_major is not True:
+            raise ValueError("EquFlashV2 requires copy_major: true to keep the two irrep copies intact")
+        self.copy_major = copy_major
         self.scalar = o3.Irreps([irreps[0]])
         self.higher = o3.Irreps(list(irreps)[1:]).simplify()
         self.dim_act = self.scalar.dim
-        instructions, actual = _uuu_instructions(
-            self.higher, irreps, self.higher, min_dim=True
-        )
+        instructions, actual = _uuu_instructions(self.higher, irreps, irreps, min_dim=True)
         if instructions:
+            instructions, actual = separate_paths(instructions, actual)
             self.tp = o3.TensorProduct(
                 self.higher,
                 irreps,
@@ -181,25 +186,6 @@ class BiLinearGate(nn.Module):
         self.irreps_out = (self.scalar + self.produced).simplify()
         self._higher_layout = tuple((mul, ir.dim) for mul, ir in self.higher)
 
-    def _save_to_state_dict(self, destination, prefix, keep_vars):
-        super()._save_to_state_dict(destination, prefix, keep_vars)
-        # The gate owns no layout-dependent parameters. Record the split
-        # alongside the PyTorch module version without adding tensor keys.
-        if hasattr(destination, "_metadata"):
-            destination._metadata[prefix[:-1]]["copy_major"] = self.copy_major
-
-    def _load_from_state_dict(self, state_dict, prefix, local_metadata, *args, **kwargs):
-        saved = local_metadata.get("copy_major")
-        if len(self.higher) > 1 and saved != self.copy_major:
-            description = "has no layout metadata" if saved is None else f"uses copy_major={saved}"
-            warnings.warn(
-                f"EquFlashV2 gate checkpoint {description}. The configured copy_major={self.copy_major} "
-                "will be used. Check nonlinear_kwargs and ff_nonlinear_kwargs against the training "
-                "configuration. A different split changes energies and forces.",
-                UserWarning, stacklevel=3,
-            )
-        super()._load_from_state_dict(state_dict, prefix, local_metadata, *args, **kwargs)
-
     def forward(self, features: Tensor) -> Tensor:
         gate_dim = self.weight_numel
         act = features[:, gate_dim : gate_dim + self.dim_act]
@@ -213,7 +199,7 @@ class BiLinearGate(nn.Module):
             self._higher_layout,
             self.copy_major,
         )
-        mixed = self.tp(left, right, weights)
+        mixed = channel_product(self.tp, left, right, weights)
         return torch.cat([act, mixed], dim=-1)
 
 
@@ -245,16 +231,7 @@ class SymmetricContraction(nn.Module):
         for _ in range(int(contraction_degree) - 1):
             if not instructions:
                 break
-            self.products.append(
-                o3.TensorProduct(
-                    irreps,
-                    irreps,
-                    irreps,
-                    instructions,
-                    internal_weights=True,
-                    shared_weights=True,
-                )
-            )
+            self.products.append(shared_tensor_product(irreps, irreps, irreps, instructions))
 
     def forward(self, features: Tensor) -> Tensor:
         out = self.lin(features)
@@ -271,7 +248,7 @@ def make_nonlinear(kind: str, irreps, scale: float = 1.0, kwargs: Optional[dict]
     if kind == "gate":
         return ScalarGate(target)
     if kind == "bilinear_gate":
-        return BiLinearGate(target, copy_major=kwargs.get("copy_major", False))
+        return BiLinearGate(target, **kwargs)
     if kind == "symmetric_contraction":
         return SymmetricContraction(
             target, contraction_degree=int(kwargs.get("contraction_degree", 3))
@@ -341,12 +318,10 @@ class InteractionBlock(nn.Module):
         idx_j: Tensor,
         rbf: Tensor,
         edge_sh: Tensor,
-        radial_weights: Optional[Tensor] = None,
     ) -> Tensor:
         residual = self.skip(features)
         hidden = self.linear_in(self.norm(features))
-        args = hidden, idx_i, idx_j, rbf, edge_sh
-        hidden = self.conv(*args) if radial_weights is None else self.conv(*args, radial_weights)
+        hidden = self.conv(hidden, idx_i, idx_j, rbf, edge_sh)
         hidden = self.linear_out(self.nonlinear(self.linear_mid(hidden)))
         return hidden + residual
 
@@ -397,12 +372,10 @@ class NequIPInteractionBlock(nn.Module):
         idx_j: Tensor,
         rbf: Tensor,
         edge_sh: Tensor,
-        radial_weights: Optional[Tensor] = None,
     ) -> Tensor:
         residual = self.skip(features)
         hidden = self.linear_in(features)
-        args = hidden, idx_i, idx_j, rbf, edge_sh
-        hidden = self.conv(*args) if radial_weights is None else self.conv(*args, radial_weights)
+        hidden = self.conv(hidden, idx_i, idx_j, rbf, edge_sh)
         hidden = self.nonlinear(self.linear_mid(hidden) + residual)
         return self.project(hidden)
 

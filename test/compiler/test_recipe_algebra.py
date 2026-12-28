@@ -267,6 +267,45 @@ def test_short_calibration_can_confirm_an_algebra_graph(monkeypatch):
         assert row["comparisons"] == 4 and row["adjusted_tail"] == 4 / 128
     assert FusionPolicy(report).algebra
 
+    # A tight search can still confirm a winner. Pruning three others
+    # must not reduce the comparisons used in the sign test.
+    limited = calibrate_layers(net, batch(), repeats=3, max_variants=4, algebra=True, max_search_calls=16)
+    winner, = limited["records"]
+    assert winner["comparisons"] == 4 and winner["adjusted_tail"] == 4 / 128
+    assert len(winner["confirmation"]["plain_ms"]) == 4
+    assert limited["search_budget"]["skipped"] == 3
+    stop = limited["search_budget"]["stop"]
+    assert stop["pending_ms"] > 0 and stop["reference_steps"] == 4
+    assert stop["elapsed_ms"] + stop["pending_ms"] > (16 - 4) * limited["search_budget"]["plain_ms"]
+    assert len(limited["search"]["candidates"]) == 4
+    assert FusionPolicy(limited).records
+
+    # Only edge-transferable workloads are needed from the second graph.
+    # Preserve its control even when there is no new timing to retain.
+    report = calibrate_layers(net, batch(), repeats=3, max_variants=4, algebra=True,
+                              max_search_calls=32, edge_batch=batch())
+    assert report["edge_controls"]["reference_repeat_verified"]
+    assert report["edge_controls"]["search_budget"]["calls"] == report["search_budget"]["calls"] == 16
+
+    # Losing on a strict prefix puts evidence only in skipped. A partial
+    # chart with a few lucky wins can never be replayed as a measurement.
+    def slower(search, *args, **kw):
+        result = real(search, *args, **kw)
+        clock[0] += 0.002 if result is search.reference else 0.003
+        return result
+
+    monkeypatch.setattr(RecipeSearch, "choose", slower)
+    complete = calibrate_layers(net, batch(), repeats=3, max_variants=4, algebra=True)
+    assert not complete["skipped"] and len(complete["records"]) == 4
+    assert all(len(r["plain_ms"]) == 3 and r["break_even_calls"] is None for r in complete["records"])
+    lost = calibrate_layers(net, batch(), repeats=8, max_variants=4, algebra=True, max_search_calls=1000)
+    assert not lost["records"] and not FusionPolicy(lost).records
+    assert len(lost["skipped"]) == 4
+    for row in lost["skipped"]:
+        prefix = row["eliminated"]
+        assert row["reason"] == "timing screen" and prefix["comparisons"] == 4
+        assert len(prefix["plain_ms"]) == len(prefix["candidate_ms"]) == prefix["losses"] == 4
+
 
 def test_stress_uses_cell_and_periodic_images_once_including_parameter_derivatives():
     x = torch.randn(4, 3, dtype=torch.double, requires_grad=True)

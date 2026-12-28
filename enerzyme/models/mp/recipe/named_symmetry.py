@@ -5,6 +5,7 @@ can have more (or fewer) steps than the schedule of native modules.
 """
 
 from copy import copy
+from types import MethodType
 
 import torch
 
@@ -25,6 +26,11 @@ def _inspection_copy(core):
             return module
         if id(module) not in copies:
             clone = copies[id(module)] = copy(module)
+            # A cached method must still refer to its own module. Preserve
+            # the actual function and any foreign binding for verification.
+            for key, value in vars(module).items():
+                if isinstance(value, MethodType) and value.__self__ is module:
+                    vars(clone)[key] = MethodType(value.__func__, clone)
             clone._parameters = module._parameters.copy()
             clone._buffers = module._buffers.copy()
             clone._non_persistent_buffers_set = module._non_persistent_buffers_set.copy()
@@ -36,8 +42,8 @@ def _inspection_copy(core):
     return result
 
 
-def specialize(core):
-    preset, backend, cutoff = checked_source(core)
+def _adapter_view(core, *, check_settings=True):
+    preset, backend, cutoff = checked_source(core, check_settings=check_settings)
     if preset not in BINDINGS:
         raise ValueError(f"No native source contract for {preset}.")
     if backend == "native":
@@ -51,6 +57,12 @@ def specialize(core):
     binding = projected.block_recipe
     if binding["preset"] != preset or binding["schedule"] != core.schedule:
         raise ValueError("The specialized schedule differs from the named Core.")
+    return projected, preset, backend, cutoff
+
+
+def specialize(core, *, check_settings=True):
+    projected, preset, backend, cutoff = _adapter_view(core, check_settings=check_settings)
+    binding = projected.block_recipe
     spec = binding["template"]
     if preset == "xpainn":
         from .packed_symmetry import named

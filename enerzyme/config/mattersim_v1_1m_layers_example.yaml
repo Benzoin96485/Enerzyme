@@ -1,0 +1,45 @@
+# MatterSim-v1.0.0-1M architecture. Load fitted weights separately.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: mattersim
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 128
+        num_rbf: 4
+        max_l: 4
+        max_Za: 94
+        cutoff_sr: 5.0
+        Hartree_in_E: 1
+        Bohr_in_R: 0.5291772108
+        threebody_cutoff: 4.0
+      layers:
+        - name: RangeSeparation
+        - name: SmoothBesselRBF
+        - name: SphericalBesselRBF
+        - name: RandomAtomEmbedding
+        - name: Core
+          params:
+            num_blocks: 3
+            n_conv_hidden: 1
+            smooth_pair: true
+            triplet_atom: receiver
+            num_attn_layers: 0
+            use_centrality: false
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: gated
+            num_hidden_layers: 2
+            activate_last: false
+            use_bias: true
+        - name: AtomicAffine
+          params:
+            order: scale_then_shift
+            scales: {Ea: {values: 1.0, learnable: false}}
+            shifts: {Ea: {values: 0.0, learnable: false}}
+        - name: EnergyReduce
+        - name: Force

@@ -219,8 +219,9 @@ class _FragmentStep(FnBlock):
             v=state.equi,
             n=ctx.num_nodes,
             extra=(links, direction[:, :, None], ids, atoms, fragments),
+            fragment_count=ctx.cache.get("lsrm_fragment_count"),
         )
-        return state._replace(scalar=scalar, equi=vector)
+        return state.with_updates(scalar=scalar, equi=vector)
 
 
 def polarization_step(block, state, ctx, operator, i, j):
@@ -230,4 +231,4 @@ def polarization_step(block, state, ctx, operator, i, j):
     if _native(state.scalar, *modules):
         return None
     scalar, vector = _fn(block, ctx)(block, x=state.scalar, v=state.equi, extra=((operator, i, j),))
-    return state._replace(scalar=scalar, equi=vector)
+    return state.with_updates(scalar=scalar, equi=vector)

@@ -7,7 +7,7 @@ and related nonlinearities from Liao et al. (2026).
 import torch
 import copy
 from .grid import SO3Grid
-from .product import gate_merge, grid_product
+from .product import gate_merge, grid_product, try_grid_product
 from ...nn.guards import can_inline
 from ...nn.activation import SmoothLeakyReLU, SwiGLU as ChannelSwiGLU
 from ...nn.activation import swiglu as swiglu_torch  # noqa: F401
@@ -315,6 +315,15 @@ class SeparableGateS2Activation_SwiGLU_Merge(GateActivation):
         self.packed_orders = False
 
 
+    def _use_grid(self):
+        return (getattr(self, "optimize_grid", False) and type(self.grid_drop) is torch.nn.Identity
+                and can_inline(self.grid_drop))
+
+    def _can_merge(self, inputs, scalars):
+        return (inputs.is_cuda and scalars.shape[-1] * 2 == inputs.shape[-1] * 3
+                and type(self.scalar_act) is SwiGLU and self.scalar_act.gate_first
+                and type(self.gate_act) is torch.nn.Sigmoid and can_inline(self.scalar_act) and can_inline(self.gate_act))
+
     def forward(self, inputs, scalars):
         """Gate and merge the scalar and spherical-grid features.
 
@@ -323,15 +332,12 @@ class SeparableGateS2Activation_SwiGLU_Merge(GateActivation):
         ``[N, 3 * C]`` or ``[N, 1, 3 * C]``.
         """
         scalars = scalars.view(scalars.shape[0], 1, scalars.shape[-1])
-        use_grid = (getattr(self, "optimize_grid", False) and type(self.grid_drop) is torch.nn.Identity
-                    and can_inline(self.grid_drop))
+        use_grid = self._use_grid()
         # The merge emits contiguous coefficients. A subsequent frozen FP64
         # SO(2) projection needs compact sign pairs to avoid two-row BMMs.
         merge_layout = (inputs.dtype != torch.float64 or self.training
                         or (getattr(self, "packed_orders", False) and inputs.shape[0] >= 512))
-        if (use_grid and merge_layout and inputs.is_cuda and scalars.shape[-1] * 2 == inputs.shape[-1] * 3
-                and type(self.scalar_act) is SwiGLU and self.scalar_act.gate_first
-                and type(self.gate_act) is torch.nn.Sigmoid and can_inline(self.scalar_act) and can_inline(self.gate_act)):
+        if use_grid and merge_layout and self._can_merge(inputs, scalars):
             return gate_merge(grid_product(inputs, self.so3_grid), scalars)
         # 3. SwiGLU to type-0 path
         output_scalars, gate_scalars = scalars.split((inputs.shape[2], scalars.shape[2] - inputs.shape[2]), dim=2)
@@ -387,10 +393,26 @@ class SeparableGateS2Activation_SwiGLU_Merge_MemoryEfficient(SeparableGateS2Acti
 
 
     def forward(self, inputs, scalars):
+        # Replacing or instrumenting a component can make the kernel
+        # stochastic. Keep its calls and RNG state in that case.
+        plain = (
+            type(self) is SeparableGateS2Activation_SwiGLU_Merge_MemoryEfficient
+            and self._can_merge(inputs, scalars) and "kernel" not in vars(self)
+            and type(self.grid_drop) is torch.nn.Identity and can_inline(self.grid_drop)
+            and type(self.so3_grid) is SO3Grid and can_inline(self.so3_grid)
+            and "to_grid" not in vars(self.so3_grid) and "from_grid" not in vars(self.so3_grid)
+        )
+        # A fused product saves coefficients, never the two sampled grids.
+        # Select it once, outside the checkpoint. A later backward can run
+        # under a different kernel policy without changing what was saved.
+        if plain and getattr(self, "optimize_grid", False):
+            product = try_grid_product(inputs, self.so3_grid)
+            if product is not None:
+                return gate_merge(product, scalars.view(scalars.shape[0], 1, scalars.shape[-1]))
+        # Some CUDA runtimes cannot read the RNG state during capture.
+        # The standard grid, pointwise gates and identity consume no draws.
         outputs = torch.utils.checkpoint.checkpoint(
-            self.kernel, 
-            inputs,
-            scalars,
-            use_reentrant=False
+            self.kernel, inputs, scalars, use_reentrant=False,
+            preserve_rng_state=not (plain and torch.cuda.is_current_stream_capturing()),
         )
         return outputs

@@ -213,6 +213,15 @@ def test_first_network_and_tutorial_edits(tmp_path):
     verify(edited)
 
 
+def test_tutorial_verifier_requires_a_force_loss_signal(tmp_path):
+    spec = load_recipe(FIRST_NETWORK)
+    spec["cutoff"] = .5  # No bonds in the example, but the energy bias still trains.
+    path = tmp_path / "inactive.yaml"
+    path.write_text(yaml.safe_dump(spec))
+    with pytest.raises(ValueError, match="No force-loss gradient"):
+        verify(path)
+
+
 def test_tutorial_rewrite_needs_private_messages():
     spec = load_recipe(RECIPES / "scalar.yaml")
     block = spec["blocks"]["filter"]

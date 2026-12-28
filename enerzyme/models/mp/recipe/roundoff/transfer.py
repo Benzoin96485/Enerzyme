@@ -23,67 +23,6 @@ from .norms import Slot, centres, enclose, norm, operator_norm
 from .tape import Tape
 
 
-def _result(t):
-    # Input VJP of native_layer_norm is the first of a tuple.
-    return t[0] if isinstance(t, tuple) and t else t
-
-
-class AdjointCaps:
-    """Optional posterior hypothesis on internal ATen output magnitudes.
-
-    Record only exposed arithmetic, never uninitialized buffers or internal
-    temporaries of a composite operation. Cover *both* the observed FP run
-    and the exact saved-operand replay. No condition on the final output.
-    """
-
-    def __init__(self, graph):
-        self.outputs = set(list(graph.graph.nodes)[-1].args[0])
-        self.measured = {}
-        self.bounds = {}
-        self.applied = {}
-
-    def observe(self, n, result):
-        if (n in self.outputs or n.op != "call_function" or not isinstance(n.target, torch._ops.OpOverload)
-                or n.target._schema.name.split("::")[1] not in {
-                    "add", "add_", "sub", "rsub", "mul", "div", "neg", "sum", "mean", "mm", "bmm",
-                    "index_add", "index_add_", "index_put", "index_put_", "scatter_add", "scatter_add_", "linalg_cross",
-                    "native_layer_norm_backward", "_softmax_backward_data", "silu_backward", "tanh_backward",
-                    "softplus_backward", "sigmoid_backward"}):
-            return
-        t = _result(result)
-        if torch.is_tensor(t) and t.is_floating_point() and t.numel():
-            peak = float(t.detach().abs().max())
-            if math.isfinite(peak):
-                self.measured[n] = peak
-
-    def reference(self, graph, dtype):
-        from .analysis import _upper
-
-        class Reference(Interpreter):
-            def run_node(engine, n):
-                result = super().run_node(n)
-                if n in self.measured:
-                    t = _result(result)
-                    if isinstance(t, np.ndarray) and t.dtype == object:
-                        peak = max(u.abs_upper() for u in t.flat)
-                        self.bounds[n] = max(self.measured[n], _upper(peak))
-                return result
-
-        return Reference(graph, dtype, None)
-
-    def apply(self, n, result, start):
-        if n not in self.bounds:
-            return
-        peak = self.bounds[n]
-        if not math.isfinite(peak):
-            raise ValueError("Nonfinite observed adjoint.")
-        cap = arb(0, peak)
-        for v in _result(result).flat:
-            if isinstance(v, Slot) and v.index >= start and not cap.contains(v.ball):
-                v.ball = v.ball.intersection(cap)
-                self.applied[n.name] = peak
-
-
 def _active(x):
     return isinstance(x, Slot) or (isinstance(x, np.ndarray) and x.dtype == object
                                   and any(isinstance(t, Slot) for t in x.flat))
@@ -131,13 +70,12 @@ def _linear(x, coefficient, *, left=False, dot=False):
 class Transfer(Interpreter):
     """Trace the linear part of the executed VJP. Unsupported cases fail closed."""
 
-    def __init__(self, graph, dtype, units, *, caps=None, block_size=None):
+    def __init__(self, graph, dtype, units, *, block_size=None):
         from .ellipsoids import Ellipsoids
 
         if not units:
             raise ValueError("Adjoint transfer needs a rounding model.")
         super().__init__(graph, dtype, units)
-        self.caps = caps
         self.joint = Ellipsoids(block_size) if block_size else None
         self.tape = Tape()
 
@@ -152,12 +90,9 @@ class Transfer(Interpreter):
 
     def run_node(self, n):
         self.site = n
-        start = self.tape.size
         result = super().run_node(n)
         if n is self.seed:
             return self._record(result, np.full(result.shape, arb(0)), result, arb(0))
-        if self.caps is not None and self.tape.size > start:
-            self.caps.apply(n, result, start)
         return result
 
     def _record(self, value, local, nominal, inherited, sources=()):

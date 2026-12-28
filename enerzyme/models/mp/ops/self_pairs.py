@@ -81,6 +81,7 @@ def insert_missing_self_pairs(
     enabled: bool,
     radial_basis: Optional[Module],
     num_rbf: int,
+    missing: Optional[Tensor] = None,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
     """Append one ``r = 0`` pair for every atom that does not already have one.
 
@@ -90,8 +91,9 @@ def insert_missing_self_pairs(
     """
     if not enabled or n_atoms == 0:
         return idx_i, idx_j, vij, dist, rbf, window
-    present = self_pair_mask(n_atoms, idx_i, idx_j, vij)
-    missing = (~present).nonzero(as_tuple=False).flatten()
+    if torch.compiler.is_compiling() or missing is None:
+        present = self_pair_mask(n_atoms, idx_i, idx_j, vij)
+        missing = (~present).nonzero(as_tuple=False).flatten()
     if not torch.compiler.is_compiling() and missing.numel() == 0:
         return idx_i, idx_j, vij, dist, rbf, window
     if radial_basis is None or not callable(getattr(radial_basis, "get_rbf", None)):

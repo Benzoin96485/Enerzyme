@@ -2,18 +2,16 @@
 
 import argparse
 import json
-import time
 from pathlib import Path
 
 import torch
 from flint import ctx
 
-from enerzyme.certification._orbit.proof import compiled_reference
 from enerzyme.models.ff import build_model
 from enerzyme.models.mp.recipe import check_recipe, load_recipe
 from enerzyme.models.mp.recipe.ir import modelhub_entry
 
-from .__main__ import CONFIG, build_recipe_model, example, probe
+from .__main__ import CONFIG, build_recipe_model, check, example
 from .ethanol import digest, forward
 
 V2 = CONFIG.with_name("recipe_equiformer_v2.yaml")
@@ -53,15 +51,6 @@ def variant(path, source, *, local=None, world=None, precise=False):
         model = build_model("recipe", entry["layers"], params, verbose=0).double().eval()
     model.load_state_dict(source.state_dict(), strict=True)
     return model
-
-
-def check(model, data, count, *, response=False):
-    stages, shift = {}, {} if response else None
-    start = time.perf_counter()
-    center = compiled_reference(model, data, stages, response=shift)
-    elapsed = time.perf_counter()-start
-    measured = probe(model, data, center, count)
-    return dict(seconds=elapsed, bounds=stages, probe=measured, max_response=shift)
 
 
 def main():

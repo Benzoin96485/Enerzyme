@@ -9,6 +9,7 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites, load_recipe
 from enerzyme.models.mp.recipe.lower import lower
+from ..helpers.recipe_basis import assert_basis_search
 from ..helpers.recipe_line import CONFIG, binding_pair, check_values, evaluate, images, schema
 from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
 from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
@@ -135,7 +136,7 @@ def test_cluster_replay(name, operation):
     expected = evaluate(native, data)
     report = explain_rewrites(model, algebra=True)
     compile_layers(model, policy=FusionPolicy(algebra=True))
-    assert model.layer_plan.recipe_search.describe() == report
+    assert_basis_search(model.layer_plan.recipe_search.describe(), report, range(2) if name == "tece" else ())
     with trace_fusions() as events:
         evaluate(model, data)
     row = next(r for r in events if r["workload"].get("operations") == [operation])

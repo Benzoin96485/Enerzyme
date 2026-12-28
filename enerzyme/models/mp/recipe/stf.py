@@ -111,7 +111,7 @@ class _SpeciesBank(ElementMLP):
             if key not in self.rows:
                 raise ValueError(f"atomic number {key} has no network in species_mlp")
         ids = groups.species.new_tensor([self.rows[key] for key in keys])
-        return super().forward(x, groups._replace(species=ids), condition)
+        return super().forward(x, groups.with_species(ids), condition)
 
 
 class _STFProduct(nn.Module):

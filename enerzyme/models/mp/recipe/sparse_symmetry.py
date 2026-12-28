@@ -39,7 +39,11 @@ def layer_contract(layer):
                 and type(layer.basis) is VariancePreservingMLP and type(layer.basis.net) is nn.Sequential
                 and len(layer.basis.net) == 1 and _linear(layer.basis.net[0], layer.num_rbf, width, bias=False))
     if type(layer) is L.EdgeEnergyReduceLayer:
-        return (layer._input_fields == {"Eij", "idx_i_sr", "Za"} and type(layer.pair_symmetry) is bool
+        fields = {"Eij", "idx_i_sr", "Za"}
+        # Only the empty edge sum takes a zero-length slice of the raw coordinates.
+        if layer._name_mapping.get("Ra") == "Ra":
+            fields.add("Ra")
+        return (layer._input_fields == fields and type(layer.pair_symmetry) is bool
                 and 0 < layer.avg_num_neighbors < math.inf and layer.accumulation_precision in ("native", "float64"))
     if type(layer) is L.EdgeReadout:
         return layer._input_fields == {"edge_feature"} and "_scalar_atom_feature" not in vars(layer)

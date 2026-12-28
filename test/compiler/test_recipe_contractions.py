@@ -316,6 +316,58 @@ def test_serialization_and_compile(spec, tmp_path):
     state, loaded.blocks[0].fn, loaded.blocks[0].radial = torch.load(path, weights_only=False)
     loaded.load_state_dict(state, strict=True)
     torch.testing.assert_close(step(loaded, data), expected)
+    loaded.pre_sequence[0].train_only = True  # An active conditional prefix must retain the guard.
     with torch._dynamo.config.patch(capture_dynamic_output_shape_ops=True):
         traced = torch.compile(loaded, backend="eager", fullgraph=True)
         torch.testing.assert_close(step(traced, data), expected)
+        # The input shapes can stay fixed while the last neighbor
+        # disappears. A single dynamic adjoint cannot switch to grad=None.
+        empty = dict(data, Ra=torch.arange(33, dtype=torch.float64).reshape(11, 3) * 6.)
+        with pytest.raises(RuntimeError, match="empty short-range"):
+            step(traced, empty)
+        torch.testing.assert_close(step(traced, data), expected)
+
+
+def test_other_receiver_rows_survive_lowering_and_never_update_unused_weights(tmp_path):
+    from enerzyme.models.mp.recipe import analyze_rewrites, check_recipe, require_rewrites
+    from enerzyme.models.mp.recipe.lower import lower
+
+    spec = dict(schema=2, edge_convention="receiver_i", vectors=False, schedule=["send"], blocks={
+        "send": dict(ops=[["weight", "linear", "rbf", "C"], ["others", "sum_other_receiver", "weight"],
+                          ["result", "add", "x", "others"]], returns=["result"])})
+    net = network(spec)
+    require_rewrites(analyze_rewrites(net))
+    assert net.blocks[0].fn.meta["enerzyme_extra_inputs"] == ()
+    pruned = lower(check_recipe(net.recipe_spec)[1]["send"], (), True, prune_inputs=True)
+    args = dict(rbf=torch.randn(4, 5), x=torch.randn(2, 8), i=torch.tensor([0, 0, 1, 1]),
+                j=torch.tensor([0, 1, 1, 0]), n=2)
+    torch.testing.assert_close(pruned(**args), pruned(**args, nonself_rows=torch.tensor([1, 3])))
+
+    data = inputs(3)
+    data["idx_i"], data["idx_j"] = torch.where(torch.ones(3, 3, dtype=torch.bool))
+    isolated = dict(data, Ra=torch.arange(9, dtype=torch.double).reshape(3, 3) * 10)
+    expected = step(net, isolated)
+    assert expected[2]["blocks.0.fn.op_weight.weight"] is None
+    path = tmp_path / "neighbors.pt"
+    torch.save(net, path)
+    restored = torch.load(path, weights_only=False)
+    compiled = torch.compile(restored, backend="eager")
+    torch.testing.assert_close(step(compiled, data), step(net, data))
+    torch.testing.assert_close(step(compiled, isolated), expected)
+
+
+def test_training_skips_unused_parameters_after_last_neighbor_leaves(spec):
+    net = network(spec)
+    model = torch.compile(net, backend="eager")
+    optimizer = torch.optim.AdamW(net.parameters(), lr=.02, weight_decay=.2)
+    data = inputs(11)
+    step(model, data)
+    optimizer.step()  # Nonzero moments would also move a parameter with zero grad.
+    empty = dict(data, Ra=torch.arange(33, dtype=torch.float64).reshape(11, 3) * 6.)
+    expected = step(net, empty)
+    unused = {k: v.detach().clone() for k, v in net.named_parameters() if v.grad is None}
+    assert "blocks.0.fn.op_projected.weight" in unused
+    torch.testing.assert_close(step(model, empty), expected)
+    optimizer.step()
+    for key, value in unused.items():
+        assert torch.equal(net.get_parameter(key), value)

@@ -15,6 +15,8 @@ from e3nn.nn import Gate
 from torch import Tensor, nn
 import torch.nn.functional as F
 
+from ..mp.equivariant.e3nn.construct import generated
+
 
 def feature_spec(built_layers, feature_irreps: Optional[str] = None, num_blocks: Optional[int] = None):
     """Irreps and layer count advertised by the nearest preceding Core."""
@@ -92,7 +94,8 @@ class GatedIrrepsMLP(nn.Module):
             activated = self.hidden_irreps
         else:
             gates = o3.Irreps([(mul, "0e") for mul, _ in gated])
-            self.gate = Gate(
+            self.gate = generated(
+                Gate,
                 irreps_scalars=scalars,
                 act_scalars=[F.silu for _, _ir in scalars],
                 irreps_gates=gates,
@@ -101,9 +104,9 @@ class GatedIrrepsMLP(nn.Module):
             )
             nonlin = self.gate.irreps_in
             activated = self.gate.irreps_out
-        self.linear_1 = o3.Linear(self.irreps_in, nonlin)
-        self.linear_mid = o3.Linear(activated, nonlin)
-        self.linear_2 = o3.Linear(activated, self.irreps_out)
+        self.linear_1 = generated(o3.Linear, self.irreps_in, nonlin)
+        self.linear_mid = generated(o3.Linear, activated, nonlin)
+        self.linear_2 = generated(o3.Linear, activated, self.irreps_out)
 
     def _activate(self, features: Tensor) -> Tensor:
         if self.gate is None:
@@ -126,7 +129,8 @@ class InvariantChannelDot(nn.Module):
         instructions = [
             (index, index, 0, "uvu", True) for index in range(len(self.irreps))
         ]
-        self.tp = o3.TensorProduct(
+        self.tp = generated(
+            o3.TensorProduct,
             self.irreps,
             self.irreps,
             o3.Irreps(f"{self.n_channels}x0e"),
@@ -150,7 +154,8 @@ class ScalarModulation(nn.Module):
         instructions = [
             (index, 0, index, "uvu", True) for index in range(len(self.irreps))
         ]
-        self.tp = o3.TensorProduct(
+        self.tp = generated(
+            o3.TensorProduct,
             self.irreps,
             scalar_irreps,
             self.irreps,

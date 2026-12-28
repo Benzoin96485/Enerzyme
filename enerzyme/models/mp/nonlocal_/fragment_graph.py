@@ -201,7 +201,7 @@ def _fragment_indices(
     positions: Tensor, batch: Tensor, mode: str, center: str,
     numbers: Optional[Tensor], labels: Optional[Tensor],
     min_nodes: int, seed: int, cutoff: float,
-) -> Tuple[Tensor, Tensor]:
+) -> tuple[Tensor, Tensor]:
     """Discrete clustering and radius selection, independent of the force pullback."""
     ids, centers, cluster_batch = resolve_long_range_fragments(
         positions, batch, mode, center, numbers, labels, min_nodes, seed
@@ -224,8 +224,14 @@ class FragmentTopology(NamedTuple):
     ids: Tensor
     edges: Tensor
 
+    force_cache_key = "lsrm_fragment_indices"
+
+    def force_sizes(self):
+        """Resolve the label-dependent extent once outside a 2.5 coordinate VJP."""
+        return {"lsrm_fragment_count": int(self.ids.max().item()) + 1 if self.ids.numel() else 0}
+
     def apply(self, ctx):
-        ctx.cache["lsrm_fragment_indices"] = self
+        ctx.cache[self.force_cache_key] = self
 
 
 def select_fragment_topology(positions, batch, mode, center, numbers, labels, min_nodes, seed, cutoff):
@@ -237,6 +243,7 @@ def fragment_geometry(
     positions: Tensor, batch: Tensor, mode: str, center: str,
     numbers: Optional[Tensor], labels: Optional[Tensor],
     min_nodes: int, seed: int, cutoff: float, prepared: Optional[FragmentTopology] = None,
+    n_fragments: Optional[int] = None,
 ) -> Tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
     """Return the discrete indices and their differentiable distances and directions."""
     if prepared is not None or torch.compiler.is_compiling():
@@ -250,7 +257,11 @@ def fragment_geometry(
         if not torch.compiler.is_compiling() and not atoms.numel():
             return ids, atoms, fragments, positions.new_zeros(0), positions.new_zeros((0, 3))
         weights = numbers if center == "atomic_number" else None
-        centers = weighted_fragment_centers(positions, ids, weights)
+        if n_fragments is None and torch.compiler.is_compiling():
+            # IDs are compact. Only selected centers leave this function,
+            # so the atom count is a static upper bound for the workspace.
+            n_fragments = positions.shape[0]
+        centers = weighted_fragment_centers(positions, ids, weights, n_fragments)
         delta = centers[fragments] - positions[atoms]
         distance = _fragment_distance(delta)
         direction = _fragment_direction(delta, distance)

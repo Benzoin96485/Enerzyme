@@ -105,7 +105,7 @@ class Simulation:
         from .calculator import ASECalculator
         self.initial_structures = ase.io.read(self.structure_file, ":")
         for atoms in self.initial_structures:
-            atoms.info.update({"spin": self.multiplicity, "charge": self.charge})
+            atoms.info.update(spin=self.multiplicity, multiplicity=self.multiplicity, charge=self.charge)
         self.systems = self.initial_structures.copy()
         self.system = self.systems[-1]
         if self.pretrained is not None:
@@ -115,8 +115,6 @@ class Simulation:
             options.setdefault("device", str(self.device))
             if name.startswith("mace-polar-1-"):
                 options.setdefault("default_dtype", str(self.dtype).split(".")[-1])
-            for atoms in self.systems:
-                atoms.info["multiplicity"] = self.multiplicity
             self.calculator = pretrained_calculator(name, **options)
             if self.Hartree_in_E is not None:
                 self.calculator.Hartree_in_E = self.Hartree_in_E
@@ -143,6 +141,7 @@ class Simulation:
                 external_calculator_config=self.external_calculator_config,
                 uncertainty_calculator_config=self.uncertainty_calculator_config
             )
+            self.calculator.freeze_inference_weights()
         if self.constraint_config is not None:
             self.constraints = []
             for k, v in self.constraint_config.items():

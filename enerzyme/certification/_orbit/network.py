@@ -194,7 +194,7 @@ def swiglu(x, width):
     return out.connect((x,), pullback, remainder, "gated_product")
 
 
-def geometry(pos, offset, i, j, basis, jd, *, cutoff=5, power=5, tables=None):
+def geometry(pos, offset, i, j, basis, jd, *, edge_sign, cutoff=5, power=5, tables=None):
     n = pos.size
     vec = zeros((n + 1, 3))
     vec[0] = pos[j] + offset - pos[i]
@@ -208,7 +208,9 @@ def geometry(pos, offset, i, j, basis, jd, *, cutoff=5, power=5, tables=None):
     c = arb(basis.coeff.item())
     rb = np.array([(c * z * z).exp() for z in dx], dtype=object)
     rbf = Jet(np.vstack([rb, dr[:, None] * (2 * c * dx * rb)]))
-    frame = Frame(vec, jd, tables=tables)
+    # Swapping endpoints negates the vector before applying the frame sign.
+    # Flip its Cartesian derivatives together with the value and image offset.
+    frame = Frame(-vec if edge_sign == 1 else vec, jd, tables=tables)
     if power is None:
         # The source program does not consume a radial window.
         return frame, None, rbf

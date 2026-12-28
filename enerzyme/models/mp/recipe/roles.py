@@ -220,9 +220,7 @@ def routed(block, run, state, ctx):
     high, low = state.equi
     target = torch.cat((high, low)) if route == "H2A" else (high if route == "A2H" else low)
     key = ("bank", route)
-    view = replace(
-        ctx.subset(graph.edges, key), receiver=graph.i, sender=graph.j, num_nodes=graph.query_atoms.numel()
-    )
+    view = ctx.subset(graph.edges, key).with_local_endpoints(graph.i, graph.j, graph.query_atoms.numel())
     if "query_x" not in view.cache:
         view.cache["query_x"] = state.scalar.index_select(0, graph.query_atoms)
         view.cache["recipe_input", "source_x"] = state.scalar.index_select(0, graph.source_atoms)
@@ -250,4 +248,4 @@ def routed(block, run, state, ctx):
         banks = result.split((high.size(0), low.size(0)))
     else:
         banks = (result, low) if route == "A2H" else (high, result)
-    return state._replace(equi=banks)
+    return state.with_equi(banks)

@@ -93,16 +93,84 @@ def test_reject_unreviewed_gate_and_stale_binding():
         compile_rotation_bounds(model)
 
 
-def test_check_all_coordinate_entries_and_pairwise_radii():
-    ctx = pytest.importorskip("flint").ctx
-    from scripts.rotation_orbit.__main__ import example, probe, reference
-
+def test_reject_masked_chart_before_orbit_execution():
     model = build()
-    data, report, checked = example("image"), {}, {}
+    model.embed.rotation.use_rotation_mask = True
+    with pytest.raises(ValueError, match="unmasked Wigner chart"):
+        compile_rotation_bounds(model)
+
+
+def seed_attention(spec):
+    for block in spec["blocks"].values():
+        for group in block["ops"]:
+            if isinstance(group, dict):
+                for op in group["sequence"]:
+                    if op[:2] == ["aggregate", "sum_receiver"]:
+                        op[1] = "index_add_receiver"
+                        op.append("s")
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_check_all_coordinate_entries_and_pairwise_radii(sign):
+    _check_coordinate_entries(build(edit=lambda spec: spec["sphere"].update(edge_sign=sign)))
+
+
+def test_attention_bound_keeps_initial_node_features():
+    model = build(edit=seed_attention)
+    plan = compile_rotation_bounds(model)
+    steps = [s for b in plan.blocks for s in b.steps if s.rule == "graph_attention"]
+    assert len(steps) == 2
+    for step in steps:
+        assert step.root.kind == "index_add_receiver"
+        assert step.inputs[-1] == step.root.inputs[1] == "s"
+    _check_coordinate_entries(model)
+
+
+def _check_coordinate_entries(model):
+    ctx = pytest.importorskip("flint").ctx
+    from enerzyme.certification._orbit.compiled import evaluate
+    from enerzyme.certification._orbit.proof import radii
+    from scripts.rotation_orbit.__main__ import example, probe
+
+    data = example("image")
+    # Compare the interpreter with the actual model at the input to each
+    # residual normalization. Exercise every Cartesian basis direction.
+    first, last = (b.fn for b in model.blocks[1:])
+    sites = (first.op_norm_1, first.op_norm_2, last.op_norm_1, last.op_norm_2, last.op_norm)
+    captures = []
+    handles = [s.register_forward_pre_hook(lambda _, args: captures.append(args[0])) for s in sites]
+
+    def residuals(x):
+        captures.clear()
+        model(dict(data, Ra=x))
+        return torch.stack(captures)
+
+    x = data["Ra"]
+    try:
+        derivatives = []
+        for direction in torch.eye(x.numel(), dtype=x.dtype):
+            values, dv = torch.autograd.functional.jvp(residuals, x, direction.view_as(x))
+            derivatives.append(dv)
+    finally:
+        for handle in handles:
+            handle.remove()
+    jac = torch.stack(derivatives, dim=1)
+    checked = []
+
+    def record(call, name, step, key, rows):
+        if step.rule == "add":
+            i = len(checked)
+            actual = torch.stack([torch.as_tensor(row.v.astype(float)) for row in rows])
+            dactual = torch.stack([torch.as_tensor(row.j.astype(float)) for row in rows], dim=1)
+            torch.testing.assert_close(actual, values[i], rtol=1e-11, atol=1e-12)
+            torch.testing.assert_close(dactual, jac[i], rtol=1e-11, atol=1e-12)
+            checked.append((call, name, key))
+
     with ctx.workprec(160):
-        center = reference(model, data, report, ir=checked)
-    assert len(checked) == len(report) == 6
-    assert sum(v["entries"] for v in checked.values()) == 5 * 2 * 9 * 4 * 7 + 7
+        result = evaluate(model, data, record)
+        center = float(result.v[0]), -torch.tensor(result.j.astype(float).reshape(x.shape))
+        report = {"energy": radii([result])}
+    assert len(checked) == len(sites)
     sampled = probe(model, data, center, 3)
     assert sampled["max_energy"] <= report["energy"]["value"]
     assert sampled["max_force"] <= report["energy"]["jacobian"]
@@ -147,6 +215,19 @@ def test_interpreter_uses_renamed_owners_and_live_epsilon():
     assert (force - center[1]).norm().item() == pytest.approx(upper, rel=5e-6, abs=1e-9)
 
 
+def test_recipe_probe_filters_candidates_at_its_own_cutoff():
+    ctx = pytest.importorskip("flint").ctx
+    from scripts.rotation_orbit.__main__ import build_recipe_model, check, example
+
+    doc = load_recipe(TIED)
+    doc["Modelhub"]["internal_FFs"]["FF01"]["build_params"]["cutoff_sr"] = 1.4
+    model = build_recipe_model(doc)
+    # Six of the twelve candidate rows are inside this recipe's range.
+    with ctx.workprec(160):
+        result = check(model, example("molecule"), 2)
+    assert result["probe"]["max_force"] <= result["bounds"]["energy"]["jacobian"]
+
+
 def test_tied_calls_read_embedding_and_refresh_loaded_weights():
     ctx = pytest.importorskip("flint").ctx
     from enerzyme.certification._orbit.proof import compiled_reference
@@ -179,6 +260,17 @@ def test_reject_bad_chart_external_fields_and_unsupported_inputs(monkeypatch):
     with ctx.workprec(160):
         with pytest.raises(ValueError, match="external"):
             evaluate(model, dict(data, edge_rot_mat=torch.eye(3)))
+        with monkeypatch.context() as patch:
+            # The orbit interpreter assumes an unscaled sum.
+            patch.setattr(model.post_sequence[-2], "atomic_scale", torch.tensor(2., dtype=torch.double))
+            with pytest.raises(ValueError, match="plain atom sum"):
+                evaluate(model, data)
+        with monkeypatch.context() as patch:
+            from enerzyme.certification._orbit.inputs import Graph
+
+            patch.setitem(model.recipe_spec["sphere"], "edge_sign", 1)
+            with pytest.raises(ValueError, match="edge sign"):
+                Graph(model, data)
         with pytest.raises(ValueError, match="Self edges"):
             evaluate(model, dict(data, idx_j=data["idx_i"]))
         with pytest.raises(ValueError, match="interior"):

@@ -83,7 +83,9 @@ class RoleGraph(NamedTuple):
     sh: Tensor | None = None
 
     def with_geometry(self, ctx):
-        return self._replace(
+        return RoleGraph(
+            self.i, self.j, self.edges, self.query_atoms, self.source_atoms,
+            self.high_rows, self.low_rows, self.neighbors,
             rbf=ctx.rbf.index_select(0, self.edges),
             cutoff=ctx.cutoff_values.index_select(0, self.edges).unsqueeze(-1),
             sh=ctx.spherical_harmonics(2).index_select(0, self.edges),

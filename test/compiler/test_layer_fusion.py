@@ -162,6 +162,15 @@ def test_partial_objective_does_not_decay_unused_weights():
     assert not frozen[0].requires_grad and frozen[1].requires_grad
 
 
+def test_oversized_radial_group_rejects_before_the_module_walk():
+    model = _model("schnet")
+    group = [model.get_submodule(p) for p in model.layer_plan.projections[0]]
+    rows = 1 + (8 << 20) // (8 * sum(m.weight.shape[0] for m in group))
+    x = torch.empty(1, group[0].weight.shape[1], dtype=torch.double).expand(rows, -1)
+    with patch.object(fusion, "_projection_barrier", side_effect=AssertionError):
+        assert model.layer_plan._project(model, "rbf", x, 1, group) is None
+
+
 def test_reuse_short_range_window():
     model = _model("so3lr")
     assert model.layer_plan.window_consumers == ("embed",)
@@ -233,6 +242,7 @@ def test_cpu_pair_pruning_uses_local_evidence_and_retained_count():
     with trace_fusions() as events:
         assert plan_layers(model, policy=FusionPolicy()).pairs_at(model, pos, state) is None
     (event,) = events
+    assert event["workload"]["input_dtype"] is None
     row = dict(event, verified=True, plain_ms=[2] * 3, candidate_ms=[1] * 3, first_ms=1)
     policy = FusionPolicy(dict(format=FORMAT, records=[row]))
     plan = plan_layers(model, policy=policy)
@@ -243,6 +253,10 @@ def test_cpu_pair_pruning_uses_local_evidence_and_retained_count():
     with trace_fusions() as events:
         assert plan.pairs_at(model, pos, dict(state, Dij_lr=r + 2)) is None
     assert events[0]["reason"] == "unmeasured workload"
+    from enerzyme.models.mp.fusion_cost import workload_inputs
+
+    with workload_inputs(model, {"Ra": torch.zeros(1, 3)}):
+        assert plan.pairs_at(model, pos, state) is None
 
 
 @pytest.mark.parametrize("reverse", [False, True])

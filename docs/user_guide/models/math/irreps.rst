@@ -114,6 +114,28 @@ contraction uses an invariant coupling tensor :math:`U` for each allowed path.
 Here :math:`i_r` includes degree and component. Repeating the same input
 allows symmetrization under permutation of the factors.
 
+With a **single scalar attribute** :math:`a_s` on site :math:`s`, the
+angular coefficient is shared across sites. It does not require
+:math:`a_s=1`. Suppress :math:`L,M` and write :math:`I_\nu=(i_1,\ldots,i_\nu)`.
+One way to evaluate the same polynomial is
+
+.. math::
+
+   V^\nu_{c I_\nu} &= \sum_p W^{\nu p}_{1c} U^{\nu p}_{I_\nu}, \qquad P^K=0,\\
+   P^{\nu-1}_{s c I_{\nu-1}} &=
+   \sum_j \left(P^\nu_{s c I_{\nu-1}j}
+       + a_s V^\nu_{c I_{\nu-1}j}\right)x_{sjc},
+       \qquad \nu=K,\ldots,1.
+
+The result is :math:`P^0_{sc}`. The first contraction can compute
+:math:`P^{K-1}` directly. At each lower order, form :math:`V^\nu`
+once per forward call, broadcast it over sites and batch the final dot
+products over channels and sites. The gradient includes derivatives
+through both :math:`x` and :math:`a`. For example, a radial density
+:math:`a_s=\sum_t w(r_{st})` contributes
+:math:`(\partial y/\partial a_s)\nabla w(r_{st})` to the coordinate
+derivative for every included pair.
+
 .. _eq-ir-gates:
 
 Split factors and gate whole copies

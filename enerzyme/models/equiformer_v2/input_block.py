@@ -83,6 +83,8 @@ class EdgeDegreeEmbedding(torch.nn.Module):
         edge_distance,
         edge_index,
         rotation=None,
+        *,
+        masked_receiver=None,
     ):    
         
         rotation = self.SO3_rotation if rotation is None else rotation
@@ -122,7 +124,7 @@ class EdgeDegreeEmbedding(torch.nn.Module):
 
         # Compute the sum of the incoming neighboring messages for each target node
         x_edge_embedding.set_embedding(self.aggregate.reduce(
-            x_edge_embedding.embedding, edge_index[1], atomic_numbers.shape[0]
+            x_edge_embedding.embedding, edge_index[1], atomic_numbers.shape[0], masked_receiver=masked_receiver
         ))
 
         return x_edge_embedding

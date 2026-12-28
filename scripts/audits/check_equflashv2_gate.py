@@ -85,7 +85,7 @@ def run(ggnn=None):
     if ggnn is None:
         from enerzyme.models.equflash.interaction_v2 import BiLinearGate
 
-        cases = {"legacy": dict(copy_major=False), "copy_major": dict(copy_major=True)}
+        cases = {"mispacked": {}, "copy_major": {}}
     else:
         source = Path(ggnn) / "GGNN/model/EquFlashV2/nn/nonlinears.py"
         BiLinearGate = runpy.run_path(str(source))["BiLinearGate"]
@@ -94,6 +94,9 @@ def run(ggnn=None):
         target = o3.Irreps(spec)
         for key, kwargs in cases.items():
             gate = BiLinearGate(target, **kwargs).double().eval()
+            if key == "mispacked":
+                # Only the negative control misinterprets a copy-major input.
+                gate.copy_major = False
             yield from probe(gate, key, target)
 
 

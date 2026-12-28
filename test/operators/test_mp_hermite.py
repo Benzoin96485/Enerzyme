@@ -83,7 +83,7 @@ def test_tauri_pair_attention_and_radial_tables_match_direct_filters():
         layers=[SimpleNamespace(attention=block)] * 2, cutoff=4.5, k=torch.arange(32),
         log_binomial=x.new_tensor([math.log(math.comb(31, j)) for j in range(32)]),
     )
-    table = build_attention_tables(model, z, 0, 0, torch.arange(2), types)
+    table = build_attention_tables(model, z, 0, 0, torch._neg_view(-torch.arange(2)), types)
     r = x.new_tensor([.85, .95, 1.1, 1.25, 2.34, 4.5], requires_grad=True)
     t = torch.exp(-0.944863062918464 * r[:, None])
     basis = model.log_binomial.exp() * t**model.k * (1 - t)**(31 - model.k)
@@ -91,9 +91,13 @@ def test_tauri_pair_attention_and_radial_tables_match_direct_filters():
     cutoff = (1 - r / model.cutoff).square()
     expected = block(x[types], x.new_zeros(3, 24), basis, send, recv, harmonics, cutoff)
     expected += (torch.cat([f.mlp_rbf(basis) for f in filters], -1),)
-    actual = table.messages(r, send, recv, harmonics, cutoff)
+    lazy = torch._neg_view(-send), torch._neg_view(-recv)
+    actual = table.messages(r, *lazy, harmonics, cutoff)
     actual += (radial_values(r, table.radial[0], table.spacing),)
     torch.testing.assert_close(actual, expected, atol=1e-8, rtol=0)
     observed = torch.autograd.grad(sum(v.sum() for v in actual), r, retain_graph=True)[0]
     reference = torch.autograd.grad(sum(v.sum() for v in expected), r)[0]
     torch.testing.assert_close(observed, reference, atol=2e-6, rtol=0)
+    ev = torch.arange(72, dtype=x.dtype).reshape(3, 24) / 100
+    torch.testing.assert_close(block(x[types], ev, basis, *lazy, harmonics, cutoff),
+                               block(x[types], ev, basis, send, recv, harmonics, cutoff))

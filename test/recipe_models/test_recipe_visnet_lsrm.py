@@ -285,16 +285,19 @@ def test_short_states(models, case):
             _assert_match(expected, _short_states(recipe, batch), pairs)
 
 
-def test_neighbor_reduction_excludes_only_self_pairs():
+@pytest.mark.parametrize("prepared", [False, True])
+def test_neighbor_reduction_excludes_only_self_pairs(prepared):
     from enerzyme.models.mp.recipe.vector import _sum_other_receiver
 
     i = torch.tensor([0, 0, 1])
     j = torch.tensor([0, 1, 1])
     msg = torch.tensor([[1.0], [2.0], [3.0]], requires_grad=True)
-    out = _sum_other_receiver(msg, i, j, 2)
+    rows = torch.where(i != j)[0] if prepared else None
+    out = _sum_other_receiver(msg, i, j, 2, rows)
     torch.testing.assert_close(out, torch.tensor([[2.0], [0.0]]))
     torch.testing.assert_close(torch.autograd.grad(out.sum(), msg)[0], torch.tensor([[0.0], [1.0], [0.0]]))
-    assert not _sum_other_receiver(msg, i, i, 2).requires_grad
+    rows = torch.where(i != i)[0] if prepared else None
+    assert not _sum_other_receiver(msg, i, i, 2, rows).requires_grad
 
 
 @pytest.mark.parametrize(

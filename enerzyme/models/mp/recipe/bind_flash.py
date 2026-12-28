@@ -249,12 +249,12 @@ def step(block, state, ctx, graph, env):
     if block.prune:
         extra += (graph.sender, graph.receiver)
     else:
-        options.update(i=graph.receiver, j=graph.sender)
+        options = dict(i=graph.receiver, j=graph.sender)
     values = _fn(block, ctx)(block, extra=(*extra, state.aux["groups"], state.aux["stf"]),
                              n=graph.num_nodes, batch=batch, num_graphs=len(stats), **options)
     if block.scalar_only:
-        return state._replace(scalar=values[0], equi=None, aux={"condition": values[1]})
-    return state._replace(scalar=values[0], equi=values[1:])
+        return state.with_updates(scalar=values[0], equi=None, aux={"condition": values[1]})
+    return state.with_updates(scalar=values[0], equi=values[1:])
 
 
 def thin_step(block, state, ctx, env):
@@ -263,4 +263,4 @@ def thin_step(block, state, ctx, env):
         return None
     result, = _fn(block, ctx)(block, extra=(state.scalar, graph.rbf, env[:, None]),
                               i=graph.receiver, j=graph.sender, n=graph.num_nodes)
-    return state._replace(scalar=result, edge=None)
+    return state.with_updates(scalar=result, edge=None)

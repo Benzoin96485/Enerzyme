@@ -27,6 +27,33 @@ opposite sides of a strict cutoff. The blocked molecular Coulomb, D3 and
 D4 paths use the same length. Floating-point rounding near the cutoff
 can still change graph membership.
 
+By default ``distance_reduction`` is ``sum_squares``. To match the
+order of a three-component norm in a trained reference, set
+``distance_reduction: vector_norm`` in ``build_params`` or on a
+pre-Core ``Distance`` layer. A local setting takes precedence. Let
+:math:`u=\lVert v\rVert_2` and
+:math:`d=\lVert(v,\sqrt{3}\epsilon)\rVert_2`. The alternative computes
+
+.. math::
+
+   r=\begin{cases}
+     d & d<10^{-6},\\
+     u+3\epsilon^2/(d+u)& d\geq 10^{-6}.
+   \end{cases}
+
+Both branches equal :math:`d` because
+:math:`(d-u)(d+u)=3\epsilon^2`. Above the threshold the correction is
+smaller than one FP64 spacing. This keeps the order used by the
+three-component reduction. Below it, the implementation substitutes
+a safe nonzero vector **before** evaluating the unused :math:`u`.
+Differentiating a bare norm at zero would spoil higher derivatives.
+For example, with :math:`q=v/d` the gradient and Hessian of either
+branch are :math:`q` and :math:`(I-qq^\mathsf T)/d`.
+
+Changing reduction order requires fresh calibration. For a fixed-graph
+comparison check that all implementations keep the same edges. Neither
+arithmetic choice changes which paths are multiplied by a cutoff.
+
 ``RadiusGraphLayer`` constructs a list from the positions.
 ``RangeSeparationLayer`` selects the short-range rows and retains long-range
 information when requested. A radius filter cannot recover a missing
@@ -50,7 +77,17 @@ are one below onset and zero at and above cutoff. For :math:`0<t<1`,
    \end{aligned}
 
 ``xplor`` uses :math:`s=(r^2-a^2)/(c^2-a^2)` and :math:`(1-s)^2(1+2s)` in the
-switch interval. The ``exponential`` gate uses :math:`a>0` as a smoothing
+switch interval.
+
+The ``cosine_multiply_first`` option computes the interior angle as
+:math:`\pi(r-a)/(c-a)`, multiplying before division. The default
+``cosine`` divides first. Both return one at the onset and zero at
+the cutoff, with zero first derivative at both ends. Choose the order
+using the source model and validate the force loss in the target
+precision. It is available as a ``cutoff_fn``, an ``EdgeEnvelope``
+``kind`` or a recipe ``window_kind``.
+
+The ``exponential`` gate uses :math:`a>0` as a smoothing
 distance, evaluating :math:`\exp[-\exp(20(r-a)/a)]` below :math:`c` and zero beyond.
 
 For polynomial envelopes define
@@ -275,6 +312,20 @@ exponential coefficients and the supplied short-range window.
 
 An extra ``switch_off`` multiplies :math:`f_{ij}` by a second switch.
 
+``StandardZBLRepulsionEnergy`` with ``flavor: lammps_metal`` uses the
+same pair sum with :math:`k_e=14.399645` eV·Å, :math:`s=1/0.46850` Å⁻¹,
+:math:`p=0.23`, and fixed coefficients
+
+.. math::
+
+   c=(0.02817,0.28022,0.50986,0.18175),\qquad
+   b=(0.20162,0.40290,0.94229,3.19980).
+
+For positive distances below ``cutoff_sr`` :math:`R`, the
+:ref:`polynomial window <eq-layer-window>` is
+:math:`f_{ij}=U_{m,3}(r_{ij}/R)` with :math:`m` set by ``envelope_p``.
+It vanishes at and beyond :math:`R`.
+
 .. _eq-layer-ewald:
 
 Sum periodic electrostatics
@@ -317,6 +368,90 @@ terms with Becke–Johnson damping take the form
 D3 interpolates the reference coefficients from coordination numbers.
 D4 also uses charge-dependent weights. The selected cutoff modifies the
 pair kernel. Use the layer's unit conversion for the tabulated constants.
+
+For D3 let :math:`n_i` be the coordination number and :math:`A_{ij}`
+the allowed pairs of reference environments. Each pair has two centers
+:math:`c_{ab},d_{ab}` and a tabulated coefficient :math:`T_{ab}` for
+the two species. The normalized interpolation is
+
+.. math::
+
+   \ell_{ab} &= -4\left[(n_i-c_{ab})^2+(n_j-d_{ab})^2\right],\\
+   C_{6,ij} &= \frac{\sum_{(a,b)\in A_{ij}}\exp(\ell_{ab})T_{ab}}
+                        {\sum_{(a,b)\in A_{ij}}\exp(\ell_{ab})}.
+
+If the valid grid is a Cartesian product and the centers depend only on
+their own atom and index, the softmax separates into two atomic factors.
+For example, :math:`w_{ia}=\operatorname{softmax}_a[-4(n_i-c_a)^2]`.
+When the table is trainable, equal initial centers can receive independent
+gradients. The layer keeps the pair interpolation in that case.
+
+For D4 let :math:`a,b` label atomic reference environments and
+:math:`s=\operatorname{softplus}(\theta)` with parameter
+``_scaleq``. The normalized coordination weights :math:`g_{ia}`
+come from sums of Gaussians. A reference charge :math:`q^0_{ia}`,
+predicted charge :math:`q_i` and effective nuclear charge :math:`Z_i^*`
+give the interpolation weights
+
+.. math::
+
+   u_i &= Z_i^* + q_i,\qquad v_{ia} = Z_i^* + s q^0_{ia},\\
+   \zeta_{ia} &= g_{ia}
+       \begin{cases}
+          \exp\left(g_a\left[1-\exp(\gamma_i g_c(1-v_{ia}/u_i))\right]\right)
+               & u_i > 10^{-8},\\
+          \exp(g_a) & \text{otherwise}.
+       \end{cases}
+
+Write :math:`A_{Za,k}(s)` for the corrected reference polarizability
+at frequency :math:`k` and :math:`w_k` for its quadrature weight.
+The table and the pair coefficient are
+
+.. math::
+
+   T_{Za,Z'b}(s) &= \frac{3}{\pi}\sum_{k=1}^{23}
+                        w_k A_{Za,k}(s) A_{Z'b,k}(s),\\
+   C_{6,ij} &= \sum_{a,b}\zeta_{ia}\,
+         \operatorname{stopgrad}(T_{Z_i a,Z_j b}(s))\,\zeta_{jb}.
+
+The layer forms the symmetric weighted Gram matrix in FP64 on CPU and
+CUDA and stores it in the reference data type. Loading a checkpoint or
+changing the scale or reference data invalidates this derived table.
+Following SpookyNet, the gradient with respect to :math:`\theta` flows
+through the explicit charge weights. A finite difference that rebuilds
+the table also measures its dependence on the scale. It therefore
+answers a different question. Coordinate and cell derivatives at a
+fixed scale use the same table.
+
+``max_Za`` is inclusive. D4 supports atomic numbers through 86. The
+old table length 87 is accepted for compatibility. When loading an
+older checkpoint with a complete set of tables missing the last row,
+the loader appends the corresponding original reference row.
+
+.. _eq-physical-pair-scores:
+
+D3 on a separable grid and D4 both reduce to a dot product. Set
+:math:`w_i` to the atomic weights, using :math:`\zeta_i` for D4.
+Precompute the row for each receiver :math:`i` and partner species
+:math:`s`. Then
+
+.. math::
+
+   Q_{isb}=\sum_a w_{ia}T_{Z_i a,sb},\qquad
+   K_{jb}=w_{jb},\qquad C_{6,ij}=Q_{i,Z_j,:}K_j^\top.
+
+Weighted Coulomb uses the same operation with one group,
+:math:`Q_{ic}=\lambda_c q_{ic}` and :math:`K_{jc}=q_{jc}`.
+Distances and damping still depend on the actual edges.
+
+For many pairs, one may form matrices :math:`Q_{:,s,:}K_{J_s}^\top`,
+where :math:`J_s=\{j:Z_j=s\}`. Their combined width is the atom count.
+Reading the original edge addresses from these blocks keeps directed
+edges, repeated images and their order. In the reverse pass, each
+cotangent adds to its matrix entry. With the resulting sparse matrix
+:math:`G_s` the two contributions are :math:`G_sK_{J_s}` and
+:math:`G_s^\top Q_{:,s,:}`. Their summation order differs from a direct
+edge reduction. See :ref:`measured-pair-scores` for the numerical checks.
 
 ``TSQDODispersionEnergy`` scales free-atom polarizability and dispersion by
 the positive volume ratio :math:`h_i`, then mixes pairs.

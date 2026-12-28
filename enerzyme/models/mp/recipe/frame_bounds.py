@@ -8,23 +8,16 @@ symmetry guide for the comparison rotation and the storage error proof.
 
 from fractions import Fraction
 from itertools import product
-from math import inf, isfinite, isqrt, nextafter
+from math import inf, isqrt
 
 import torch
 
+from ....certification._dyadic import upper_float
 from .spherical_bounds import _SCALE, _generators, _integers
 
 
 def _up(x):
-    try:
-        value = float(x)
-    except OverflowError as error:
-        raise ValueError("Wigner bound exceeds binary64 range.") from error
-    if value < x:
-        value = nextafter(value, inf)
-    if not isfinite(value):
-        raise ValueError("Wigner bound exceeds binary64 range.")
-    return value
+    return upper_float(x, error="Wigner bound exceeds binary64 range.")
 
 
 def _root(x):

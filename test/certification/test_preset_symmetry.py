@@ -1,6 +1,6 @@
 """Coordinate, feature and force contracts for native registry presets.
 
-AllScAIP uses its equivariant encoder, EquFlashV2 its copy-major gate, and
+AllScAIP uses its equivariant encoder and
 MACE-Polar its analytic multipole field for the symmetry checks. Compiler
 capture always exercises the default public configuration.
 """

@@ -241,6 +241,126 @@ def test_migration_bound_shape_and_skin_membership():
         assert coverage[close].all()
 
 
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA"))])
+def test_frozen_projections_follow_moving_cloud_rows(compact, device):
+    from unittest.mock import patch
+    from enerzyme.models.mp.recipe import freeze_recipe
+    from enerzyme.models.mp.recipe.fixed import _Sparse
+
+    triton = device == "cuda"
+    dtype = torch.float32 if triton else torch.float64
+    model = tiny(k_bond_splats=1).to(device=device, dtype=dtype).eval()
+    with torch.inference_mode():
+        snapshot = freeze_recipe(model, triton=triton, compact=compact)
+    assert list(model.state_dict()) == list(snapshot.state_dict())
+    assert not hasattr(model.blocks[0], "_live_rows")
+    ops = {op for op, _ in snapshot.blocks[0]._live_rows.fn.fixed_ops}
+    assert {"head_dot", "moments", "reduce_cartesian"} <= ops
+    sizes = []
+    for n in (5, 3, 5):
+        data = batch()
+        data.update(Ra=data["Ra"][:n].to(device=device, dtype=dtype), Za=data["Za"][:n].to(device),
+                    N=[n], batch_seg=data["batch_seg"][:n].to(device))
+        expected = run(model, data)
+        with patch.object(_Sparse, "from_indices", wraps=_Sparse.from_indices) as build:
+            actual = run(snapshot, data)
+        assert build.call_count == (len(model.schedule) if compact else 1)
+        sizes.append(len(build.call_args_list[0].args[0]))
+        for k in ("E", "Fa"):
+            tol = 1e-4 if triton else 1e-10
+            torch.testing.assert_close(actual[k], expected[k], atol=tol, rtol=tol)
+    assert sizes[0] == sizes[2] > sizes[1]
+    snapshot.blocks[0].rbf.d_eff_max *= 1.5
+    with pytest.raises(ValueError, match="cloud support"):
+        run(snapshot, data)
+
+
+def test_frozen_cloud_projections_require_linear_maps_and_matching_heads():
+    from enerzyme.models.mp.recipe import freeze_recipe
+
+    class Gated(torch.nn.Linear):
+        def forward(self, x):
+            return super().forward(x).sigmoid()
+
+    net = tiny(num_layers=1).eval()
+    block = net.blocks[0]
+    old = block.msg_head
+    block.msg_head = Gated(old.in_features, old.out_features).double()
+    with pytest.raises(ValueError, match="nn.Linear"):
+        freeze_recipe(net)
+    block.msg_head = old
+    original = freeze_recipe(net)
+    with pytest.raises(ValueError, match="rebuild the snapshot"):
+        original.load_state_dict(net.state_dict())
+    block.head_columns.copy_(1 - block.head_columns)
+    with pytest.raises(ValueError, match="head layout"):
+        freeze_recipe(net)
+
+
+def test_cloud_support_is_checked_again_after_planning():
+    from enerzyme.models.mp.recipe.clouds import support_mismatch
+    from enerzyme.models.tucip.inference import MolecularReplay
+
+    model = tiny().eval()
+    compile_layers(model, policy=FusionPolicy(algebra=True))
+    block = model.blocks[0]
+
+    def candidates():
+        with trace_fusions() as events:
+            run(model, batch())
+        return [e["workload"]["operations"] for e in events]
+
+    assert any("compact_cloud_pairs" in ops for ops in candidates())
+    block.htr_b_out.bias = torch.nn.Parameter(block.htr_b_out.weight.new_zeros(block.d_bv))
+    assert support_mismatch(model, model.recipe_spec) == ("layer0", "vector_memory")
+    assert support_mismatch(model, model.recipe_spec, compact=False) is None
+    report = explain_rewrites(model, algebra=True, verify=True)
+    assert report["candidates"] and all(
+        "compact_cloud_pairs" not in c["operations"] for c in report["candidates"]
+    )
+    remaining = candidates()
+    assert remaining and all("compact_cloud_pairs" not in ops for ops in remaining)
+    with pytest.raises(ValueError, match="vector_memory"):
+        MolecularReplay(model, batch(), pair_skin=.05)
+
+    block.htr_b_out.bias = None
+    block.edge_norm = torch.nn.BatchNorm1d(block.d_edge, track_running_stats=False).double().eval()
+    with pytest.raises(ValueError, match="edge_norm"):
+        MolecularReplay(model, batch())
+
+
+def test_compact_cloud_pair_reenters_with_both_memory_tapes():
+    from dataclasses import replace
+    from enerzyme.models.mp.recipe.clouds import lower_clouds
+
+    model = tiny(num_layers=6, r_max=5.5)
+    data = dict(
+        Ra=torch.tensor([[0., 0., 0.], [1.15, .16, .08], [5.2, .02, 0.], [6.54, .25, .22]], dtype=torch.double),
+        Za=torch.tensor([6, 7, 8, 1]), N=[4], batch_seg=torch.zeros(4, dtype=torch.long),
+    )
+    with torch.no_grad():
+        ctx = model.context(data)
+        graph = ctx.cache["cloud_fixed"][0]
+        state = model.embed(data, ctx)
+        edge, = torch.where((graph.i == 0) & (graph.j == 5))
+        active = []
+        for block in model.blocks:
+            d = graph.displacement(state.equi[2])[edge].norm()
+            active.append(bool(d < block.r_max + 1e-4))
+            assert all(bank[edge].norm() > 0 for bank in state.edge)
+            state = block(state, ctx)
+        assert active[:4] == [True, False, False, True]
+
+    reference = step(model, data)
+    _, programs = check_recipe(model.recipe_spec)
+    for block, p in zip(model.blocks, programs.values(), strict=True):
+        ops = [replace(op, kind="compact_cloud_pairs") if op.kind == "cloud_pairs" else op for op in p.ops]
+        block.fn = lower_clouds(replace(p, ops=ops))
+    torch.testing.assert_close(step(model, data), reference, atol=1e-10, rtol=1e-10)
+
+
 def test_calibrated_graphs_replay_force_loss_and_preserve_inactive_memories():
     model = tiny()
     data = batch()

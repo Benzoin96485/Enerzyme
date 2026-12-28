@@ -75,6 +75,30 @@ def test_segment_softmax_with_envelope_matches_dense_values_and_gradients(with_n
         torch.testing.assert_close(actual, reference)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("detach_max", [False, True])
+@pytest.mark.parametrize("with_null", [False, True])
+def test_positive_mass_has_finite_curvature_at_a_small_window(dtype, device, detach_max, with_null):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    # One surviving edge and an optional null logit of zero. The selected
+    # probability is w / (a + w), a = 1 or 2. The masked row remains inactive.
+    tiny = 1.e-10 if dtype == torch.float32 else 1.e-22
+    w = torch.tensor([tiny, 1., 0.], dtype=dtype, device=device, requires_grad=True)
+    index = torch.tensor([0, 0, 0], device=device)
+    logits = w.new_zeros((3, 1)).requires_grad_()
+    p = segment_softmax(logits, index, 2, envelope=w, detach_max=detach_max,
+                        null_logit=w.new_zeros(()) if with_null else None)
+    first, = torch.autograd.grad(p[0, 0], w, create_graph=True)
+    second, cross = torch.autograd.grad(first[0], (w, logits))
+    a = 1 + int(with_null)
+    expected = [-2 * a / (a + tiny)**3, (tiny - a) / (a + tiny)**3, 0.]
+    torch.testing.assert_close(first[0], w.new_tensor(a / (a + tiny)**2), rtol=5.e-6, atol=0.)
+    torch.testing.assert_close(second, w.new_tensor(expected), rtol=5.e-6, atol=0.)
+    torch.testing.assert_close(cross[0, 0], w.new_tensor(a * (a - tiny) / (a + tiny)**3), rtol=5.e-6, atol=0.)
+    assert p[2].item() == first[2].item() == cross[2].item() == 0.
+
+
 def test_scatter_sum_backends_bitwise(dtype, monkeypatch):
     torch_scatter = pytest.importorskip("torch_scatter")
     src, index = _edges(dtype=dtype)

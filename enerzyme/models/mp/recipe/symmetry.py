@@ -227,34 +227,6 @@ def _representations(values, spec=None):
     return actions
 
 
-def _split_issue(options, right):
-    """Test the actual slices against the two copies of the source layout."""
-    from e3nn.o3 import Irreps
-
-    higher = Irreps(options["out"])[1:]
-    source = higher + higher
-    failures = {}
-    for (_, target), block in zip(higher, higher.slices()):
-        width = block.stop - block.start
-        start = 2 * block.start + int(right) * width
-        for (_, actual), part in zip(source, source.slices()):
-            offset = max(start, part.start)
-            if offset >= min(start + width, part.stop):
-                continue
-            # A component selection between irreps intertwines rotations
-            # only when it copies whole multiplets with matching m indices.
-            if actual.l != target.l or (start - part.start) % target.dim:
-                failures.setdefault("rotation", offset)
-            if actual.p != target.p:
-                failures.setdefault("inversion", offset)
-    if failures:
-        side = "right" if right else "left"
-        details = ", ".join(f"{a} at component {i}" for a, i in failures.items())
-        return ("violated", tuple(failures),
-                f"Degree-major slicing of the two higher-degree copies breaks {details} in the {side} "
-                "factor (zero-based, excluding scalars). Use copy_major: true for new weights.")
-
-
 def _finite_waves(op):
     return (op.kind == "euclidean_attention" and op.literal.get("integration", "lebedev") == "lebedev"
             and op.literal.get("max_frequency") != 0)
@@ -325,8 +297,6 @@ def _local(op, ports, sphere, output, *, stochastic=True):
             return rule, ("violated", tuple(broken),
                           "A nonzero component_shift before taking lengths picks a direction for l > 0 "
                           "and changes the length under inversion for odd parity. Use a post-norm offset.")
-    if op.kind == "irreps_bilinear_split" and output.irrep != "0e" and not op.literal.get("copy_major", True):
-        return rule, _split_issue(op.literal, output == ports[-1])
     if op.kind == "graph_drop_path" and stochastic and op.literal:
         return rule, ("conditional", ACTIONS, "The same graph mask must be used on each transformed molecule.")
     if op.kind == "axial_linear":
@@ -397,22 +367,9 @@ def _source(document, ff_id):
     entry = modelhub_entry(document, ff_id)
     if entry is None:
         return document
-    from ...presets.recipe import resolve_recipe
+    from ...presets.recipe import inline_recipe
 
-    params = entry["build_params"]
-    if entry.get("layers") is not None:
-        layers = entry["layers"]
-        if not isinstance(layers, list) or not all(isinstance(layer, dict) for layer in layers):
-            raise ValueError("expected a list of Modelhub layers")
-        cores = [layer.get("params", {}) for layer in layers if layer.get("name") == "Core"]
-        if len(cores) != 1 or not isinstance(cores[0], dict):
-            raise ValueError("symmetry inspection needs exactly one Core with mapping parameters")
-        params = {**params, **cores[0]}
-    for field in ("dim_embedding", "num_rbf", "cutoff_sr"):
-        if field not in params:
-            raise ValueError(f"missing Core parameter {field}")
-    return resolve_recipe(params["dim_embedding"], params["num_rbf"], params["cutoff_sr"],
-                          params.get("recipe"), params.get("shallow_ensemble_size"))
+    return inline_recipe(entry)
 
 
 def _input(spec, name, port, *, initial=False):
@@ -479,32 +436,23 @@ def _checks(values, inputs, issue=None):
     return checks
 
 
-def _diagnostics(values, roots, *, all_causes=False):
-    """Explain the first failure of each kind, or group every distinct live local issue."""
+def _diagnostics(values, roots):
+    """Group live issues once, keeping a shortest path to each first occurrence."""
+    if all(status == "certified" for k in roots for status in values[k]["checks"].values()):
+        return
     successor = paths(values, roots, through="premises")
-    explained = set()
     groups = {}
-    # Values are inserted in execution order. Keep all local issues in the
-    # proof graph, but avoid expanding a path for every use in a long schedule.
     for key, value in values.items():
         if key not in successor or "issue" not in value:
             continue
         issue = value["issue"]
-        failures = {(action, issue["status"]) for action in issue["actions"]}
-        if all_causes:
-            cause = (value["operation"], issue["status"], tuple(issue["actions"]), issue["reason"])
-            if cause in groups:
-                groups[cause]["occurrences"] += 1
-                continue
-        elif failures <= explained:
+        cause = (value["operation"], issue["status"], tuple(issue["actions"]), issue["reason"])
+        if cause in groups:
+            groups[cause]["occurrences"] += 1
             continue
-        explained.update(failures)
         path = trace(successor, key)
-        evidence = {**issue, "location": value["location"], "operation": value["operation"], "trace": path}
-        if all_causes:
-            groups[cause] = dict(evidence, occurrences=1)
-        else:
-            yield evidence
+        groups[cause] = dict(issue, location=value["location"], operation=value["operation"],
+                             trace=path, occurrences=1)
     yield from groups.values()
 
 
@@ -517,11 +465,12 @@ def symmetry_obligations(report, *, output=None):
     """
     result = []
     for field, item in selected_outputs(report, output).items():
-        for cause in _diagnostics(report["values"], item["inputs"], all_causes=True):
-            result.append(dict(cause, output=field))
-        for cause in item["diagnostics"]:
-            if cause["operation"] == "declaration":
-                result.append(dict(cause, output=field, occurrences=1))
+        issues = item["diagnostics"]
+        if issues and "occurrences" not in issues[0]:
+            # Older reports only kept the first issue of each kind.
+            issues = list(_diagnostics(report["values"], item["inputs"]))
+            issues.extend(dict(i, occurrences=1) for i in item["diagnostics"] if i["operation"] == "declaration")
+        result.extend(dict(i, output=field) for i in issues)
     return result
 
 
@@ -924,7 +873,16 @@ def _activation_evidence(report, sites):
                 result["gauge"] = "assumed"
 
 
-def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activation=False,
+def _source_view(model):
+    """Inspect the source on the same parameter owners without executing a plan."""
+    from copy import copy
+
+    view = copy(model)
+    view.layer_plan = None
+    return view
+
+
+def analyze_symmetry(spec, *, ff_id="FF01", stress=False, verify_rewrites=False, assume_spherical_activation=False,
                      bound_spherical_products=False, spherical_radius=None, frame_min_length=None):
     """Check a standalone or inline recipe Core, or a built force field.
 
@@ -938,9 +896,17 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activ
     spherical_radius requests local SiLU bounds on an assumed coefficient
     ball. frame_min_length bounds Wigner matrices given a lower bound
     on chart input lengths. Numerical options leave strict checks intact.
+
+    On a built model, verify_rewrites also checks the installed static
+    layer plan. Only a successful static proof can transfer source checks
+    through that plan. A measured policy still needs its own evidence.
     """
     from ...layers import BaseFFCore
 
+    if type(verify_rewrites) is not bool:
+        raise ValueError("verify_rewrites must be a boolean")
+    if verify_rewrites and not isinstance(spec, BaseFFCore):
+        raise ValueError("verify_rewrites requires a built model")
     if type(assume_spherical_activation) is not bool:
         raise ValueError("assume_spherical_activation must be a boolean")
     if type(bound_spherical_products) is not bool:
@@ -959,6 +925,19 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activ
     if isinstance(spec, BaseFFCore):
         from .model_symmetry import analyze_model
 
+        if verify_rewrites:
+            from .preservation import analyze_rewrites
+
+            layers = getattr(spec, "layer_plan", None)
+            proof = analyze_rewrites(spec, layers=layers)
+            if (proof["status"] == "certified" and "layer_transfers" in proof
+                    and layers.policy is None and layers.recipe_search is None):
+                spec = _source_view(spec)
+                proof["source_transfer"] = True
+                proof["assumptions"].append(
+                    "Source checks transfer through the checked static layer plan under its runtime "
+                    "guards, including complete receiver neighborhoods when tiled."
+                )
         report = analyze_model(spec, stress=stress, sites=sites, bound_spherical_products=bound_spherical_products,
                                spherical_radius=spherical_radius)
     else:
@@ -978,6 +957,16 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activ
         from .derivatives import analyze_derivatives
 
         report["derivatives"] = analyze_derivatives(report)
+        if verify_rewrites:
+            report["preservation"] = proof
+            if not report["outputs"] and getattr(layers, "policy", None) is not None:
+                # An adaptive graph has no static output contract. Preserve
+                # source locations for debugging a failure on the live path.
+                source = analyze_model(_source_view(spec), stress=stress)
+                branches = analyze_derivatives(source)["continuity"]
+                risks = {k: branches[k] for k in ("scalar_cusps", "axial_cusps") if branches.get(k)}
+                if risks:
+                    report["source_branch_risks"] = risks
     return report
 
 
@@ -1040,7 +1029,7 @@ def _analyze_source(spec, pipeline=None, *, sites=None):
             # Respect the stated contract without inventing a counterexample.
             checks["inversion"] = "unknown"
             diagnostics.append(dict(status="unknown", actions=["inversion"], location="equivariance_group",
-                                    operation="declaration", trace=[], reason="Only SO(3) was declared."))
+                                    operation="declaration", trace=[], occurrences=1, reason="Only SO(3) was declared."))
         outputs[field] = dict(state=name, source_port=asdict(port), mode=mode,
                               inputs=roots, checks=checks, diagnostics=diagnostics)
     report["representations"] = _representations(values, spec)

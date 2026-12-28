@@ -17,6 +17,30 @@ from enerzyme.diagnostics.harness import build, clone_batch, make_batch, random_
 CONFIG = Path(__file__).resolve().parents[2] / "enerzyme" / "config"
 
 
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float64))
+@pytest.mark.parametrize("basis", ["gaussian", "sigmoid", "linear_sigmoid"])
+def test_functional_distance_maps_keep_native_grid_and_derivatives(dtype, basis):
+    from enerzyme.models.allscaip.graph_preprocess import get_edge_distance_expansion
+    from enerzyme.models.allscaip.smearing import GaussianSmearing, LinearSigmoidSmearing, SigmoidSmearing
+
+    cls = {"gaussian": GaussianSmearing, "sigmoid": SigmoidSmearing, "linear_sigmoid": LinearSigmoidSmearing}[basis]
+    layer = cls(0., 5.1, 17, basis_width_scalar=2.).to(dtype=dtype)
+
+    def expansion(x):
+        return get_edge_distance_expansion(basis, 5.1, 17, x, x.device, x.dtype)
+
+    def derivatives(fn):
+        x = torch.linspace(0.1, 5.1, 23, dtype=dtype, requires_grad=True)
+        y = fn(x)
+        g, = torch.autograd.grad(y.sum(), x, create_graph=True)
+        h, = torch.autograd.grad(g.sum(), x)
+        return y, g, h
+
+    expected = derivatives(layer)
+    torch.testing.assert_close(derivatives(expansion), expected, atol=0, rtol=0)
+    torch.testing.assert_close(derivatives(torch.compile(expansion, fullgraph=True, backend="eager")), expected)
+
+
 @torch.no_grad()
 def _match(native, recipe):
     pairs = []

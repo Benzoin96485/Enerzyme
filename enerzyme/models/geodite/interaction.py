@@ -480,7 +480,35 @@ class InteractionBlock(Module):
         return (), self.edge_mlp(edges) * self.edge_gate(weight)
 
 
+@dataclass(frozen=True)
+class _SpeciesRows:
+    """Discrete representatives for the isolated-atom reference."""
+
+    before_vjp = True
+    require_edges = True
+    force_cache_key = "species_rows"
+    force_input_fields = ("Za",)
+
+    @staticmethod
+    def build(z):
+        unique, inverse = torch.unique(z, sorted=True, return_inverse=True)
+        choice = torch.empty_like(unique)
+        choice.scatter_(0, inverse, torch.arange(z.shape[0], device=z.device))
+        return unique, inverse, choice
+
+    @staticmethod
+    def prepare(ctx):
+        z = ctx.inputs["Za"].long()
+        unique, inverse, choice = _SpeciesRows.build(z)
+        if torch.compiler.is_compiling():
+            # A strict graph has no concrete species count for the norm's
+            # einsum. Reuse the same representative at each physical row.
+            return z, torch.arange(z.shape[0], device=z.device), choice.index_select(0, inverse)
+        return unique, inverse, choice
+
+
 class GeoditeEmbed(Embed):
+    _vjp_rows = (_SpeciesRows(),)
     input_fields = ("atom_embedding", "Za")
 
     def __init__(self, width, num_rbf, max_Za, lmax):
@@ -519,14 +547,13 @@ class GeoditeEmbed(Embed):
         scalar = self.node_init(x, z, ctx.rbf, ctx.receiver, ctx.sender, *nodes)
         edges = self.edge_init(scalar, ctx.rbf, ctx.receiver, ctx.sender, *pair)
         vector = scalar.new_zeros((ctx.num_nodes, self.angular_dim, self.width))
-        harmonics = (geodite_spherical_harmonics(ctx.unit(), self.lmax) if ctx.num_edges else
+        harmonics = (geodite_spherical_harmonics(ctx.unit(), self.lmax) if ctx.num_edges != 0 else
                      ctx.vec.new_zeros((0, self.angular_dim)))
         ctx.cache["geodite_harmonics"] = harmonics
 
         # Evaluate the isolated-atom reference once per species using the same learned updates.
-        unique, inverse = torch.unique(z, sorted=True, return_inverse=True)
-        choice = torch.empty_like(unique)
-        choice.scatter_(0, inverse, torch.arange(ctx.num_nodes, device=z.device))
+        rows = ctx.cache.get(_SpeciesRows.force_cache_key)
+        unique, inverse, choice = _SpeciesRows.build(z) if rows is None else rows
         empty = z.new_empty(0)
         isolated = self.node_init(x.index_select(0, choice), unique, ctx.rbf[:0], empty, empty)
         isolated_vector = isolated.new_zeros(unique.shape[0], self.angular_dim, self.width)

@@ -68,7 +68,9 @@ maximum. A general pointwise SiLU on a nonconstant angular signal leaves
 the band unknown. A SiLU acting only on scalar gates adds no angular
 frequencies. For instance, the angular path of ``s2_swiglu`` multiplies
 two sampled halves. Its gate and its separate scalar update consume
-angularly constant inputs.
+angularly constant inputs. Quadrature exactness alone places no
+condition on the message at a radial cutoff. The order-zero bias in
+this example illustrates the distinction. See :doc:`recipe_continuity_sources`.
 
 Include the output basis in the integrand. On the checked equiangular
 grid with even latitude count :math:`n` and longitude count :math:`m`,
@@ -266,6 +268,23 @@ through head normalization and scoring. It checks that every
 intermediate it removes has no other consumer. A changed connection
 can therefore invalidate a transfer even if all tensor shapes match.
 
+The transfer also checks its external inputs. In particular, a spherical
+attention sum may use ``[out, index_add_receiver, world, s]``. Here
+:math:`s_i` is a live initial node value. Write :math:`p_i` for the sum
+after undoing the edge rotations. A valid transfer in real arithmetic is
+
+.. math::
+
+   y_i=s_i+p_i,\qquad J_{y_i}=J_{s_i}+J_{p_i},\qquad
+   r_{y_i}=r_{s_i}+r_{p_i},\qquad g_{y_i}=g_{s_i}+g_{p_i}.
+
+Dropping :math:`s_i` can leave the output shape unchanged while bounding
+a different function. The compiler compares the inputs of the transfer
+with the values entering the source operations, including any recomputed
+projection. A missing input stops compilation of the bound. The separate
+:doc:`../operations/receiver_execution` checks explain why the order of
+floating-point accumulation still matters.
+
 Use the following Python code to inspect the static transfers.
 This step only needs the standard model dependencies.
 
@@ -301,23 +320,42 @@ These samples and the real-arithmetic bounds answer different questions.
 Kernel rounding, force consistency with the total energy derivative,
 switching surfaces and nearby geometries each need separate checks.
 
-To compare the generated schedule with the handwritten EquiformerV3
-schedule on two inputs and two sets of stored spherical tables, run
+The same interpreter runs a custom recipe and the default EquiformerV3
+example. To change the grid coefficients while keeping all learned
+parameters fixed, run
 
 .. code-block:: bash
 
-   python -m scripts.rotation_orbit --check-ir --case image molecule --table default fp64
+   python -m scripts.rotation_orbit --case image molecule --table default fp64
 
-The ``ir_check`` section lists the seed, four residuals and energy.
-The two schedules share local bounds. The driver checks all Cartesian
-reference entries for overlapping intervals and compares the reported
-radii row by row. This example uses full degree-two frames, a Gaussian
-basis, a polynomial window and an affine readout. The interpreter
-requires single graphs with interior edges in CPU double precision.
+The driver compares the compiled center with the actual model energy
+and each force component. It reads the local and world grids from the
+operator specifications. Use the recipe's stored coefficients for the
+first run. Rebuilding a table changes the evaluated function. Compare
+the label errors as well as the bounds before selecting the new table.
+The interpreter requires single graphs with interior edges in CPU
+double precision.
 See :doc:`recipe_nonpolynomial` for whole-network examples with
 EquiformerV2 and EFA, including independent local and world grid
 changes and a control for a zero-initialized nonlocal branch.
 Unsupported operations raise an error.
+
+An example with a shared interaction
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit --recipe example/compiler/rotation_bounds.yaml \
+       --case molecule --table default fp64 --rotations 2
+
+The same interaction runs twice. At seed 105 the upper bound for the
+pairwise force error fell from :math:`3.04\times10^{-8}` to
+:math:`2.88\times10^{-13}` when rebuilding the spherical transforms.
+The observed maxima in this two-rotation check were
+:math:`1.23\times10^{-9}` and :math:`1.67\times10^{-16}` in model units.
+A limit of :math:`10^{-10}` would reject the first set of coefficients
+on a measured pose. The second upper bound passes that limit only in
+the stated arithmetic model. Neither comparison uses reference labels.
 
 Compare two force programs
 ---------------------------

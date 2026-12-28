@@ -5,8 +5,8 @@ _SILU_READOUT = {
     "learnable": False,
 }
 
-# examples/ET-MD17.yaml. The class default in torchmd-net leaves
-# vector_cutoff off; the published MD17 and QM9 runs turn it on.
+# Follow the example YAMLs. The older et-md17.zip release has no
+# vector_cutoff field. The upstream checkpoint loader uses False for it.
 DEFAULT_BUILD_PARAMS = {
     "dim_embedding": 128,
     "num_rbf": 32,

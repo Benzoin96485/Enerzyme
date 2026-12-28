@@ -15,6 +15,62 @@ from enerzyme.models.layers.gto_electrostatics import (
 )
 
 
+@pytest.mark.parametrize("images", [1, 4])
+def test_projection_checks_site_and_atom_counts_before_gather(images):
+    from enerzyme.models.layers.gto_md import GaussianSiteProjection
+
+    x = torch.zeros(64 * images, 3, dtype=torch.double)
+    q = x[:, :1]
+    ids = torch.zeros(64, dtype=torch.long)
+    widths = x.new_tensor([1.5])
+    for p, c, b in ((x[:, :2], q, ids), (x, q, ids[:-1]), (x, q[:-1], ids)):
+        with pytest.raises(ValueError, match="one batch index per atom"):
+            GaussianSiteProjection.apply(p, c, b, widths, images)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.cuda is None, reason="requires CUDA")
+@pytest.mark.parametrize("channels,widths", [(1, 1), (2, 2)])
+def test_projection_accumulates_column_groups_with_single_tail(monkeypatch, channels, widths):
+    pytest.importorskip("triton")
+    from enerzyme.models.layers import gto_md_triton as kernels
+    from enerzyme.models.layers.gto_md import _torch_projection
+
+    # 260 sites give three tiles. Split them into a pair and one final tile.
+    n = 260
+    gen = torch.Generator().manual_seed(63)
+
+    def sample(*shape):
+        return torch.randn(*shape, dtype=torch.double, generator=gen).cuda()
+
+    p, q, w = sample(n, 3), sample(n, channels), sample(widths).abs() + .5
+    batch = torch.arange(n // 4, device=p.device) % 2
+    for grad in (None, sample(n, widths, channels)):
+        features = channels if grad is None else channels + 3
+        monkeypatch.setattr(kernels, "_PARTIAL_BYTES", 2 * 8 * n * widths * features)
+        actual = kernels.fused_projection(p, q, batch, w, 4, grad)
+        reference = _torch_projection(p, q, batch, w, 4, grad)
+        torch.testing.assert_close(actual, reference, atol=2e-11, rtol=2e-11)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.cuda is None, reason="requires CUDA")
+def test_gaussian_site_projection_retains_double_constants():
+    pytest.importorskip("triton")
+    from enerzyme.models.layers.gto_md import _torch_projection
+    from enerzyme.models.layers.gto_md_triton import fused_projection
+
+    # The near pair probes the denominator. At ordinary separations the
+    # position pullback is sensitive to the Gaussian derivative coefficient.
+    p = torch.tensor([[0., 0., 0.], [1.e-6, 0., 0.], [0., .8, .7]], device="cuda", dtype=torch.double)
+    q = p.new_tensor([[.4], [.7], [-.3]])
+    w = p.new_tensor([.6, 1.1])
+    batch = torch.zeros(3, dtype=torch.long, device=p.device)
+    for grad in (None, torch.arange(6, device=p.device, dtype=p.dtype).reshape(3, 2, 1)):
+        reference = _torch_projection(p, q, batch, w, 1, grad)
+        fused = fused_projection(p, q, batch, w, 1, grad)
+        assert fused is not None
+        torch.testing.assert_close(fused, reference, rtol=3.e-12, atol=3.e-12)
+
+
 def _pair_energy(q1: float, q2: float, distance: float, sigma: float) -> float:
     kernel = math.erf(distance / (2.0 * sigma)) / distance
     return coulomb_prefactor() * q1 * q2 * kernel

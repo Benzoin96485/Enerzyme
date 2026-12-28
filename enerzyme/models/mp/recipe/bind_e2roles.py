@@ -75,7 +75,7 @@ class _RoleStep(RoleBlock):
             banks = result.split((high.size(0), low.size(0)))
         else:
             banks = (result, low) if self.role == "A2H" else (high, result)
-        return state._replace(equi=banks)
+        return state.with_equi(banks)
 
 
 def bind(core, cutoff, name):

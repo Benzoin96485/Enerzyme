@@ -1,12 +1,14 @@
 """Check source proofs against live layer bindings and independent E/F transformations."""
 
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+import yaml
 
 from enerzyme.models import layers as L
 from enerzyme.models.ff import build_model
@@ -32,6 +34,32 @@ def _model(name="painn", backend="inline", **options):
         params["block_backend"] = backend
         next(layer for layer in layers if layer["name"] == "Core")["params"].update(options)
     return build_model(preset, layers, params, verbose=0).double()
+
+
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_local_precision_preserves_scalar_projection_contract(backend):
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.precision_core import _WideProjection, core_regions
+    from enerzyme.models.mp.recipe import analyze_rewrites, explain_continuity
+
+    net = _model("schnet", backend).float().eval()
+    span = next(r for r in core_regions(net) if r.projection and r.projection.endswith("message.pre"))
+    span.install(net)
+    require_symmetry(analyze_symmetry(net), "E(3)", "permutation")
+
+    assert explain_continuity(net)["status"] == "guarded"
+    compile_layers(net)
+    assert analyze_rewrites(net, layers=net.layer_plan)["status"] == "certified"
+    compile_layers(net, enabled=False)
+
+    class OtherProjection(_WideProjection):
+        def forward(self, x):
+            return super().forward(x).roll(1, 0)
+
+    net.set_submodule(span.projection, OtherProjection(net.get_submodule(span.projection)))
+    assert explain_continuity(net)["status"] == "unknown"
+    with pytest.raises(ValueError, match="Unverified scalar filter"):
+        require_symmetry(analyze_symmetry(net), "permutation")
 
 
 def _batch():
@@ -197,6 +225,8 @@ def test_tied_and_ablated_schedule(backend):
 
 
 def test_source_violation_reaches_the_energy_and_force():
+    from enerzyme.diagnostics import assess
+
     spec = _entry("painn")["build_params"]["recipe"]
     blocks = spec["blocks"]
     spec["schema"] = 2
@@ -212,6 +242,12 @@ def test_source_violation_reaches_the_energy_and_force():
             require_symmetry(report, "SO(3)", output=field)
         trace = report["outputs"][field]["diagnostics"][0]["trace"]
         assert trace[0] == "1.layer1.length" and trace[-1].endswith("." + field)
+    assessment = assess(model)
+    for field in ("E", "Fa"):
+        issue, = assessment["contracts"][field]["issues"]
+        assert issue["operation"] == "norm" and issue["actions"] == ["rotation"]
+        assert issue["trace"][0] == "1.layer1.length" and issue["trace"][-1].endswith("." + field)
+        assert issue["occurrences"] == 1
     data = _batch()
     rotation = data["Ra"].new_tensor([[2, -1, 2], [2, 2, -1], [-1, 2, 2]]) / 3
     rotated = dict(data, Ra=data["Ra"] @ rotation, offsets=data["offsets"] @ rotation)
@@ -229,6 +265,22 @@ class _AxisTerm(L.BaseFFLayer):
 
     def get_output(self, Ra):
         return {next(iter(self._output_fields)): Ra[:, 0]}
+
+
+def test_structure_calibration_accepts_only_fixed_scalar_buffers():
+    model = _model()
+    reduce = L.EnergyReduceLayer(atomic_scale=-0.125, molecular_shift=-2.)
+    model.post_sequence[-2] = reduce
+    for action in ("rotation", "permutation", "translation"):
+        require_symmetry(analyze_symmetry(model), action)
+    # A value per atom could distinguish permutations in a fixed size batch.
+    reduce.atomic_scale = torch.tensor([1., 2.])
+    with pytest.raises(ValueError, match="EnergyReduce"):
+        require_symmetry(analyze_symmetry(model), "permutation")
+    reduce.atomic_scale = torch.tensor(1.)
+    reduce.molecular_shift = torch.tensor(float("inf"))
+    with pytest.raises(ValueError, match="EnergyReduce"):
+        require_symmetry(analyze_symmetry(model), "rotation")
 
 
 def test_first_call_dynamic_energy_inputs_and_mode_guards():
@@ -356,6 +408,42 @@ def test_untrusted_input_and_unknown_lowering_fail_closed():
     model = _model(fuse_layers=True)
     with pytest.raises(ValueError, match="execution plans"):
         require_symmetry(analyze_symmetry(model), "rotation")
+
+
+def test_rewrite_check_requires_a_built_model():
+    with pytest.raises(ValueError, match="built model"):
+        analyze_symmetry(load_recipe(CONFIG / "recipes/vector.yaml"), verify_rewrites=True)
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_model_cli_checks_the_same_static_plan_as_assessment(tmp_path, capsys, named):
+    from enerzyme import assess
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    params, layers = default_params("painn")
+    entry = (dict(architecture="painn", layers=layers, build_params=dict(params, block_backend="recipe"))
+             if named else _entry("painn"))
+    entry["build_params"]["fuse_layers"] = True
+    path = tmp_path / "static.yaml"
+    path.write_text(yaml.safe_dump(dict(Modelhub=dict(external_FFs=dict(FF15=entry))), sort_keys=False))
+    main([str(path), "--ff", "FF15", "--model-symmetry", "--eval", "--require-rewrites",
+          "--require-symmetry", "E(3)", "--require-symmetry", "permutation", "--require-gradient-consistency"])
+    report = json.loads(capsys.readouterr().out)
+    proof = report["preservation"]
+    assert proof["status"] == "certified" and proof["source_transfer"]
+    assert not report["training"]
+    assessment = assess(path, ff_id="FF15")
+    assert assessment["contracts"]["rewrites"]["layer_transfers"] == sorted(proof["layer_transfers"])
+
+    model = build_model(entry["architecture"], entry["layers"], entry["build_params"], verbose=0).eval()
+    plan = model.layer_plan
+    assert plan is not None
+    assert "unsupported" in analyze_symmetry(model)
+    for changed in (replace(plan, policy=FusionPolicy()), replace(plan, window_source=-1, window_consumers=())):
+        model.layer_plan = changed
+        checked = analyze_symmetry(model, verify_rewrites=True)
+        assert "unsupported" in checked and not checked["preservation"].get("source_transfer")
+        assert model.layer_plan is changed
 
 
 def test_model_cli_and_output_selection(tmp_path, monkeypatch, capsys):

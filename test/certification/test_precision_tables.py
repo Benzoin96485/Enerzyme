@@ -1,6 +1,7 @@
 """Canonical numerical coefficients are opt-in and keep learned tensors intact."""
 
 import json
+from pathlib import Path
 
 import pytest
 import torch
@@ -9,6 +10,35 @@ from enerzyme.certification import load_model
 from enerzyme.models.mp.equivariant.s2.grid import SO3Grid
 from enerzyme.models.mp.precision_tables import rebuild_precision_tables
 from enerzyme.models.mp.recipe import analyze_symmetry
+
+
+def test_inline_depthwise_product_keeps_live_coefficients_on_copy_and_promotion():
+    from enerzyme.certification.inputs import model_digest
+    from enerzyme.models.mp.calibration import _copy_model
+    from enerzyme.models.mp.recipe.precision_report import _promoted
+
+    path = Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_equiformer.yaml"
+    model = load_model(path, init_seed=105, dtype=torch.float32).requires_grad_(False)
+    replica = _copy_model(model)
+    assert model_digest(model) == model_digest(replica)
+    assert model.state_dict().keys() == replica.state_dict().keys()
+    wide, _ = _promoted(model)
+
+    def product(net):
+        return net.blocks[0].fn.op_dw.tp
+
+    tp = product(wide)
+    gen = torch.Generator().manual_seed(71)
+    x, y, w = (torch.randn(3, dim, dtype=torch.float64, generator=gen)
+               for dim in (tp.irreps_in1.dim, tp.irreps_in2.dim, tp.weight_numel))
+    original = tp(x, y, w)
+    for name, value in tp.named_buffers():
+        if "_w3j_" in name:
+            value.zero_()
+    # A constant folded into a private copy of the graph ignores later
+    # checkpoint assignments. The live operand must actually change.
+    assert not torch.equal(tp(x, y, w), original)
+    assert model_digest(model) == model_digest(replica)
 
 
 @pytest.mark.parametrize("name,expected", [
@@ -109,3 +139,21 @@ def test_lebedev_order_follows_the_named_projection(backend):
     assert wide.blocks[0].module.ffns[0].grid_proj.grid_size == 110
     wide.blocks[0].module.ffns[0].grid_proj.to_grid_mat[0, 0] += .25
     assert "Noncanonical spherical table" in analyze_symmetry(wide)["unsupported"]
+
+
+@pytest.mark.parametrize("name", ["dimenetpp", "gemnet", "m3gnet"])
+def test_known_bessel_pair_after_widening_and_custom_roots(name):
+    model = load_model(name, init_seed=83).float().double()
+    source = next(m for m in model.modules() if hasattr(m, "zeros") and hasattr(m, "normalizer"))
+    initial = source.zeros.clone()
+    precise, report = rebuild_precision_tables(model)
+    changed = {k["table"].split(".")[-1] for k in report["changes"] if k["kind"] == "bessel"}
+    assert changed == {"zeros", "normalizer"}
+    torch.testing.assert_close(source.zeros, initial, rtol=0., atol=0.)
+    assert not rebuild_precision_tables(precise)[1]["changes"]
+    source.zeros[0, 0] += 1
+    checked, record = rebuild_precision_tables(model)
+    kept = next(m for m in checked.modules() if hasattr(m, "zeros") and hasattr(m, "normalizer"))
+    assert any(k.endswith("zeros") for k in record["unmatched"])
+    for key in ("zeros", "normalizer"):
+        torch.testing.assert_close(getattr(kept, key), getattr(source, key), rtol=0., atol=0.)

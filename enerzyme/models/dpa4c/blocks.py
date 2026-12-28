@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import torch
 from torch import Tensor
-from torch.fx.experimental.symbolic_shapes import statically_known_true
+from ..mp.nn.guards import statically_known_true
 
 from ..layers import BaseAtomEmbedding, RangeSeparationLayer
 from ..mp.block import Block, BlockState
