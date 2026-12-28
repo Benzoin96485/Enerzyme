@@ -578,9 +578,26 @@ a smooth but steep curve. A larger measurement replaces the fine one
 only with an observed discrete selection at the two larger spacings
 that is inactive at the finest spacing. The two larger measurements
 must agree within 2%, have the same sign for work, and the intermediate
-magnitude must exceed eight times the fine one. These are diagnostic
-thresholds. They do not prove a discontinuity. A callback without
-observed masks cannot establish this confirmation.
+magnitude must exceed eight times the fine one.
+
+To test whether the selection explains the residual, the evaluator
+repeats the two larger brackets. It requires reproducible measurements
+and identical decision bits on each side across those brackets. It then
+keeps the fine coordinates fixed and restores only the bits that switched
+between sides in the candidate floating-point ``where`` calls. The replayed
+metric and its change from the original fine metric must each agree with
+the intermediate measurement within 2%, including the sign for work.
+The confirmed magnitude uses the smaller of the intermediate magnitude
+and the replay effect. See the event's ``resolution.replay`` for the
+joint intervention. It cannot identify a unique responsible call.
+
+For example, when :math:`s\ge0`, returning :math:`y+xs^2` for
+:math:`s>0` and :math:`y` otherwise can expose a switch even though the
+direct expression has identical energy and first derivative. A switch
+with negligible replay effect leaves the fine measurement in place.
+Incompatible mask layouts and callbacks without observed masks also
+leave the larger signal unconfirmed. These tests supply numerical
+evidence only.
 
 A lost switch or an ambiguous plateau requires review. A confirmed
 violation can still fail its budget. ``contact_unresolved`` separately

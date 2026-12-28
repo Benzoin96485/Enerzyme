@@ -301,6 +301,21 @@ order two, sufficient through forces. A denominator merely nonzero
 on the open branch cannot justify that bound. Unknown bounds remain
 open. Summing orders presupposes controlled derivatives of the factors.
 
+For a power :math:`b^a`, check the domain of the shifted operand
+:math:`b` separately from its growth. When :math:`|b|=\Theta(t^p)`
+and :math:`D^k b=O(t^{p-k})` for :math:`k=1,2`, the chain rule gives
+:math:`D^k(b^a)=O(t^{ap-k})`. A positive lower bound can establish
+the square root's domain even while the result diverges. For example,
+
+.. math::
+
+   \frac{t^2}{25}\sqrt{1+t^{-4}}
+   =\frac{\sqrt{1+t^4}}{25}\longrightarrow\frac{1}{25}.
+
+The root transfers order :math:`-4` to :math:`-2`. If a contraction
+could cancel the leading term, the lower bound needed for this
+derivative estimate may be lost. The analysis leaves that case open.
+
 For a comparison on :math:`s=\sum_j w_{ij}`, compare the selected
 values on the two sides. With a quadratic window and the last neighbor
 leaving, :math:`s=O(t^2)`. The arms :math:`x+sx` and :math:`x` agree
@@ -309,9 +324,27 @@ a jump :math:`2x`. A downstream multiplier that vanishes on this same
 surface can restore agreement. Products propagate differences by
 telescoping, using the bound on the other factors. A sufficient
 order for matching through derivative :math:`k` is :math:`p>k`.
-Each later predicate has its own obligation. General cancellations,
-intersections of switching surfaces and arbitrary external code may
-still require manual analysis.
+Each later predicate has its own obligation.
+
+Track the row of the comparison as well as its order. Suppose
+:math:`s_i=\sum_j w_3(r_{ij})` and :math:`h_i` switches sign at
+:math:`s_i=0`. Compare two placements of the gate.
+
+.. math::
+
+   s_i\sum_j w_5(r_{ij})h_j,\qquad
+   \sum_j w_5(r_{ij})s_j h_j .
+
+The first can jump when :math:`s_j` vanishes while :math:`s_i>0`.
+In the second, the sender gate attenuates the difference before
+mixing. The operator contract's ``row_map`` describes each gather,
+reversal, segment and reduction. ``boundary_rows.py`` follows each
+route back to the predicate. A sum over receiver segments preserves
+the receiver identity and can mix different senders. Credit a
+vanishing gate only along a proved matching route.
+
+General cancellations, intersections of switching surfaces and
+arbitrary external code may still require manual analysis.
 
 Follow the implementation
 --------------------------

@@ -521,6 +521,20 @@ exposed features. Read ``step``, ``block``, ``operation`` and ``path`` for
 the local calculation and ``trace`` for the route to the selected
 output. Tied blocks are visited on every scheduled use. ``domains``
 records the operands and bounds used for divisions and roots.
+In ``domains``, ``result`` now uses ``separated`` where earlier reports
+used ``bounded`` for a shifted operand that stays away from zero near
+the contact. For an edge factor, inspect ``growth`` for the result's
+signed order, boundedness and derivative estimates.
+``two_sided`` indicates matching upper and lower magnitude bounds.
+Negative derivative orders are upper estimates and allow divergence.
+An unavailable estimate is reported as ``null``.
+
+For a conditional, follow ``row_gates`` in the check. Each entry
+records the product, the changed row, the rows where the factor
+vanishes and the order credited. A jump in a sender feature can
+survive multiplication by a receiver gate. A ``mixed`` row means
+an aggregation has combined possible origins. An ``unknown`` row
+means the map lacks an incidence proof. Neither earns gate credit.
 
 For example, a clipped spherical Bessel feature at 3 Å inside a
 5 Å graph can have a nonzero inner slope and a zero outer slope.
