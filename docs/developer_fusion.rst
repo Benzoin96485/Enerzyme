@@ -100,6 +100,12 @@ over all matching source counts. Exact eligible candidates rank ahead
 of transferred ones. The trace preserves the actual workload and reports
 the supporting counts separately in ``source_edges``.
 
+An audit also compares the admitted graphs before subtracting startup.
+The optional ``startup_alternative`` records both scores in milliseconds
+per call when this reverses the choice. Compute the warm minimum over
+all supporting counts separately. A late backend decline clears this
+evidence. Timed calls do not collect the alternatives.
+
 Calibration checks that the reference reproduces its own outputs and
 gradients within tolerance. If this fails, the recipe stays on the
 reference path. Test the first-round winners again after the screen,

@@ -307,6 +307,7 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None,
                 **({"reciprocal": True} if e["workload"].get("reciprocal") else {}),
                 source_edges=e.get("source_edges"),
                 **({"source_triplets": e["source_triplets"]} if "source_triplets" in e else {}),
+                **({"startup_alternative": e["startup_alternative"]} if "startup_alternative" in e else {}),
                 selected=e["selected"],
                 reason=e["reason"],
             )
@@ -885,6 +886,11 @@ def _run(parser, args):
             print(name, "test replay", test["status"], "failed", test["failed"], "active", test["active"],
                   "of", test["batches"], "with choices", test["with_choices"],
                   "faster", test["faster_batches"], "median warm ratio vs", test["baseline"], test["median_speedup"])
+            sensitive = [str(k) for k, t in test["trials"].items()
+                         if t["verified"] and any("startup_alternative" in e for e in t["choices"])]
+            if sensitive:
+                print(name, "first-call cost changes the ranking on", ", ".join(sensitive),
+                      "compare warm plans before deployment")
             for pair in test["added_operations"]:
                 if pair["wins"] < len(pair["rounds"]):
                     print(name, "check added", pair["operation"], "on", ", ".join(pair["trials"]),

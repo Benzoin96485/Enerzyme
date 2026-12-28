@@ -268,6 +268,13 @@ example, if six out of eight graphs fall outside the measured range,
 a large speedup on two selected graphs can still take many calls to
 repay. Repeat in reverse order to gauge timing noise.
 
+If the first call changes the ranking, inspect ``startup_alternative``
+on the selected graph in ``sample.timing.graphs[].fusion_warmup.selected``.
+Both plans cleared the eligibility checks. The other graph would have
+won on warm savings alone. To evaluate that choice, measure the plans
+after warming both and repeat with their setup order reversed.
+See :doc:`../operations/performance` for the calculation.
+
 **How often must the policy select an alternative?** With complete
 warmup records and both kinds of call, ``comparison.timing.selection_mix``
 groups the paired differences :math:`B_i-A_i` by the final warmup

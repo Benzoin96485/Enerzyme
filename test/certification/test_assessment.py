@@ -1756,6 +1756,10 @@ def test_timed_assessment_records_the_deployed_graph_only_on_a_warmup(monkeypatc
                           graph_id=trial["workload"]["graph_id"])
     assert not miss["fusion_warmup"]["selected"]
     assert "Policy selected on 1/2 final warmups  indexed_cg" in assessment._summary(report)
+    assert "First-call cost" not in assessment._summary(report)
+    chosen["startup_alternative"] = dict(graph_id="alternative")
+    assert "First-call cost changes the ranking on 1/2 warmups" in assessment._summary(report)
+    del chosen["startup_alternative"]
     evidence = miss["fusion_warmup"]
     assert sum(evidence["declined"].values()) == evidence["considered"]
     assert "unmeasured workload" in evidence["declined"]

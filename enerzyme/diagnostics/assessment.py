@@ -2139,6 +2139,9 @@ def _summary(report):
             hits = sum(map(bool, choices))
             rules = sorted({op for group in choices for s in group for op in (s.get("operations") or [s["rule"]])})
             lines.append(f"  Policy selected on {hits}/{len(choices)} final warmups" + ("  " + ", ".join(rules) if rules else ""))
+            sensitive = sum(any("startup_alternative" in event for event in selection) for selection in choices)
+            if sensitive:
+                lines.append(f"  First-call cost changes the ranking on {sensitive}/{len(choices)} warmups")
             misses = Counter()
             for row, selected in zip(data["timing"]["graphs"], choices, strict=True):
                 if not selected:

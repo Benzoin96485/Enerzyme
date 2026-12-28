@@ -498,7 +498,7 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
             if call["selected"]:
                 fields = call["workload"]
                 selected = {key: fields[key] for key in ("rule", "operations", "graph_id") if key in fields}
-                for key in ("source_edges", "source_triplets"):
+                for key in ("source_edges", "source_triplets", "startup_alternative"):
                     if call.get(key):
                         selected[key] = call[key]
                 choices.append(selected)

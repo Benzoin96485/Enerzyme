@@ -1413,6 +1413,32 @@ The controls use eager CUDA and an available Triton installation.
   A trial that exceeded the workspace limit during force differentiation
   cannot justify a timing claim for the requested kernel.
 
+**Would the first call change the decision?** Look for
+``startup_alternative`` on a selected graph in
+``independent_test.trials.<frame>.choices``. With ``enerzyme assess``
+the same evidence appears under
+``sample.timing.graphs[].fusion_warmup.selected``. The alternative
+must already pass all admission checks. An exact match keeps priority
+over a transferred measurement.
+
+For a call horizon :math:`N`, let :math:`s_j` be the conservative
+saving at measured size :math:`j`, and :math:`c_j` its startup cost.
+Compare the two scores in milliseconds per call,
+
+.. math::
+
+   S_{\mathrm{net}}=\min_j (s_j - c_j/N),\qquad
+   S_{\mathrm{warm}}=\min_j s_j.
+
+The minima can occur at different sizes. The note appears only if another
+eligible graph strictly wins on warm saving and loses on net saving.
+For example, on one frozen ViSNet graph at 3,000 calls the selected
+projection saved 26.440 ms per warm step. A smaller graph saved 26.584 ms
+but its net saving was 26.146 ms after charging its first call.
+Swapping the measurement order can move shared setup costs. Check both
+orders in fresh processes, then compare both warm plans on new frames.
+The note changes neither the installed graph nor the payback estimate.
+
 **Is a larger plan worth its extra workspace?** Check
 ``independent_test.added_operations`` for either named or custom recipes.
 A row compares a selected graph to an eligible graph with one fewer
@@ -1809,6 +1835,14 @@ activations during the backward pass. Direct evaluation can retain
 them for a second derivative of the energy. Time both MD kernel settings
 with the same readout. The difference in peak memory between these two
 readouts can exceed the entire scratch budget of a candidate.
+
+For example, a frozen ET recipe with six blocks, a 32-column radial
+basis and the same packed projections used 1,346 MiB of extra allocated
+memory on one MD22 nanotube frame on a V100. Consuming the energy
+derivative once reduced the peak to 1,009 MiB. A ViSNet recipe on the
+same frame dropped from 4,421 to 4,171 MiB. Both changes repeated with
+PyTorch 2.5.1 and 2.13. These are matched initialized models on a
+prepared graph. They do not imply a training memory saving.
 
 The measured workload records the requested terminal path in
 ``force_readout``. Ordinary calls omit the key. Recalibrate earlier

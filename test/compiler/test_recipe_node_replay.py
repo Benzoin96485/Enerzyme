@@ -51,6 +51,57 @@ def decide(active, destination=None, *, workspace=0):
     )
 
 
+def test_trace_prices_startup_without_changing_admission_or_ranking():
+    from types import SimpleNamespace
+    from enerzyme.models.mp.fusion_cost import declined, trace_fusions
+
+    model = torch.nn.Module()
+    model.test_mode = False
+    model.layer_plan = SimpleNamespace(signature="test")
+    variants = [(name, dict(graph_id=name, operations=[name]), 0) for name in ("a", "b")]
+
+    def select(p, n):
+        return p.select(model, "recipe_contractions", torch.empty(n, 4), variants,
+                        nodes=8, layout=[[n, 0]], edge_kernels=("a", "b"))
+
+    def records(n, first, second):
+        with trace_fusions() as traces:
+            select(policy(), n)
+        return [dict(measured(row, saving), first_ms=4 - saving + startup)
+                for row, (saving, startup) in zip(traces, (first, second), strict=True)]
+
+    # At 10 calls graph b pays 1.5 ms per call at the low endpoint.
+    # Its worse warm saving is at the high endpoint. The minima differ.
+    low = records(10, (1., 0.), (2., 15.))
+    high = records(20, (1.5, 0.), (1.25, 0.))
+    profile = dict(format=FORMAT, algebra=True, interpolate_edges=True, records=low + high)
+    active = FusionPolicy(profile, expected_calls=10)
+    for n, warm in ((10, 2.), (15, 1.25)):
+        assert select(active, n) == "a"
+        with trace_fusions() as rows:
+            assert select(active, n) == "a"
+            selected, rejected = rows
+            assert rejected["reason"] == "another variant saves more"
+            assert selected["startup_alternative"] == dict(
+                graph_id="b", operations=["b"], expected_calls=10, selected_net_saving_ms=1.,
+                alternative_net_saving_ms=.5, selected_warm_saving_ms=1., alternative_warm_saving_ms=warm)
+            declined("recipe_contractions")
+            assert not selected["selected"] and "startup_alternative" not in selected
+
+    # A vetoed graph, a warm tie or a different priority tier is never
+    # advertised as an alternative. Long deployments can select b outright.
+    for calls, rows, chosen in (
+        (7, low + high, "a"),
+        (100, low + high, "b"),
+        (10, low + records(20, (1.5, 0.), (1., 0.)), "a"),
+        (100, [*low, *high, records(15, (.25, 0.), (1., 0.))[0]], "a"),
+    ):
+        with trace_fusions(include_unmeasured=False) as events:
+            p = FusionPolicy(dict(profile, records=rows), expected_calls=calls)
+            assert select(p, 15) == chosen
+            assert not any("startup_alternative" in e for e in events)
+
+
 def test_row_screen_is_conservative_for_audits_and_node_transfers():
     from types import SimpleNamespace
     from enerzyme.models.mp.fusion_cost import trace_fusions

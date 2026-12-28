@@ -187,6 +187,7 @@ class BackendTrial:
     def decline(self):
         if self.row is not None:
             self.row.update(selected=False, reason="backend declined")
+            self.row.pop("startup_alternative", None)
         if self.counts is not None:
             self.counts[self.counter] = self.counts.get(self.counter, 0) + 1
 
@@ -341,6 +342,29 @@ class Estimate:
     adjusted_tail: float | None = None
     source_edges: tuple[int, ...] = ()
     source_triplets: tuple[int, ...] = ()
+    # Only a trace needs the worst saving before charging startup. For
+    # transfer it need not come from the endpoint returned by _transfer.
+    warm_floor_ms: float | None = None
+
+    def net(self, calls):
+        return self.saving_ms - self.startup_ms / calls
+
+
+def _explain_startup(selected, prices, calls):
+    """Report a strict reversal among admitted graphs of equal priority."""
+    if selected is None or len(prices) < 2:
+        return
+    other, (_, warm), net = max(prices, key=lambda p: p[1])
+    for entry, (_, current_warm), current_net in prices:
+        if entry is selected and warm > current_warm and net < current_net:
+            x, y = selected["workload"], other["workload"]
+            if x.get("graph_id") and y.get("graph_id") and x["graph_id"] != y["graph_id"]:
+                selected["startup_alternative"] = dict(
+                    graph_id=y["graph_id"], operations=y.get("operations"), expected_calls=calls,
+                    selected_net_saving_ms=current_net, alternative_net_saving_ms=net,
+                    selected_warm_saving_ms=current_warm, alternative_warm_saving_ms=warm,
+                )
+            return
 
 
 def _paired_cost(row, first):
@@ -753,7 +777,8 @@ class FusionPolicy:
             return False, "unmeasured workload", None
         if destination is not None and not min(costs) < destination["shape"][0] < max(costs):
             return False, "outside measured edge range", None
-        worst = min(costs.values(), key=lambda c: c.saving_ms - c.startup_ms / self.expected_calls)
+        worst = min(costs.values(), key=lambda c: c.net(self.expected_calls))
+        floor = min(c.saving_ms for c in costs.values()) if _AUDIT.get() is not None else None
         reason = "measured node saving" if destination is None else "between measured edge counts"
         if paths:
             # Both sparse input dimensions must lie between the SAME two
@@ -763,7 +788,8 @@ class FusionPolicy:
             ):
                 return False, "outside measured triplet range", None
             reason = "between measured edge and triplet counts"
-        return True, reason, replace(worst, source_edges=tuple(sorted(costs)), source_triplets=tuple(sorted(paths.values())))
+        return True, reason, replace(worst, source_edges=tuple(sorted(costs)),
+                                     source_triplets=tuple(sorted(paths.values())), warm_floor_ms=floor)
 
     def _admit(self, verified, cost):
         if not verified:
@@ -831,6 +857,7 @@ class FusionPolicy:
         )
         rows = _AUDIT.get()
         winner, best = None, (False, -math.inf)
+        prices = [] if rows is not None else None
         selected = None
         for value, extra, workspace in variants:
             key = {**base, **extra}
@@ -861,12 +888,17 @@ class FusionPolicy:
                 rows.append(entry)
             if apply:
                 # An exact measurement outranks extrapolated savings.
-                net = cost.saving_ms - cost.startup_ms / self.expected_calls if cost else 0.0
+                net = cost.net(self.expected_calls) if cost else 0.0
                 score = (not (cost and cost.source_edges), net)
+                if prices is not None and cost:
+                    warm = cost.saving_ms if cost.warm_floor_ms is None else cost.warm_floor_ms
+                    prices.append((entry, (score[0], warm), net))
                 if score > best:
                     winner, best = value, score
                     selected, entry = entry, selected
                 if entry is not None:
                     exact = best[0] and entry.get("source_edges")
                     entry.update(selected=False, reason="exact workload preferred" if exact else "another variant saves more")
+        if prices is not None:
+            _explain_startup(selected, prices, self.expected_calls)
         return winner
