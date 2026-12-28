@@ -1011,6 +1011,11 @@ def test_paired_fits_retain_budget_failures_and_block_incomplete_comparisons(tmp
     assert result["pairs"]["1"]["unverified"] == ["seed", "train", "valid", "held_out_ids"]
     assert result["summary"][metric]["median_delta"] == pytest.approx(sum(expected) / 2)
     assert result["summary"][metric]["lower"] == sum(x < 0 for x in expected)
+    assert compare_files([metric, "--require-provenance", *args]) == 1
+    strict = json.loads(capsys.readouterr().out)
+    assert not strict["summary"] and strict["pairs"] == result["pairs"]
+    assert set(strict["incomplete"]) == {"1", "2"}
+    assert "held_out_ids" in strict["incomplete"]["1"]
     assert compare_files(["force_mae", *args]) == 1
     assert not json.loads(capsys.readouterr().out)["summary"]
     duplicate = [pairs[0], (2, pairs[0][1], pairs[1][2])]
@@ -1225,10 +1230,15 @@ def test_fit_seeds_and_explicit_frame_ids_guard_held_out_pairs(tmp_path):
     assert a["model"]["fit"]["train"] == b["model"]["fit"]["train"]
     correct = summarize([ab, ("next", c, d)], metric)
     assert correct["summary"] and not correct["pairs"]["first"]["unverified"]
+    assert summarize([ab, ("next", c, d)], metric, require_provenance=True) == correct
     replayed = deepcopy(b)
     replayed["precision_policy"] = {"selected": "fp64"}
     result = summarize([("p", a, replayed)], metric)
     assert result["pairs"]["p"]["unverified"] == ["candidate.policy_graphs"]
+    strict = summarize([ab, ("p", c, dict(d, precision_policy={"selected": "fp64"}))],
+                       metric, require_provenance=True)
+    assert not strict["summary"] and set(strict["incomplete"]) == {"p"}
+    assert "candidate.policy_graphs" in strict["incomplete"]["p"]
     for name in ("calibration", "holdout"):
         replayed["sample"]["policy_graph_matches"] = {name: 1}
         control = summarize([("p", a, replayed)], metric)
@@ -1316,6 +1326,10 @@ def test_trajectory_overlap_is_independent_of_label_selection(tmp_path):
     assert unknown["status"] == "pass" and unknown["contacts"]["fit_id_matches"] == {}
     result = summarize([("a", unknown, unknown)], ["contact_work"])
     assert result["summary"] and result["pairs"]["a"]["unverified"] == ["trajectory_ids"]
+    strict = summarize([("a", unknown, unknown)], ["contact_work"], require_provenance=True)
+    assert not strict["summary"] and "trajectory_ids" in strict["incomplete"]["a"]
+    label = summarize([("a", unknown, unknown)], ["energy_mae_per_atom"], require_provenance=True)
+    assert label["summary"] and not label["incomplete"]
     np.savez(separate, R=xyz[2:], z=[6, 1, 8], index=[104])
     with pytest.raises(ValueError, match="source index"):
         measure([0, 1], separate)

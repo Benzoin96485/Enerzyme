@@ -162,8 +162,29 @@ from receiving credit for an edit it never loaded.
 Comparisons with an older report lacking ``model.definition_sha256``
 still require the same document within a design.
 
-Code 0 means the available records agree. Inspect the verdicts and
-``pairs[ID].unverified`` separately.
+For automated comparisons, add ``--require-provenance``. By default the
+script can summarize matching measurements while listing unknowns in
+``pairs[ID].unverified``. With this option any such entry withholds
+the aggregate and returns code 1. Inspect ``incomplete`` and the pair
+deltas to locate the missing evidence. Code 0 still allows a measured
+budget failure. Check both verdicts before choosing a design.
+
+For example, two earlier MD17 exports had coordinates and labels but
+no source frame IDs. Rebuilding the exports with the original IDs
+left the inputs and labels identical and let the script check for
+training and validation overlap. Never invent IDs from local row
+numbers. Request only the metrics whose evidence you want to check.
+
+.. code-block:: bash
+
+   python -m example.compiler.paired force_mae --require-provenance \
+       --pair 2026 "$A/all-2026.json" "$A/tapered-2026.json" \
+       --pair 2027 "$A/all-2027.json" "$A/tapered-2027.json" \
+       --pair 2028 "$A/all-2028.json" "$A/tapered-2028.json"
+
+If the labels have source IDs but a separate trajectory lacks them,
+this command can succeed while adding ``contact_work`` to the metric
+list reports ``trajectory_ids``.
 
 * The pair label is yours. Matching uses the recorded checkpoint
   ``seed`` when present. The script rejects a different seed within a

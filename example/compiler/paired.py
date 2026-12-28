@@ -30,8 +30,8 @@ def _units(report, metrics, common):
     return units, consistent
 
 
-def summarize(pairs, metrics):
-    """Keep failed budgets visible and withhold aggregates for incomplete comparisons."""
+def summarize(pairs, metrics, *, require_provenance=False):
+    """Keep failed budgets visible. Optionally require all recorded provenance checks."""
     runs, problems = {}, {}
     first, seen, parameter_runs = {}, {}, {}
     seeds = {"baseline": set(), "candidate": set()}
@@ -151,6 +151,8 @@ def summarize(pairs, metrics):
             problems[key] = f"Missing metrics {missing}."
             continue
         row["delta"] = {m: delta[m] for m in metrics}
+        if require_provenance and row["unverified"]:
+            problems.setdefault(key, "Unverified " + ", ".join(row["unverified"]) + ".")
     if not runs or not metrics:
         raise ValueError("Supply pairs and the metrics to compare.")
     same = {r["same_tensors"] for r in runs.values()}
@@ -170,11 +172,13 @@ def summarize(pairs, metrics):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("metrics", nargs="+")
+    parser.add_argument("--require-provenance", action="store_true",
+                        help="Withhold the summary and exit 1 if any pair lists unverified evidence.")
     parser.add_argument("--pair", action="append", nargs=3, metavar=("ID", "BASE", "CANDIDATE"), required=True)
     args = parser.parse_args(argv)
     pairs = ((key, json.loads(Path(a).read_text()), json.loads(Path(b).read_text())) for key, a, b in args.pair)
     try:
-        result = summarize(pairs, args.metrics)
+        result = summarize(pairs, args.metrics, require_provenance=args.require_provenance)
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2, allow_nan=False))
