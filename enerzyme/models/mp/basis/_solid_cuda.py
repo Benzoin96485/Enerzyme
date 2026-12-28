@@ -6,7 +6,7 @@ import triton.language as tl
 
 from ..nn.guards import recompute_vjp
 from ..nn.md_kernels import channel_kernel_enabled
-from ..ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ..ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, toolchain_unavailable
 
 
 @triton.jit
@@ -129,7 +129,8 @@ class _Solid(torch.autograd.Function):
     def backward(ctx, grad):
         x, y, z = ctx.saved_tensors
         higher = torch.is_grad_enabled()
-        if not higher and channel_kernel_enabled(grad, False, planned=True):
+        if (not higher and channel_kernel_enabled(grad, False, planned=True)
+                and not requires_tensor_path(x, y, z, grad)):
             try:
                 dx = _launch(ctx.lmax, x, y, z, grad.resolve_neg().contiguous())
             except LAUNCH_ERRORS as ex:
@@ -150,6 +151,8 @@ class _Solid(torch.autograd.Function):
 
 
 def fused(lmax, directions, counts):
+    if requires_tensor_path(directions):
+        return None
     try:
         return _Solid.apply(lmax, *directions.unbind(-1), counts)
     except LAUNCH_ERRORS as ex:

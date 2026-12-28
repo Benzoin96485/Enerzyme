@@ -6,7 +6,7 @@ import triton.language as tl
 
 from .grid import SO3Grid
 from ...nn.guards import can_inline
-from ...ops.triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, row_input, toolchain_unavailable
+from ...ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, row_input, toolchain_unavailable
 
 
 @triton.jit
@@ -99,7 +99,7 @@ class _Product(torch.autograd.Function):
         # The two adjoints are grid products with transposed transforms.
         # Recursive use keeps mixed second derivatives in coefficient space.
         x, y, a, b, p = ctx.saved_tensors
-        product = _tensor_product if is_batched(grad) else _Product.apply
+        product = _tensor_product if requires_tensor_path(x, y, a, b, p, grad) else _Product.apply
         dx = product(grad, y, p.T, b, a.T) if ctx.needs_input_grad[0] else None
         dy = product(x, grad, a, p.T, b.T) if ctx.needs_input_grad[1] else None
         return dx, dy, None, None, None
@@ -133,7 +133,7 @@ def fused_product(inputs, grid):
                or m.dtype != inputs.dtype or m.requires_grad for m in (a, p))
         or torch.is_autocast_enabled()
         or torch.are_deterministic_algorithms_enabled()
-        or is_batched(inputs, a, p)
+        or requires_tensor_path(inputs, a, p)
         or torch.autograd.forward_ad._current_level >= 0
     ):
         return None

@@ -26,8 +26,9 @@ def _torch_projection(positions, charges, batch, widths, n_images, grad=None):
     if grad is None:
         out = charges.new_empty(n_sites, len(widths), channels)
     else:
-        grad_r = torch.zeros_like(positions)
-        grad_q = torch.zeros_like(charges)
+        # Keep hidden batch dimensions when the VJP seed is batched.
+        grad_r = grad.new_zeros(positions.shape)
+        grad_q = grad.new_zeros(charges.shape)
 
     for start in range(0, n_sites, rows):
         block = slice(start, min(n_sites, start + rows))

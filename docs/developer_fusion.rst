@@ -407,6 +407,34 @@ plan and the two isolated plans from typed operations. The combined trial
 has its own graph ID, workspace observations and force-loss checks.
 For an executable example see :ref:`vector-recipe-calibration`.
 
+When a derivative has no raw storage
+------------------------------------
+
+A force-loss step differentiates a derivative. A successful forward launch
+therefore covers only the first of several calls. For example, write the
+trilinear channel coupling with receiver indices :math:`j(e)` as
+
+.. math::
+
+   Y_{eo}=\sum_{abc} C_{oabc} X_{ea} Z_{j(e)b} W_{ec},\qquad
+   \bar Z_{ib}=\sum_{e:j(e)=i}\sum_{oac}
+       C_{oabc} \bar Y_{eo} X_{ea} W_{ec}.
+
+The second expression reuses the same columns with one argument exchanged
+for :math:`\bar Y`. For shared :math:`W_c`, sum its gradient over edges too.
+A batched or implicitly zero :math:`\bar Y` can reach the first or second
+pullback even if all three inputs were ordinary dense tensors. Contiguous
+strides alone do not establish that the kernel can read the tensor.
+
+At each derivative boundary check both the saved inputs and incoming
+cotangents. Resolve logical signs before a raw read. Use tensor operations
+for storage-free probes, preserving the batch dimension, repeated indices
+and absent derivatives. Channel products also preserve the direct or
+pairwise addition order and report a declined kernel trial. The same
+storage checks cover attention and rotation pullbacks and the short-range
+repulsion, Gaussian projection and Drude paths. Check the complete
+training call with the actual loss and any saved-tensor hooks in use.
+
 Pullbacks of scaled Swish
 -------------------------
 

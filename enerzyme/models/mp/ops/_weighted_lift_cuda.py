@@ -6,7 +6,7 @@ import torch
 import triton
 import triton.language as tl
 
-from .triton_support import LAUNCH_ERRORS, is_batched, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, requires_tensor_path, toolchain_unavailable
 
 
 @triton.jit(do_not_specialize=["edges"])
@@ -110,7 +110,7 @@ class _Pullback(torch.autograd.Function):
 def _tangent(audit, basis, weights, p, q):
     # L(p, W) + L(B, q) in one write. Leave both operations visible to
     # autograd for a higher derivative and to vmap for a batched VJP.
-    if (not torch.is_grad_enabled() and not is_batched(basis, weights, p, q)
+    if (not torch.is_grad_enabled() and not requires_tensor_path(basis, weights, p, q)
             and basis.dtype == weights.dtype == p.dtype == q.dtype == torch.float32):
         try:
             return _run(p, weights, None, (basis, q))
@@ -125,7 +125,7 @@ def _derivative(audit, basis, weights, grad=None):
     # The primal may already have been returned when compilation of
     # the reverse kernel fails. Retain a differentiable tensor path.
     try:
-        if not is_batched(basis, weights, grad):
+        if not requires_tensor_path(basis, weights, grad):
             if grad is None:
                 return Lift.apply(basis, weights, audit)
             return _Pullback.apply(basis, weights, grad, audit)

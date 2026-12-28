@@ -7,7 +7,9 @@ import triton.language as tl
 from ..nn.guards import recompute_vjp
 from ..fusion_cost import BackendTrial
 from ..nn.md_kernels import _product_event, product_trial
-from ..ops.triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, row_input, toolchain_unavailable
+from ..ops.triton_support import (
+    LAUNCH_ERRORS, is_batched, requires_tensor_path, resolve_neg, row_input, toolchain_unavailable,
+)
 
 
 # Runtime graph sizes only bound loops and endpoint checks. Keep one
@@ -275,7 +277,7 @@ class _VJP(torch.autograd.Function):
             return (None,) * 9
         x, y, w, i, bank, source, grad = ctx.saved_tensors
         layout = ctx.layout
-        if (not torch.is_grad_enabled() and not is_batched(p, q, r)
+        if (not torch.is_grad_enabled() and not requires_tensor_path(x, y, w, i, bank, source, grad, p, q, r)
                 and not torch.are_deterministic_algorithms_enabled()):
             h = _project(y, bank, layout)
             dx, dh, dw = x.new_zeros(x.shape), torch.empty_like(h), w.new_empty(w.shape)
@@ -322,7 +324,7 @@ class _ProductSum(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad):
         x, y, w, i, bank, source = ctx.saved_tensors
-        if is_batched(grad) or torch.are_deterministic_algorithms_enabled():
+        if torch.are_deterministic_algorithms_enabled() or requires_tensor_path(x, y, w, i, bank, source, grad):
             ctx.trial.decline()
             dx, dh, dw = _pullback(x, _project(y, bank, ctx.layout), w, i, source, ctx.layout, grad)
             return dx, _unproject(dh, y, bank, ctx.layout), dw, None, None, None, None, None
@@ -331,6 +333,8 @@ class _ProductSum(torch.autograd.Function):
 
 
 def fused(x, y, w, i, n, layout, bank, source):
+    if requires_tensor_path(x, y, w, i, bank, source):
+        return None
     try:
         return _ProductSum.apply(x, y, w, i, n, layout, bank, source)
     except LAUNCH_ERRORS as exc:

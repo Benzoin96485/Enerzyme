@@ -6,7 +6,7 @@ import triton.language as tl
 
 from ...backend_precision import full_precision_matmul
 from ...nn.md_kernels import channel_kernel_enabled, staged_tables
-from ...ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ...ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, toolchain_unavailable
 from ._multioutput import _separate
 
 
@@ -89,7 +89,7 @@ def _layout(plan, side, n, device, batches=None):
 def _eligible(x):
     return (
         type(x) is torch.Tensor
-        and x.layout == torch.strided
+        and not requires_tensor_path(x)
         and not x.is_inference()
         and not x.is_neg()
         and not torch.is_inference_mode_enabled()

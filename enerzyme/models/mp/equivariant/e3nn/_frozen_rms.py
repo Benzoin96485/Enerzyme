@@ -7,7 +7,7 @@ import triton.language as tl
 from ...nn.guards import can_inline, recompute_grad
 from ...nn.md_kernels import channel_kernel_enabled, md_cuda_enabled, staged_tables
 from ...nn.norm import flat_rms_scale
-from ...ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ...ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, toolchain_unavailable
 
 
 @triton.jit
@@ -112,7 +112,8 @@ class _FrozenRMS(torch.autograd.Function):
     def backward(ctx, grad):
         x, b, a, bias, stats = ctx.saved_tensors
         higher = torch.is_grad_enabled()
-        if not higher and channel_kernel_enabled(grad, False, planned=True):
+        if (not higher and channel_kernel_enabled(grad, False, planned=True)
+                and not requires_tensor_path(x, b, a, bias, stats, grad)):
             try:
                 dx = _run(x, b, a, bias, grad.resolve_neg().contiguous(), stats, ctx.args)
             except LAUNCH_ERRORS as ex:
@@ -179,6 +180,7 @@ def _prepare(m, x, kind):
         # Smaller centered epsilons amplify roundoff on near-constant rows.
         # Outside these tested regimes keep the source implementation.
         m.eps < (1e-5 if k else 1e-12)
+        or requires_tensor_path(a, b, bias)
         or any(t.dtype != torch.float32 for t in (a, b, bias))
         or not 0 <= k <= m.feature_width
         or bias.shape != (k,)
@@ -210,12 +212,12 @@ def attempt(m, x, owner, kind, counts):
         or torch.is_inference_mode_enabled()
         or type(m.eps) is not float or not 0 < m.eps <= torch.finfo(torch.float32).max
         or type(x) is not torch.Tensor
+        or requires_tensor_path(x)
         or x.ndim != 2
         or not x.numel()
         or x.shape[1] != m.feature_width
         or m.feature_width > 16384
         or x.dtype != torch.float32
-        or x.layout != torch.strided
         or x.stride(1) != 1
         or x.is_neg()
         or x.is_inference()

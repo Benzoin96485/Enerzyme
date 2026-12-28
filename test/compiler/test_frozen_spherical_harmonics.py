@@ -183,7 +183,13 @@ def test_frozen_spherical_harmonics_batched_vjp():
     y = f(x)
     g = torch.randn(2, *y.shape, device="cuda")
     ref, = torch.autograd.grad(y, x, g, is_grads_batched=True)
+    baseline = f(torch.zeros_like(x))
     with md_inference_kernels(), stage_md_tables(), frozen_spherical_harmonics() as count:
-        actual, = torch.autograd.grad(f(x), x, g, is_grads_batched=True)
+        _check(f(torch._efficientzerotensor(*x.shape, device=x.device, dtype=x.dtype)), baseline)
+        out = f(x)
+        zero = torch._efficientzerotensor(*out.shape, device=out.device, dtype=out.dtype)
+        dx, = torch.autograd.grad(out, x, zero, retain_graph=True)
+        _check(dx, torch.zeros_like(x))
+        actual, = torch.autograd.grad(out, x, g, is_grads_batched=True)
     _check(actual, ref)
     assert count["forward"] == 1 and count["vjp"] == 0

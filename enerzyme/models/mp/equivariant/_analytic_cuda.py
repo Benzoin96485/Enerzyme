@@ -13,7 +13,9 @@ import torch
 import triton
 import triton.language as tl
 
-from ..ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+from ..fusion_cost import BackendTrial
+from ..nn.md_kernels import product_trial
+from ..ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, toolchain_unavailable
 
 
 @triton.jit
@@ -133,13 +135,66 @@ def reduction_blocks(edges, width):
     return triton.cdiv(edges, 1024 // width)
 
 
+def _tensor_product(data, index, spec, target):
+    """Interpret the very same columns for cotangents without raw storage."""
+    terms, width, sizes, wrap, generate = spec
+    order, entries, _ = _program(terms, target)
+    endpoint = -1 if index is None else order.index(1)
+    if index is not None:
+        if wrap:
+            index = torch.where(index < 0, index + sizes[1][0], index)
+        if endpoint != 3:
+            data[endpoint] = data[endpoint].index_select(0, index)
+
+    def block(t, start, step):
+        # A full slice can become aten::alias, unsupported by legacy vmap.
+        return t if start == 0 and step == 1 and t.shape[-1] == width else t[..., start:start + width * step:step]
+
+    columns, pieces = [], []
+    stack = []
+    for i, si, j, sj, k, sk, dst, step, factor, end in entries:
+        a = block(data[0], i, si)
+        b = block(data[1], j, sj)
+        c = block(data[2], k, sk)
+        term = (a * c) * (b * factor) if generate else (a * b) * (c * factor)
+        # Match the generated pairwise tree without keeping an edge tensor
+        # for every term. The direct kernel simply accumulates left to right.
+        span = 1
+        while stack and (end or not generate or stack[-1][0] == span):
+            n, left = stack.pop()
+            term = left + term
+            span += n
+        if end:
+            pieces.append(term)
+            columns.extend(range(dst, dst + step * width, step))
+        else:
+            stack.append((span, term))
+    # Unused irreps have zero derivative. Multiple edges may read the
+    # same right endpoint, and shared weights sum over all edge rows.
+    values = torch.cat(pieces, dim=-1)
+    del pieces
+    if columns == list(range(sizes[target][-1])):
+        rows = values
+    else:
+        ids = torch.tensor(columns, dtype=torch.long, device=values.device)
+        rows = values.new_zeros(sizes[0][0], sizes[target][-1]).index_copy(-1, ids, values)
+    if endpoint == 3:
+        return values.new_zeros(sizes[target]).index_add(0, index, rows)
+    return rows.sum(0) if len(sizes[target]) == 1 else rows
+
+
 class _Triple(torch.autograd.Function):
+    """Check the initial operands here, then check each pullback once in backward."""
+
     @staticmethod
-    def forward(ctx, a, b, c, index, spec, target):
+    def forward(ctx, a, b, c, index, spec, target, trial=None):
+        if trial is None and requires_tensor_path(a, b, c, index):
+            return None
         terms, u, sizes, wrap, generate = spec
         order, entries, count = _program(terms, target)
         ctx.save_for_backward(a, b, c, index)
         ctx.spec, ctx.order = spec, order
+        ctx.trial = trial or BackendTrial("recipe_contractions", counts=product_trial())
         ctr = -1 if index is None else order.index(1)
         # A saved-tensor hook can restore equivalent endpoints with a
         # different stride. Both kernels address these as Index + row.
@@ -184,13 +239,22 @@ class _Triple(torch.autograd.Function):
         # Exchange each active input with the adjoint. Reuse the same
         # order for all derivatives with the same target.
         live = dict(zip(ctx.order, (a, b, c, grad)))
+        # Saved tensor hooks can also supply wrappers. Check once before
+        # launching any recursive program and revoke the original trial.
+        fallback = requires_tensor_path(a, b, c, index, grad)
+        if fallback:
+            ctx.trial.decline()
 
         def pull(i):
             if ctx.needs_input_grad[i]:
                 k = ctx.order[i]
-                return _Triple.apply(*(live[t] for t in range(4) if t != k), index, ctx.spec, k)
+                data = [live[t] for t in range(4) if t != k]
+                if fallback:
+                    # A nested Function would detach a hidden batch from its graph.
+                    return _tensor_product(data, index, ctx.spec, k)
+                return _Triple.apply(*data, index, ctx.spec, k, ctx.trial)
 
-        return pull(0), pull(1), pull(2), None, None, None
+        return pull(0), pull(1), pull(2), None, None, None, None
 
 
 def fused(tp, x, y, w, idx, paths, python_index):

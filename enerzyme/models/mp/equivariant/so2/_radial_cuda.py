@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 
 from ...ops.rotated_sum import _gated_rotation_vjp
-from ...ops.triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, toolchain_unavailable
+from ...ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, toolchain_unavailable
 
 
 @triton.jit
@@ -186,7 +186,7 @@ class _Pullback(torch.autograd.Function):
         # (tx, tg, ta). Hessian symmetry gives its transpose. The derivative
         # for the incoming gradient is the primal JVP in the same direction.
         grad, *fields = ctx.saved_tensors
-        if torch.is_grad_enabled() or is_batched(tx, tg, ta):
+        if torch.is_grad_enabled() or requires_tensor_path(grad, *fields, tx, tg, ta):
             result = _differentiable(grad, fields, (tx, tg, ta))
         else:
             # The Hessian has no diagonal blocks. A spurious zero grad would
@@ -208,10 +208,11 @@ class _GatherRotate(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
-        if is_batched(grad):
-            result = _differentiable(grad, ctx.saved_tensors)[1:]
+        fields = ctx.saved_tensors
+        if requires_tensor_path(grad, *fields):
+            result = _differentiable(grad, fields)[1:]
         else:
-            result = _Pullback.apply(grad.contiguous(), *ctx.saved_tensors, ctx.needs_input_grad[:3])
+            result = _Pullback.apply(grad.contiguous(), *fields, ctx.needs_input_grad[:3])
         return (*result, None, None, None)
 
 
@@ -220,7 +221,7 @@ _failed = set()
 
 def fused(x, gates, wigner, degree, first, second):
     key = (x.device, x.shape[1:], wigner.shape[1:], second is not None)
-    if key in _failed:
+    if key in _failed or requires_tensor_path(x, gates, wigner, degree, first, second):
         return None
     try:
         return _GatherRotate.apply(x.contiguous(), gates.contiguous(), wigner.contiguous(), degree, first, second)

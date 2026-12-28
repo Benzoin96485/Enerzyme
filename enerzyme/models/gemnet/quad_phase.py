@@ -2,7 +2,7 @@
 import torch
 
 from ..mp.nn.guards import recompute_vjp
-from ..mp.ops.triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, toolchain_unavailable
+from ..mp.ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, toolchain_unavailable
 from ..mp.quadruplets import angle_between
 
 try:
@@ -112,7 +112,8 @@ class _DihedralPhase(torch.autograd.Function):
     def backward(ctx, grad):
         left, right, c, d = ctx.saved_tensors
         higher = torch.is_grad_enabled()
-        if not higher and not is_batched(grad) and (left.device, left.dtype) not in _unavailable:
+        if (not higher and not requires_tensor_path(left, right, c, d, grad)
+                and (left.device, left.dtype) not in _unavailable):
             try:
                 left, right, c, d, grad = resolve_neg(left, right, c, d, grad, contiguous=True)
                 dl = torch.zeros_like(left)
@@ -134,7 +135,7 @@ class _DihedralPhase(torch.autograd.Function):
 def dihedral_phase(left, right, c, d, order):
     if (triton is not None and left.is_cuda and left.dtype in (torch.float32, torch.float64)
             and 1 < order <= 8 and not torch.are_deterministic_algorithms_enabled()
-            and (left.device, left.dtype) not in _unavailable):
+            and (left.device, left.dtype) not in _unavailable and not requires_tensor_path(left, right, c, d)):
         try:
             # Keep materialization in the autograd graph for force training.
             return _DihedralPhase.apply(*resolve_neg(left, right, c, d, contiguous=True), order)

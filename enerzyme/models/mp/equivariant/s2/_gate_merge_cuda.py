@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 
 from ...ops._smooth_cuda import derivatives, sigmoid, smooth, supported
-from ...ops.triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, row_input, toolchain_unavailable
+from ...ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, row_input, toolchain_unavailable
 
 
 @triton.jit
@@ -60,7 +60,7 @@ _failed = set()
 
 
 def _launch(mode, x, scalars, g=None, u=None, v=None):
-    if mode and is_batched(g, u, v):
+    if requires_tensor_path(x, scalars, g, u, v):
         return None
     n, k, c = x.shape
     key = x.device, x.dtype, k, c

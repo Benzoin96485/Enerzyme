@@ -30,10 +30,14 @@ def weighted_lift(basis, weights, widths, channels, *, features=None, budget=Non
     if torch.compiler.is_compiling() or torch.jit.is_tracing() or not supported(widths, channels):
         return
     tensors = (basis, weights) if features is None else (basis, weights, features)
-    if (any(type(t) not in (torch.Tensor, torch.nn.Parameter) or t.is_nested or t.layout != torch.strided
-            or t.ndim != 2 or t.dtype != torch.float32 or t.device != basis.device
-            or any(getattr(t, "names", ())) or t.is_inference() or torch._C._functorch.is_legacy_batchedtensor(t) for t in tensors)
+    if (any(type(t) not in (torch.Tensor, torch.nn.Parameter) for t in tensors)
             or not channel_kernel_enabled(basis, False, planned=True)):
+        return
+    from .triton_support import LAUNCH_ERRORS, requires_tensor_path, toolchain_unavailable
+
+    if (requires_tensor_path(*tensors) or any(
+            t.ndim != 2 or t.dtype != torch.float32 or t.device != basis.device
+            or any(getattr(t, "names", ())) or t.is_inference() for t in tensors)):
         return
     n, levels = basis.shape[0], len(widths)
     if (not 0 < n < 2**31 or basis.shape[1] != levels**2 or weights.shape != (n, levels * channels)
@@ -51,7 +55,6 @@ def weighted_lift(basis, weights, widths, channels, *, features=None, budget=Non
             return
     try:
         from ._weighted_lift_cuda import Lift
-        from .triton_support import LAUNCH_ERRORS, toolchain_unavailable
     except ImportError:
         return
     if features is not None:

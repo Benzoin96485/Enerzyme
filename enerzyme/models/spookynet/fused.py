@@ -15,7 +15,7 @@ import torch
 from torch import Tensor
 from ..mp.nn.guards import recompute_vjp
 from ..mp.nn.md_kernels import compiler_unavailable
-from ..mp.ops.triton_support import is_batched, resolve_neg
+from ..mp.ops.triton_support import requires_tensor_path, resolve_neg
 
 try:
     import triton
@@ -209,9 +209,11 @@ class FusedLocalMessage(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, gs: Tensor, gp: Tensor, gd: Tensor):
-        if torch.is_grad_enabled() or gs is None or gp is None or gd is None or is_batched(gs, gp, gd):
-            return _eager_backward(ctx.saved_tensors, (gs, gp, gd))
-        R, pij, dij, xs, xp, xd, idx_j, offsets = resolve_neg(*ctx.saved_tensors, contiguous=True)
+        saved = ctx.saved_tensors
+        if (torch.is_grad_enabled() or gs is None or gp is None or gd is None
+                or requires_tensor_path(*saved, gs, gp, gd)):
+            return _eager_backward(saved, (gs, gp, gd))
+        R, pij, dij, xs, xp, xd, idx_j, offsets = resolve_neg(*saved, contiguous=True)
         N, F = xs.shape
         gs, gp, gd = resolve_neg(gs, gp, gd, contiguous=True)
         gR = torch.empty_like(R)
@@ -230,7 +232,7 @@ class FusedLocalMessage(torch.autograd.Function):
                 if not isinstance(error, TritonError) and not compiler_unavailable(error):
                     raise
                 _failed.add((xs.device, xs.dtype, F))
-                return _eager_backward(ctx.saved_tensors, (gs, gp, gd))
+                return _eager_backward(saved, (gs, gp, gd))
         return gR, gpij, gdij, gxs, gxp, gxd, None, None
 
 
@@ -239,7 +241,8 @@ def fused_local_message(
     idx_j: Tensor, offsets: Tensor
 ) -> Tuple[Tensor, Tensor, Tensor]:
     key = (xs.device, xs.dtype, xs.shape[-1])
-    if TRITON_AVAILABLE and key not in _failed:
+    if (TRITON_AVAILABLE and key not in _failed
+            and not requires_tensor_path(R, pij, dij, xs, xp, xd, idx_j, offsets)):
         try:
             return FusedLocalMessage.apply(R, pij, dij, xs, xp, xd, idx_j, offsets)
         except (TritonError, RuntimeError) as error:

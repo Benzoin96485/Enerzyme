@@ -6,7 +6,7 @@ import triton.language as tl
 
 from .rotated_sum import _gated_rotation_vjp
 from ..backend_precision import full_precision_matmul
-from .triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, row_input, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, row_input, toolchain_unavailable
 
 
 @triton.jit
@@ -136,10 +136,11 @@ class _Pullback(torch.autograd.Function):
     @staticmethod
     def backward(ctx, pw, px, pa):
         probes = (pw, px, pa)
-        if torch.is_grad_enabled() or is_batched(*probes) or any(p is None for p in probes):
-            dw, dx, da, dg = _tensor_vjp(*ctx.saved_tensors, probes)
+        fields = ctx.saved_tensors
+        if torch.is_grad_enabled() or any(p is None for p in probes) or requires_tensor_path(*fields, *probes):
+            dw, dx, da, dg = _tensor_vjp(*fields, probes)
         else:
-            dw, dx, da, dg = _vjp(*ctx.saved_tensors, probes)
+            dw, dx, da, dg = _vjp(*fields, probes)
         return dw, dx, da, None, dg
 
 
@@ -155,9 +156,10 @@ class _RotatedSum(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
-        if is_batched(grad):
-            return (*_tensor_vjp(*ctx.saved_tensors, grad)[:3], None, None)
-        return (*_Pullback.apply(*ctx.saved_tensors, grad), None, None)
+        fields = ctx.saved_tensors
+        if requires_tensor_path(*fields, grad):
+            return (*_tensor_vjp(*fields, grad)[:3], None, None)
+        return (*_Pullback.apply(*fields, grad), None, None)
 
 
 _failed = set()
@@ -166,11 +168,10 @@ _failed = set()
 def fused(w, x, a, i, n):
     if (w.dtype != torch.float32 or x.dtype != w.dtype or a.dtype != w.dtype
             or torch.version.cuda is None or torch.is_autocast_enabled() or not full_precision_matmul()
-            or torch.are_deterministic_algorithms_enabled() or is_batched(w, x, a, i)
+            or torch.are_deterministic_algorithms_enabled() or requires_tensor_path(w, x, a, i)
             or getattr(torch.autograd.forward_ad, "_current_level", 0) >= 0):
         return None
-    if (a.layout != torch.strided or x.layout != torch.strided or w.layout != torch.strided
-            or not 0 < x.shape[0] < 2**31 or n <= 0 or not i.is_contiguous() or x.stride(-1) != 1 or w.stride(-1) != 1
+    if (not 0 < x.shape[0] < 2**31 or n <= 0 or not i.is_contiguous() or x.stride(-1) != 1 or w.stride(-1) != 1
             or x.shape[2] != 64 or w.shape[1] != 4 or a.shape[1] != 9 or x.shape[1] not in (3, 7, 9)):
         return None
     key = (x.device, x.shape[1])

@@ -138,3 +138,104 @@ def test_signed_gaussian_learned_shapes_and_mixed_derivatives(third):
     result = fused_gaussian(*inputs, learned_shapes=True)
     ref = window * torch.exp(coeff * (x - center).square())
     torch.testing.assert_close(evaluate(result), evaluate(ref), atol=1e-10, rtol=1e-10)
+
+
+@pytest.mark.parametrize("kind", ["zbl", "drude", "soft"])
+def test_physical_pullbacks_with_storage_free_seeds(monkeypatch, kind):
+    pytest.importorskip("triton")
+    from enerzyme.models.layers import _drude_cuda as drude, _zbl_cuda as zbl
+    from enerzyme.models.layers.drude import DrudeEnergyLayer
+
+    # Exercise real autograd edges on CPU. Only ordinary forward and the
+    # first unbatched VJP can launch. Values from these stubs are never used.
+    launches = []
+
+    def lazy(t):
+        return torch._efficientzerotensor(*t.shape, dtype=t.dtype)
+
+    if kind == "zbl":
+        from enerzyme.models.layers._zbl import _native
+
+        def launch(inputs, settings, order, probes=None):
+            launches.append(order)
+            return torch.zeros_like(z), (None, torch.zeros_like(d), torch.zeros_like(d), None, None, None)
+
+        monkeypatch.setattr(zbl, "_evaluate", launch)
+        z = torch.tensor([1., 6., 8.])
+        d = torch.tensor([.5, .5, .7, .7], requires_grad=True)
+        i, j = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]])
+        p, c = z.pow(.3), torch.ones(4)
+        assert zbl.fused(z, p, d, lazy(d), i, j, 1., c, c, 1., None) is None
+        expected = _native(z, p, d, d * .7, i, j, 1., c, c, 1., False)
+        actual = zbl._ZBL.apply((1., 1., None), z, p, d, d * .7, i, j, None, c, c)
+        x = d
+    else:
+        def launch(p, x, q, w, split, order, *args):
+            launches.append(order)
+            return q.new_zeros(len(q)), torch.zeros_like(x), torch.zeros_like(q), None
+
+        monkeypatch.setattr(drude, "_evaluate", launch)
+        layer = DrudeEnergyLayer()
+        p = torch.eye(3, dtype=torch.double)
+        q = p.clone().requires_grad_()
+        x = p.new_zeros(3, 3, 3, requires_grad=True)
+        i, j = torch.triu_indices(3, 3, 1)
+        assert drude.evaluate(layer, "pairs", p, x[:, 1:], lazy(q)) is None
+        # A single isolated atom has no pair graph to replay.
+        assert drude.evaluate(layer, "pairs", p[:1], x[:1, 1:], q[:1]) is None
+        expected = layer._pair_energy(i, j, p[i] - p[j], x, q, None, False)
+        if kind == "soft":
+            # The linearized spring only needs the fixed soft Hessian.
+            actual = drude._linearized(p, x, q, layer)
+            first, = torch.autograd.grad(expected.sum(), x, create_graph=True)
+            g = torch.stack([torch.ones_like(actual), x.detach()[:, 1:]])
+
+            def hvp(y):
+                return torch.autograd.grad(y, (x, q), g, is_grads_batched=True)
+
+            reference = hvp(first[:, 1:])
+            assert reference[0].count_nonzero()
+            torch.testing.assert_close(hvp(actual), reference)
+            assert launches == [2]
+            return
+        actual = drude._PairEnergy.apply(p, x, q, None, layer)
+
+    def probe(y):
+        def grad(t, var, seed, **kwargs):
+            return torch.autograd.grad(t, var, seed, retain_graph=True, **kwargs)[0]
+
+        zero = lazy(y).requires_grad_()
+        first = grad(y, x, zero, create_graph=True)
+        probe = torch.randn(x.shape, dtype=x.dtype, generator=torch.Generator().manual_seed(17))
+        mixed = grad(first, zero, probe)
+        batch = grad(y, x, torch.eye(len(y), dtype=y.dtype), is_grads_batched=True)
+        g = torch.ones_like(y, requires_grad=True)
+        dx = grad(y, x, g, create_graph=True)
+        seeds = torch.stack((torch.ones_like(dx), probe))
+        # A saved-tensor hook can also restore an ordinary zero without
+        # storage. A dense second seed must still reach the original g.
+        saved = torch.zeros_like(y, requires_grad=True)
+        with torch.autograd.graph.saved_tensors_hooks(lambda t: t, lambda t: lazy(t) if t is saved else t):
+            dx0 = grad(y, x, saved, create_graph=True)
+        restored = grad(dx0, saved, probe)
+        return first, mixed, batch, restored, grad(dx, g, lazy(dx)), grad(dx, g, seeds, is_grads_batched=True)
+
+    values = probe(expected)
+    assert values[1].count_nonzero() and values[-1].count_nonzero()
+    torch.testing.assert_close(probe(actual), values)
+    assert launches == [0, 1, 1]
+
+
+def test_gaussian_site_vjp_batch_keeps_hidden_dimensions():
+    pytest.importorskip("triton")
+    from enerzyme.models.layers import gto_md, gto_md_triton
+
+    p = torch.eye(3, dtype=torch.double, requires_grad=True)
+    q = p.new_ones(3, 1, requires_grad=True)
+    args = (p, q, torch.zeros(3, dtype=torch.long), p.new_tensor([.5]), 1)
+    y = gto_md.GaussianSiteProjection.apply(*args)
+    assert gto_md_triton.fused_projection(*args, torch._efficientzerotensor(*y.shape, dtype=y.dtype)) is None
+    batch = torch.eye(3, dtype=p.dtype).reshape(3, *y.shape)
+    actual = torch.autograd.grad(y, (p, q), batch, is_grads_batched=True)
+    rows = [gto_md._torch_projection(*args, v) for v in batch]
+    torch.testing.assert_close(actual, tuple(torch.stack(terms) for terms in zip(*rows)))

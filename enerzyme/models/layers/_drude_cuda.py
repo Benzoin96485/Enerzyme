@@ -11,7 +11,8 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
-from ..mp.ops.triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
+from ..mp.nn.guards import recompute_grad
+from ..mp.ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, toolchain_unavailable
 from .u_series import _FIELD, _POTENTIAL
 
 
@@ -242,7 +243,10 @@ class _PairEnergy(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
-        dx, dq, dw = _PairGradient.apply(*ctx.saved_tensors, grad, ctx.layer)
+        saved = ctx.saved_tensors
+        if requires_tensor_path(*saved, grad):
+            return _higher(ctx.layer, *saved, grad)
+        dx, dq, dw = _PairGradient.apply(*saved, grad, ctx.layer)
         return dx.sum(1), dx, dq, dw, None
 
 
@@ -256,26 +260,33 @@ class _PairGradient(torch.autograd.Function):
     @staticmethod
     def backward(ctx, vx, vq, vw):
         p, x, q, w, g = ctx.saved_tensors
-        if torch.is_grad_enabled():
-            return _higher(ctx.layer, p, x, q, w, g, vx, vq, vw)
+        if torch.is_grad_enabled() or requires_tensor_path(p, x, q, w, g, vx, vq, vw):
+            return _higher(ctx.layer, p, x, q, w, g, (vx, vq, vw))
         dg, dx, dq, dw = _evaluate(p, x, q, w, ctx.layer.split, 2, g, vx, vq, vw)
         return dx.sum(1), dx, dq, dw, dg, None
 
 
-def _higher(layer, p, x, q, w, g, vx, vq, vw):
-    """Native blocked replay when the caller requests derivatives beyond two."""
+def _higher(layer, p, x, q, w, g, probes=None):
+    """Replay blocked pairs for tensor-only VJPs and higher derivatives."""
     from .molecular_blocks import unique_pair_tiles
 
-    inputs = [p, x, q] + ([] if w is None else [w]) + [g]
-    leaves = [v.clone().requires_grad_(True) for v in inputs]
-    pos, offsets, charges = leaves[:3]
-    width = None if w is None else leaves[3]
-    total = torch.zeros_like(g)
-    for i, j in unique_pair_tiles(len(pos), layer.pair_chunk, pos.device):
-        total = total + layer._pair_energy(i, j, pos[i] - pos[j], offsets, charges, width, False)
-    first = torch.autograd.grad(total, leaves[1:-1], leaves[-1], create_graph=True)
-    probes = [vx, vq] + ([] if vw is None else [vw])
-    second = torch.autograd.grad(first, leaves, probes, create_graph=True, allow_unused=True)
+    keep = torch.is_grad_enabled()
+    with recompute_grad():
+        inputs = [p, x, q] + ([] if w is None else [w])
+        if probes is not None:
+            inputs.append(g)
+        leaves = [v.view_as(v).requires_grad_(True) for v in inputs]
+        pos, offsets, charges = leaves[:3]
+        width = None if w is None else leaves[3]
+        total = p.new_zeros(len(pos))
+        for i, j in unique_pair_tiles(len(pos), layer.pair_chunk, pos.device):
+            total = total + layer._pair_energy(i, j, pos[i] - pos[j], offsets, charges, width, False)
+        if probes is None:
+            first = torch.autograd.grad(total, leaves, g, create_graph=keep)
+            return *first[:3], None if w is None else first[3], None
+        first = torch.autograd.grad(total, leaves[1:-1], leaves[-1], create_graph=True)
+        active = [v for v in probes if v is not None]
+        second = torch.autograd.grad(first, leaves, active, create_graph=keep, allow_unused=True)
     return *second[:3], None if w is None else second[3], second[-1], None
 
 
@@ -283,23 +294,29 @@ class _SoftHessian(torch.autograd.Function):
     """Apply the symmetric Hessian of the summed soft potential at fixed sites."""
 
     @staticmethod
-    def forward(ctx, p, x, q, split, vx, vq):
+    def forward(ctx, p, x, q, layer, vx, vq):
         ctx.save_for_backward(p, x, q)
-        ctx.split = split
-        return _evaluate(p, x, q, None, split, 2, None, vx, vq)[1:3]
+        ctx.layer = layer
+        return _evaluate(p, x, q, None, layer.split, 2, None, vx, vq)[1:3]
 
     @staticmethod
     def backward(ctx, gx, gq):
-        return None, None, None, None, *_SoftHessian.apply(*ctx.saved_tensors, ctx.split, gx, gq)
+        p, x, q = ctx.saved_tensors
+        if requires_tensor_path(p, x, q, gx, gq):
+            unit = q.new_ones(len(q))
+            hvp = _higher(ctx.layer, p, x, q, None, unit, (gx, gq))[1:3]
+        else:
+            hvp = _SoftHessian.apply(p, x, q, ctx.layer, gx, gq)
+        return None, None, None, None, *hvp
 
 
-def _linearized(p, x, q, split):
+def _linearized(p, x, q, layer):
     # In the zero-centred quadratic spring correction, the value and first
     # derivative vanish. Only the first variation of the soft force survives
     # the second derivative. Freezing the Hessian avoids a third-order tape.
     vx = (p - p.detach())[:, None] + (x - x.detach())
     vq = q - q.detach()
-    return _SoftHessian.apply(p.detach(), x.detach(), q.detach(), split, vx, vq)[0][:, 1:]
+    return _SoftHessian.apply(p.detach(), x.detach(), q.detach(), layer, vx, vq)[0][:, 1:]
 
 
 _failed = set()
@@ -307,9 +324,10 @@ _failed = set()
 
 def evaluate(layer, mode, p, v, q, w=None):
     if (torch.version.cuda is None or torch.is_autocast_enabled() or p.dtype not in (torch.float32, torch.float64)
-            or torch.are_deterministic_algorithms_enabled() or torch._C._are_functorch_transforms_active()
+            or torch.are_deterministic_algorithms_enabled() or requires_tensor_path(p, v, q, w)
             or getattr(torch.autograd.forward_ad, "_current_level", 0) >= 0
-            or p.ndim != 2 or p.shape[1] != 3 or v.ndim != 3 or v.shape[0] != len(p)
+            or p.ndim != 2 or p.shape[1] != 3 or len(p) < 2
+            or v.ndim != 3 or v.shape[0] != len(p)
             or v.shape[1] not in (2, 4) or v.shape[2] != 3 or q.shape != (len(p), v.shape[1] + 1)
             or (w is not None and w.shape != (len(p),))
             or any(t is not None and (t.dtype != p.dtype or t.device != p.device or not t.is_contiguous())
@@ -327,7 +345,7 @@ def evaluate(layer, mode, p, v, q, w=None):
             return _evaluate(None, points, q, None, layer.split, -1)[1]
         offsets = torch.cat((torch.zeros_like(p[:, None]), v), 1)
         if mode == "linearized":
-            return _linearized(p, offsets, q, layer.split)
+            return _linearized(p, offsets, q, layer)
         return _PairEnergy.apply(p, offsets, q, w, layer)
     except LAUNCH_ERRORS as exc:
         if not toolchain_unavailable(exc):

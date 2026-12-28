@@ -11,7 +11,7 @@ import torch
 import triton
 import triton.language as tl
 
-from .triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, toolchain_unavailable
 
 
 @triton.jit
@@ -110,7 +110,7 @@ class _DegreeVJP(torch.autograd.Function):
         if u is None:
             pad = torch.nn.functional.pad
             return pad(v * g[:, :h], (h, 0, 0, 0, 0, 8)), None, pad(v[0] * z[0, :, h:], (0, 2 * h))
-        if not torch.is_grad_enabled() and not is_batched(u, v):
+        if not torch.is_grad_enabled() and not requires_tensor_path(z, b, g, u, v):
             # Add the bias probe to degree zero only. Force loss uses u alone.
             probe = u if v is None else torch.cat((u[:1] + torch.nn.functional.pad(v, (0, h)), u[1:]))
             try:
@@ -136,7 +136,7 @@ class _DegreeDot(torch.autograd.Function):
     @staticmethod
     def backward(ctx, g):
         z, b = ctx.saved_tensors
-        if is_batched(g):
+        if requires_tensor_path(z, b, g):
             return _native_vjp(z, b, g), _native_db(z, g)
         return _DegreeVJP.apply(z, b, g)
 
@@ -162,7 +162,7 @@ def fused_degree_dot(z, b):
         or not z.is_contiguous()
         or torch.is_autocast_enabled()
         or torch.are_deterministic_algorithms_enabled()
-        or is_batched(z, b)
+        or requires_tensor_path(z, b)
         or torch.autograd.forward_ad._current_level >= 0
     ):
         return None

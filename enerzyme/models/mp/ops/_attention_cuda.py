@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 
 from .attention import _coo
-from .triton_support import LAUNCH_ERRORS, is_batched, resolve_neg, toolchain_unavailable
+from .triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, toolchain_unavailable
 
 
 @triton.jit
@@ -56,7 +56,7 @@ def _dot(left, right, receiver, sender, out, n_edges, n_left, n_right,
 
 
 def _batched_coo(first, second, receiver, sender, size, *, dot):
-    # Legacy batched VJPs cannot expose storage or use flatten/unflatten.
+    # Implicit zeros and batched VJPs lack raw storage. Avoid flatten under vmap.
     # The fused forward already checked for nonempty feature rows.
     right = second if sender is None else second.index_select(0, sender)
     heads = size if dot else first.shape[1]
@@ -106,7 +106,7 @@ class _SparseContraction(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad):
         first, second, receiver, sender = ctx.saved_tensors
-        coo = _batched_coo if is_batched(grad) else _coo
+        coo = _batched_coo if requires_tensor_path(grad, first, second, receiver, sender) else _coo
         grad = grad.contiguous()
         dx = dy = None
         # dQ and dK are weighted sums on opposite graphs. The derivative with
@@ -133,7 +133,7 @@ def _packed(x):
 def fused(first, second, receiver, sender, size, dot):
     if (first.dtype not in (torch.float32, torch.float64) or first.dtype != second.dtype
             or first.device != second.device or torch.version.cuda is None or torch.is_autocast_enabled()
-            or torch.are_deterministic_algorithms_enabled() or is_batched(first, second, receiver, sender)
+            or torch.are_deterministic_algorithms_enabled() or requires_tensor_path(first, second, receiver, sender)
             or getattr(torch.autograd.forward_ad, "_current_level", 0) >= 0):
         return None
     if first.ndim < 2 or second.ndim < 2 or not first.numel() or not second.numel() or size <= 0:

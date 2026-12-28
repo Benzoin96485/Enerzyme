@@ -1,7 +1,7 @@
 """Optional CUDA tiles for the displaced Gaussian site projection."""
 import torch
 
-from ..mp.ops.triton_support import LAUNCH_ERRORS, resolve_neg, toolchain_unavailable
+from ..mp.ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, toolchain_unavailable
 from .gto_md import _check_sites
 
 try:
@@ -70,7 +70,8 @@ _PARTIAL_BYTES = 64 << 20
 
 def fused_projection(positions, charges, batch, widths, n_images, grad):
     """Reduce independent column tiles in a fixed order. Bound partials to 64 MiB."""
-    if triton is None or positions.device in _unavailable:
+    if (triton is None or positions.device in _unavailable
+            or requires_tensor_path(positions, charges, batch, widths, grad)):
         return None
     _check_sites(positions, charges, batch, widths, n_images, grad)
     n, channels = charges.shape
