@@ -492,13 +492,14 @@ def _can_retry(model):
     # A late refusal may require another forward. RNG state is restored,
     # but module hooks and running statistics cannot be undone. e3nn
     # BatchNorm has the buffers without the PyTorch tracking flag.
+    # Scripted submodules expose a mapping without dict.get().
     if any(not can_inline(m) for owner in (model.embed, model.head) for m in owner.modules()):
         return False
     return not any(
         "parametrizations" in m._modules  # e.g. spectral norm updates power iterates on access
         or (m.training and (getattr(m, "track_running_stats", False)
-                            or m._buffers.get("running_mean") is not None
-                            or m._buffers.get("running_var") is not None))
+                            or ("running_mean" in m._buffers and m._buffers["running_mean"] is not None)
+                            or ("running_var" in m._buffers and m._buffers["running_var"] is not None)))
         for m in model.modules()
     )
 
