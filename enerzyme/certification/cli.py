@@ -118,7 +118,8 @@ def add_arguments(subparsers):
     parser.add_argument("--compare-fp64", action="store_true",
                         help="compare a promoted copy on the same stored inputs (sampled or roundoff)")
     parser.add_argument("--observables", nargs="+", choices=("E", "Fa", "stress"),
-                        help="E and Fa by default. Stress is static only. Use only Fa for vjp")
+                        help="select checks (default E and Fa). Sampled and risk require the model to return "
+                             "both E and Fa. Only static accepts stress. Use Fa alone for vjp")
     gate = parser.add_mutually_exclusive_group()
     gate.add_argument("--require-pass", action="store_true",
                       help="exit 1 unless every selected static check or rigorous budget is certified")

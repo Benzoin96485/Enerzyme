@@ -68,7 +68,11 @@ See :doc:`recipe_symmetry` for the rules.
    enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
      --method sampled --pairs 8 --symmetry 'E(3)' --permutation
 
-The CLI reads the first frame by default. It rotates the molecule twice
+For a model that returns only energy, use ``--method static --observables E``.
+Both ``sampled`` and ``risk`` require the model to return ``E`` and ``Fa``,
+even when you select only energy checks with ``--observables E``.
+
+The sampled method reads the first frame by default. It rotates the molecule twice
 per trial, predicts on each pose, and rotates the force vectors back
 before comparing them. For row vectors, write :math:`X` for the
 coordinates, :math:`R,S` for the rotations and :math:`F` for the force.
