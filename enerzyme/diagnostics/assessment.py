@@ -1508,7 +1508,11 @@ def _same_device(sample):
     return True if isinstance(ref, dict) and ref.get("device") == "cpu" else None
 
 
-def _check_saved_verdict(r):
+class _IncompleteCandidate(ValueError):
+    """Keep the candidate's measurements when coverage prevents a paired estimate."""
+
+
+def _check_saved_verdict(r, *, incomplete=ValueError):
     """Detect stale decisions and omitted comparison inputs, without re-running either model."""
     _check_limits(r["limits"])
     sample = r.get("sample", {})
@@ -1546,15 +1550,15 @@ def _check_saved_verdict(r):
     if failure := _comparison_failure(expected):
         raise ValueError(failure)
     if sample.get("partial_references"):
-        raise ValueError("Incomplete reference coverage. Compare on common stable controls.")
+        raise incomplete("Incomplete reference coverage. Compare on common stable controls.")
     metrics = r["metrics"]
     gradients = any(k.endswith("_dL") or k == "median_ms" for k in metrics)
     incomplete_batch = {"reason", "disconnected"}.intersection(sample.get("batch_check", {}))
     if (incomplete_batch and any(k.startswith("batch_") for k in metrics)
             or "training_gradients" in expected["missing"] and gradients):
-        raise ValueError("Incomplete gradient or batch coverage. Compare on common valid controls.")
+        raise incomplete("Incomplete gradient or batch coverage. Compare on common valid controls.")
     if gradients and any(key.endswith("_loss_signal") for key in expected["missing"]):
-        raise ValueError("Incomplete gradient coverage. Check the loss signals for each term.")
+        raise incomplete("Incomplete gradient coverage. Check the loss signals for each term.")
     if (expected["metrics"] != metrics or "symmetry_witnesses" in sample
             and sample["symmetry_witnesses"] != expected["sample"]["symmetry_witnesses"]):
         raise ValueError("Stale assessment metrics. Reassess with the recorded limits and inputs.")
@@ -1713,8 +1717,8 @@ def compare_assessments(baseline, candidate):
         if not x.get("probed") or any(k not in x or x[k] != y.get(k) for k in (
                 "trajectory_sha256", "frames", "cutoff", "max_neighbors", "probed", "probes_sha256", "target", "dtype")):
             raise ValueError("Use the same neighbor swap probes, input cap and target.")
-    for r in (baseline, candidate):
-        _check_saved_verdict(r)
+    _check_saved_verdict(baseline)
+    _check_saved_verdict(candidate, incomplete=_IncompleteCandidate)
     if a.get("timing") and b.get("timing") and _timed_frames(a) != _timed_frames(b):
         raise ValueError("Use the same timed frames and batch boundaries.")
     if baseline["metrics"].keys() != candidate["metrics"].keys():
@@ -2215,7 +2219,10 @@ def run(args):
             if failure := _comparison_failure(report):
                 report["comparison_skipped"] = failure
             else:
-                report["comparison"] = compare_assessments(baseline, report)
+                try:
+                    report["comparison"] = compare_assessments(baseline, report)
+                except _IncompleteCandidate as exc:
+                    report["comparison_skipped"] = str(exc)
         encoded = json.dumps(report, allow_nan=False, indent=2)
         if args.output:
             with args.output.open("x", encoding="utf8") as stream:

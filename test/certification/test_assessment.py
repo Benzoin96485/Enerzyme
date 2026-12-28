@@ -2537,6 +2537,23 @@ def test_nonfinite_force_loss_is_a_witness_even_when_forces_are_finite(reference
         assert saved["status"] == "fail" and saved["sample"]["training_gradients"]["failure"] == witness
         assert "comparison" not in saved and "train" in saved["comparison_skipped"].lower()
 
+        # The smooth model changes batch statistics. Preserve its individual
+        # timing without comparing it to a step with complete gradient checks.
+        from enerzyme.diagnostics import assessment
+
+        with pytest.raises(ValueError, match="Incomplete gradient"):
+            compare_assessments(json.loads(baseline.read_text()), ordinary)
+        monkeypatch.setattr(assessment, "assess", lambda *a, **kw: deepcopy(ordinary))
+        output.unlink()
+        assert main() == 1
+        saved = json.loads(output.read_text())
+        assert saved == json.loads(capsys.readouterr().out)
+        assert saved["status"] == "review" and saved["metrics"] == ordinary["metrics"]
+        assert "comparison" not in saved and "Incomplete gradient" in saved["comparison_skipped"]
+        baseline.write_text(json.dumps(ordinary))
+        output.unlink()
+        assert main() == 2 and not output.exists()  # A bad baseline is still a request error.
+
 
 @pytest.mark.parametrize("periodic", [False, True])
 def test_fp64_training_control_uses_rounded_graph_and_supervised_loss(monkeypatch, periodic):

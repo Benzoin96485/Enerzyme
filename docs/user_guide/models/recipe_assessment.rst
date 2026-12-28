@@ -1019,10 +1019,11 @@ a baseline.
 With ``--baseline``, the CLI saves the failing report even if the first
 nonfinite value appears only during training. Look for
 ``sample.training_gradients.failure`` when the predictions are finite.
-In both cases the report includes ``comparison_skipped`` and no speed
-ratio between models. With ``--require-pass`` the exit code is 1.
-A malformed graph or an unusable reference returns 2 and leaves the
-target undecided.
+If incomplete gradient, batch or reference controls block a comparison
+against a compatible baseline, the CLI also saves the candidate's
+observations. In these cases look for ``comparison_skipped`` instead of
+``comparison``. With ``--require-pass`` a review or failure exits with 1.
+A malformed graph or an incompatible comparison request exits with 2.
 
 Check that the runs are comparable
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
