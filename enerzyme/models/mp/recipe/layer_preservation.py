@@ -99,6 +99,8 @@ def validate(core, layers, static):
     """Validate the declared layer moves, conditional on each runtime guard."""
     _require(type(layers) is fusion.LayerPlan and can_inline(core), "Invalid layer plan or instrumented Core.")
     _require(vars(layers).keys() == fusion.LayerPlan.__dataclass_fields__.keys(), "Overridden layer plan.")
+    _require(layers.policy is None and layers.recipe_search is None,
+             "Static block checks do not establish which rewrites a measured policy executes.")
     result = {}
     if layers.receiver_plan is not None:
         result["receivers"] = _receivers(core, layers)

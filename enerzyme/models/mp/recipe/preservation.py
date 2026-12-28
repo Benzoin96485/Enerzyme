@@ -713,8 +713,6 @@ def analyze_rewrites(core, *, layers=None):
 
                 _, backend, _ = checked_source(core)
                 _require(backend == "native", "Expected an unchanged native Core.")
-                _require(layers.policy is None and layers.recipe_search is None,
-                         "A native layer transfer needs a static execution plan.")
                 result.update(scope="native_layers", status="certified", blocks={})
                 result["assumptions"].append(
                     "Only the layer operations are compared. The unchanged native Core remains a source assumption."

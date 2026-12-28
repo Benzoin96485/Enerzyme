@@ -948,7 +948,7 @@ def _activation_evidence(report, sites):
 
 
 def _source_view(model):
-    """Read a validated static plan's source on the same parameter owners."""
+    """Inspect the source on the same parameter owners without executing a plan."""
     from copy import copy
 
     view = copy(model)
@@ -1033,6 +1033,14 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, verify_rewrites=False,
         report["derivatives"] = analyze_derivatives(report)
         if verify_rewrites:
             report["preservation"] = proof
+            if not report["outputs"] and getattr(layers, "policy", None) is not None:
+                # An adaptive graph has no static output contract. Preserve
+                # source locations for debugging a failure on the live path.
+                source = analyze_model(_source_view(spec), stress=stress)
+                branches = analyze_derivatives(source)["continuity"]
+                risks = {k: branches[k] for k in ("scalar_cusps", "axial_cusps") if branches.get(k)}
+                if risks:
+                    report["source_branch_risks"] = risks
     return report
 
 

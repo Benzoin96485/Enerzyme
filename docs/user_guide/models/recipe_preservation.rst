@@ -41,6 +41,14 @@ static layer plan. The same check runs in ``assess`` and in ``certify``
 with ``--verify-rewrites``. When ``source_transfer`` is true, the
 model checks also cover the static moves in ``layer_transfers`` under
 their runtime guards. A measured policy needs separate evidence.
+
+The static blocks may pass even when an installed policy can choose
+different code. In that case the plan remains unverified. For a
+nonfinite training gradient, ``assess`` can still point to an
+unsmoothed norm or axial projection in the source. When
+``branch_risk_scope`` is ``source only``, use the site to reproduce
+the failure on the selected graph. It does not establish that the
+failing execution reached that exact operation.
 For a built recipe named ``model``, the equivalent Python checks are
 
 .. code-block:: python

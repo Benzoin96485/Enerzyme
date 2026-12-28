@@ -136,6 +136,8 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
     evidence = dict(gradient_consistency=derivative["gradient_consistency"],
                     derivative_diagnostics=derivative["diagnostics"], continuity=derivative["continuity"],
                     spherical_assumptions=report.get("spherical_activation_assumptions", {}))
+    if "source_branch_risks" in report:
+        evidence["source_branch_risks"] = report["source_branch_risks"]
     if bound_spherical_products or spherical_radius is not None or frame_min_length is not None:
         evidence["local_bounds"] = dict(
             scope="Local maps with stored coefficients in real arithmetic. No whole-model error budget.",

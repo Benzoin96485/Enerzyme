@@ -761,7 +761,7 @@ def test_calibration_payback_uses_matched_step_means_and_fallbacks():
     weights = dict(options_sha256="source", tensors_sha256="weights", program_sha256="model")
     report = dict(model=weights, sample=dict(timing=dict(graphs=[dict(median_ms=t) for t in [20, 10, 10, 10]])))
     candidate = dict(model=weights, review=[], fusion_policy=dict(
-        same_tensors=True, expected_calls=400, calibration_seconds=1.,
+        same_tensors=True, same_source=True, expected_calls=400, calibration_seconds=1.,
         before_install=dict(options_sha256="source", dispatch_sha256=None)))
     rows = [dict(median_ms=t, fusion_warmup=dict(selected=[])) for t in (5, 10, 11, 10)]
     candidate["sample"] = dict(timing=dict(graphs=rows), policy_graph_matches={"fusion_calibration": 0})
@@ -780,6 +780,11 @@ def test_calibration_payback_uses_matched_step_means_and_fallbacks():
     candidate["review"].append("fusion_policy_overlap")
     assert "fresh frames" in payback()["reason"]
     candidate["review"].clear()
+    policy = candidate["fusion_policy"]
+    for previous in (False, None):
+        policy["same_source"] = previous
+        assert "calibration model options" in payback()["reason"]
+    policy["same_source"] = True
     report["model"] = dict(weights, options_sha256="other")
     assert "same model" in payback()["reason"]
 
@@ -2491,6 +2496,20 @@ def test_nonfinite_force_loss_is_a_witness_even_when_forces_are_finite(reference
     site, = report["branch_risks"]["scalar_cusps"]
     assert site["threshold"] == 0 and site["input_slices"] == [[0, 8]]  # exclude vector copies
     assert not report["exceeded"] and "timing" not in report["sample"]
+    if reference is None:
+        from enerzyme.models.mp.fusion import compile_layers
+        from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+        model = load_model(spec, init_seed=43, dtype=torch.float32)
+        compile_layers(model, policy=FusionPolicy(algebra=True, max_variants=4))
+        plan = model.layer_plan
+        adaptive = assess(model, dataset=graph, mode="train", repeats=1)
+        assert model.layer_plan is plan
+        assert adaptive["status"] == "fail" and adaptive["invalid"] == ["training_gradients"]
+        assert adaptive["branch_risks"] == report["branch_risks"]
+        assert adaptive["branch_risk_scope"] == "source only"
+        assert "selected path" in _summary(adaptive)
+        assert all(check["status"] == "undetermined" for check in adaptive["contracts"].values())
     assert "repeat_dL" not in report["metrics"] and report["metrics"]["repeat_Fa"] == 0
     witness = report["sample"]["training_gradients"]["failure"]
     assert witness["kind"] == "gradient" and witness["value"] == "nan"

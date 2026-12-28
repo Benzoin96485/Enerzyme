@@ -1152,6 +1152,8 @@ def _verdict(report):
         review.append("precision_policy_overlap")
     if any(split.startswith("fusion_") for split in overlaps):
         review.append("fusion_policy_overlap")
+    if report.get("fusion_policy", {}).get("same_source") is False:
+        review.append("fusion_source_mismatch")
     if (sample.get("checked_frames") and sample.get("nonzero_force_controls") == 0
             and metrics["symmetry_Fa"] == metrics["repeat_Fa"] == 0):
         review.append("zero_force_controls")
@@ -1310,7 +1312,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                                          or stress or check_batch or reference_device is not None):
         raise ValueError("Use --precision-policy with a dataset in eval mode on the selected device, "
                          "without trajectory, stress, batch or reference-device checks.")
-    from ..models.mp.precision_identity import dispatch_digest, options_digest
+    from ..models.mp.precision_identity import calibration_source_digest, dispatch_digest, options_digest
 
     model = _resolve(source, "static", checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
     _check_training_branch(model, mode == "train", loss_weights)
@@ -1401,6 +1403,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                     report["fusion_policy"]["calibration_seconds"] = seconds
         if policy.calibration_tensors is not None:
             report["fusion_policy"]["same_tensors"] = policy.calibration_tensors == proof.metadata["tensors_sha256"]
+        if policy.calibration_source is not None:
+            report["fusion_policy"]["same_source"] = policy.calibration_source == calibration_source_digest(model)
     fusion_checks = getattr(policy, "frame_checks", None)
     if not isinstance(fusion_checks, dict) or "frames" not in fusion_checks:
         fusion_checks = None
@@ -1420,6 +1424,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     risks = {k: branches[k] for k in ("scalar_cusps", "axial_cusps") if branches.get(k)}
     if risks:
         report["branch_risks"] = risks
+    elif "source_branch_risks" in proof.evidence:
+        report["branch_risks"] = proof.evidence["source_branch_risks"]
+        report["branch_risk_scope"] = "source only"
     if trajectory is not None:
         boundary, obs = _contacts(model, trajectory, cutoff, energy_scale, max_probes, external, stress,
                                   max_neighbors, splits)
@@ -1556,6 +1563,8 @@ def _paired_cost(baseline, candidate):
                                                 for k in ("program_sha256", "tensors_sha256"))
             or policy["before_install"] != {k: a.get(k) for k in ("options_sha256", "dispatch_sha256")}):
         payback = dict(reason="need the same model before installing this profile")
+    elif policy.get("same_source") is not True:
+        payback = dict(reason="missing or different calibration model options")
     elif ("fusion_policy_overlap" in candidate["review"] or candidate.get("fusion_inputs_unverified")
           or "fusion_calibration" not in candidate["sample"].get("policy_graph_matches", {})):
         payback = dict(reason="use fresh frames with recorded calibration inputs")
@@ -1897,6 +1906,8 @@ def _summary(report):
         lines.append(f"  Molecular interactions in {outputs} ignore periodic images.")
     if fusion := report.get("fusion_policy"):
         lines.append(f"Fusion profile  {fusion['expected_calls']} calls  {fusion['workspace_bytes']} workspace bytes")
+        if fusion.get("same_source") is False:
+            lines.append("  The model configuration differs from calibration. Repeat the numerical controls.")
         if fusion.get("same_tensors") is False:
             lines.append("  Model tensors differ from calibration. Check warmup selections and fresh timings.")
     if policy := report.get("precision_policy"):
@@ -1911,6 +1922,8 @@ def _summary(report):
             lines.append("  Check units. Unused checkpoint values  " + "  ".join(hints))
     lines.extend(_source_reasons(report["contracts"], report.get("unsupported")))
     risks = report.get("branch_risks", {})
+    if report.get("branch_risk_scope") == "source only":
+        lines.append("  These sites belong to the source. Check the selected path on the failing input.")
     if sites := risks.get("scalar_cusps"):
         site = sites[0]
         lines.append(f"  Check {len(sites)} scalar norm sites for sign changes, starting at "

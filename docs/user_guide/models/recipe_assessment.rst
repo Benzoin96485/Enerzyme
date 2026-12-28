@@ -1101,6 +1101,13 @@ do not prove a different execution schedule. Inspect the repeat and
 FP64 differences for energies, forces and training gradients on both
 runs. Recheck any limits before using timing to choose a plan.
 
+A profile can still select a compatible workload after loading new
+weights or changing a scalar option. Check ``fusion_policy.same_tensors``
+and ``fusion_policy.same_source``. Changing a cutoff can preserve
+every parameter shape and value while changing the forces. A source
+mismatch adds ``fusion_source_mismatch`` to review. Without both
+identities, the report withholds the payback estimate for that profile.
+
 When the timed model has a fusion policy, compare the selection on
 each graph as well as the elapsed time. The summary counts the final
 warmups on which the policy chose a measured alternative. An empty

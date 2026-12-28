@@ -166,6 +166,20 @@ def options_digest(model):
     return sha256(_dump(options).encode()).hexdigest()
 
 
+def calibration_source_digest(model):
+    """Bind calibration evidence to the program and its non-tensor options."""
+    from .fusion_cost import program_signature
+
+    # Source checks run in eval even when the calibrated loss uses training.
+    # Workload keys already check the live mode and parameter gradients.
+    # Installing the measured LayerPlan must not change the source identity.
+    options = {key: _module_options(layer) for key, layer in model.named_modules()}
+    for values in options.values():
+        values.pop("training", None)
+        values.pop("layer_plan", None)
+    return sha256(_dump([program_signature(model), options]).encode()).hexdigest()
+
+
 def dispatch_digest(model):
     """Bind precision evidence to actual replay settings, measured choices and vetoes."""
     from .fusion import LayerPlan

@@ -703,6 +703,10 @@ def _run(parser, args):
                     report["independent_test"] = dict(status="not_run", reason="unverified precision",
                                                       requested=args.test_frames)
                 continue
+        if len(names) == 1:
+            from ..models.mp.precision_identity import calibration_source_digest
+
+            report["execution_source_sha256"] = calibration_source_digest(model)
         if args.test_frames:
             # Record effective tensors after conversion and precision
             # selection. A fixed seed can still give different tables.

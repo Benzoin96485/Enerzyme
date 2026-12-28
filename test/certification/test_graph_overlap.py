@@ -156,6 +156,17 @@ def test_assess_replays_cli_budget_and_checks_held_out_inputs(tmp_path, capsys, 
     payback = comparison["timing"]["calibration_payback"]
     assert "same model" not in payback.get("reason", "")
     assert settings["calibration_seconds"] > 0
+    assert settings["same_source"]
+
+    # Changing a scalar cutoff need not change a single state_dict entry.
+    changed = load_model("schnet", init_seed=241, dtype=torch.float32, block_backend="recipe")
+    before = assess(changed, dataset=data, indices=[3], fusion_profile=path)
+    assert before["fusion_policy"]["same_source"]
+    cutoff = next(layer for layer in changed.modules() if isinstance(getattr(layer, "cutoff_sr", None), float))
+    cutoff.cutoff_sr += 1.
+    after = assess(changed, dataset=data, indices=[3], fusion_profile=path)
+    assert after["fusion_policy"]["same_tensors"] and not after["fusion_policy"]["same_source"]
+    assert "fusion_source_mismatch" in after["review"]
 
 
     net = load_model("schnet", init_seed=42, dtype=torch.float32, block_backend="recipe")

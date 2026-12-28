@@ -506,6 +506,7 @@ class FusionPolicy:
         # Evidence for assess only. Never use a dataset match for dispatch.
         self.frame_checks = deepcopy(profile.get("frame_checks"))
         self.calibration_tensors = profile.get("execution_tensors_sha256")
+        self.calibration_source = profile.get("execution_source_sha256")
         self.algebra = profile.get("algebra", False) if algebra is None else algebra
         self.md_inference = profile.get("mode") == "md"
         self.keep_recipe = profile.get("keep_recipe", False)
