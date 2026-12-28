@@ -1082,6 +1082,12 @@ those rows move. Reuse one saved list of ``idx_i``, ``idx_j`` and
 ``offsets`` in both runs. Keep ``sample.graphs_sha256`` as the pairing
 criterion even if a reordering appears harmless on your example.
 
+For contact measurements, both designs must isolate every crossing on
+the same trajectory at the same cutoff and final probe width. A single
+crossing can affect a pair in one model and several angular terms in
+another. Their ``contacts.graph`` labels can therefore differ even when
+the probes match.
+
 For ``--repeats N``, ``sample.timing.graphs`` lists one row per control
 frame or training batch, in dataset order. Each row stores ``samples_ms``
 after three warmups. The reported ``median_ms`` is the median of the

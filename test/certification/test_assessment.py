@@ -414,6 +414,16 @@ def test_angle_messages_need_both_windows_even_with_exact_symmetry(tmp_path):
                 limits={"contact_work": 1.e-7, "symmetry_Fa": 1.e-10})
     guarded = assess(spec, **opts)
     assert guarded["status"] == "pass" and guarded["metrics"]["contact_work"] < 1.e-10
+    # The same physical crossing affects a pair in one design and multiple angular legs in the other.
+    pair = assess(EXAMPLE, **opts)
+    assert (pair["contacts"]["graph"], guarded["contacts"]["graph"]) == ("short", "shared")
+    delta = compare_assessments(pair, guarded)["candidate_minus_baseline"]
+    assert delta["contact_work"] == guarded["metrics"]["contact_work"] - pair["metrics"]["contact_work"]
+    wider = deepcopy(guarded)
+    wider["contacts"]["summary"][-1]["eps"] *= 2
+    with pytest.raises(ValueError, match="probe window"):
+        compare_assessments(pair, wider)
+
     for gate, location in (("message", "angles:wedge leg=source"), ("bond", "edges:local leg=row")):
         changed = deepcopy(spec)
         ops = changed["blocks"]["angular_update"]["ops"]
@@ -1567,6 +1577,8 @@ def test_contact_input_resolution_is_separate_from_the_fp64_work_probe(tmp_path,
     skipped = assess(design(), max_probes=0, **opts)
     assert skipped["status"] == "review" and "contact_unresolved" in skipped["missing"]
     assert "input_resolution" not in skipped["contacts"]
+    with pytest.raises(ValueError, match="fully probed"):
+        compare_assessments(narrow, skipped)
 
 
 def test_cutoff_comparison_uses_graph_arithmetic_after_input_rounding(tmp_path):

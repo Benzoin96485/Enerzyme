@@ -1715,17 +1715,25 @@ def compare_assessments(baseline, candidate):
                 raise ValueError(f"Incompatible timing {key}.")
     x, y = baseline.get("contacts", {}), candidate.get("contacts", {})
     if x or y:
+        # A single physical crossing can affect several internal graphs in one design.
+        # Pair the complete trajectory and final probe window across both designs.
         if (x.get("coverage") != "complete" or y.get("coverage") != "complete" or
                 any(k not in x or x[k] != y.get(k)
-                    for k in ("trajectory_sha256", "frames", "cutoff", "input_pairs", "graph", "events", "target", "dtype"))):
+                    for k in ("trajectory_sha256", "frames", "cutoff", "input_pairs", "events", "target", "dtype"))):
             raise ValueError("Use the same fully probed contact trajectory, cutoff and target.")
-        def precision(contact):
+
+        def probe(contact):
+            rows = contact.get("summary")
+            final = rows[-1] if isinstance(rows, list) and rows and isinstance(rows[-1], dict) else {}
+            eps = final.get("eps")
+            if final.get("isolated") != contact["events"] or not _finite_number(eps) or eps <= 0:
+                raise ValueError("The final probe window must isolate every contact.")
             steps = contact.get("input_resolution", {})
             dtype = steps.get("dtype")
-            return dtype, steps.get("distance_dtype", dtype)
+            return dtype, steps.get("distance_dtype", dtype), eps
 
-        if precision(x) != precision(y):
-            raise ValueError("Use the same input precision and distance arithmetic for contact probes.")
+        if probe(x) != probe(y):
+            raise ValueError("Use the same input precision, distance arithmetic and final probe window for contacts.")
     x, y = baseline.get("swaps", {}), candidate.get("swaps", {})
     if x or y:
         if not x.get("probed") or any(k not in x or x[k] != y.get(k) for k in (
