@@ -20,8 +20,13 @@ to detect duplicate keys before a dictionary discards them.
 
 Compare ``model.definition_sha256`` for the selected potential and
 ``model.tensors_sha256`` for its tensors. The expanded definition groups
-execution choices such as ``optimize`` or ``fuse_layers`` so switching
-schedules for the same checkpoint cannot change the reporting units.
+execution choices such as ``optimize`` or ``fuse_layers``. Keep the
+reporting units fixed when comparing two schedules for the same
+checkpoint or the same untrained initialization. For example, changing
+the energy scale from 1 to 0.1 also divides a force discrepancy by
+ten and can turn a failed tolerance into a pass. A paired comparison
+rejects this change. Independent fits can have different normalizations
+if both predictions are converted to the units of the labels.
 The full file hash also covers unrelated training settings.
 Within a pair the execution plans may differ. Across seeds keep each
 side's program, module options and dispatch policy fixed. The paired

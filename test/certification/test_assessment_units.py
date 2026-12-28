@@ -1,4 +1,4 @@
-"""A change of reporting units cannot count as a gain for the same fitted model."""
+"""A change of reporting units cannot count as a gain for the same fixed model."""
 
 from pathlib import Path
 
@@ -57,6 +57,27 @@ def test_checkpoint_units_are_visible_and_cannot_flip_a_paired_verdict(tmp_path)
     assert compare_assessments(drift, bare)["same_tensors"] == dict(parameters=True, buffers=False)
     with pytest.raises(ValueError, match="energy-scale"):
         compare_assessments(full, drift)
+
+
+def test_same_initialization_keeps_force_units_across_schedules():
+    from enerzyme.models.presets.recipe import resolve_pipeline
+
+    source = EXAMPLES.parents[1] / "enerzyme/config/recipes/vector.yaml"
+    name, _, params = resolve_pipeline(source)
+    plain = dict(architecture=name, build_params=dict(params, optimize=False, fuse_edges=False))
+    opts = dict(dataset=WATER, dtype=torch.float32)
+    base = assess(plain, **opts)
+    fast = assess(source, **opts)
+    scaled = assess(source, energy_scale=.1, **opts)
+    assert base["model"]["definition_sha256"] == fast["model"]["definition_sha256"]
+    assert base["model"]["program_sha256"] != fast["model"]["program_sha256"]
+    assert compare_assessments(base, fast)["same_tensors"] == dict(parameters=True, buffers=True)
+    assert scaled["metrics"]["symmetry_Fa"] == pytest.approx(.1 * fast["metrics"]["symmetry_Fa"])
+    for left, right in ((base, scaled), (scaled, base)):
+        with pytest.raises(ValueError, match="energy-scale"):
+            compare_assessments(left, right)
+    other = assess(source, init_seed=106, energy_scale=.1, **opts)
+    assert not compare_assessments(base, other)["same_tensors"]["parameters"]
 
 
 @pytest.mark.parametrize("placement", ["build_params", "Core"])
