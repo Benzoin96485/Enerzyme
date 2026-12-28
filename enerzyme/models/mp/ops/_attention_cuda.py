@@ -15,7 +15,6 @@ def _rows(index, edges, valid, count):
     else:
         rows = tl.load(index + edges, valid, 0)
         ok = (rows >= 0) & (rows < count)
-        tl.device_assert(~valid | ok, "Attention edge endpoint outside its node bank")
         return rows, valid & ok
 
 
@@ -27,6 +26,7 @@ def _weighted(weights, values, receiver, sender, out, n_edges, n_sources, n_targ
     cols = tl.program_id(1) * BLOCK_X + tl.arange(0, BLOCK_X)
     src, src_ok = _rows(sender, edges, edges < n_edges, n_sources)
     dst, dst_ok = _rows(receiver, edges, edges < n_edges, n_targets)
+    tl.device_assert((edges >= n_edges) | (src_ok & dst_ok), "Attention edge endpoint outside its node bank")
     mask = (src_ok & dst_ok)[:, None] & (cols[None, :] < ROW)
     head = cols % C // D
     w = tl.load(weights + edges[:, None] * weight_stride + head[None, :], mask, 0)
@@ -43,16 +43,27 @@ def _dot(left, right, receiver, sender, out, n_edges, n_left, n_right,
          left_stride, right_stride, H: tl.constexpr, C: tl.constexpr,
          D: tl.constexpr, WIDTH: tl.constexpr, BLOCK_ROWS: tl.constexpr, BLOCK_X: tl.constexpr):
     pairs = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS)
-    edges = pairs // H
+    # A complete group shares both endpoints across heads. Keep the original
+    # reduction lanes, including tiles that straddle an edge.
+    if BLOCK_ROWS % H == 0:
+        edges = tl.program_id(0).to(tl.int64) * (BLOCK_ROWS // H) + tl.arange(0, BLOCK_ROWS // H)
+    else:
+        edges = pairs // H
     cols = tl.arange(0, BLOCK_X)
     i, i_ok = _rows(receiver, edges, edges < n_edges, n_left)
     j, j_ok = _rows(sender, edges, edges < n_edges, n_right)
+    valid = i_ok & j_ok
+    tl.device_assert((edges >= n_edges) | valid, "Attention edge endpoint outside its node bank")
+    if BLOCK_ROWS % H == 0:
+        i = tl.reshape(tl.broadcast_to(i[:, None], (BLOCK_ROWS // H, H)), (BLOCK_ROWS,))
+        j = tl.reshape(tl.broadcast_to(j[:, None], (BLOCK_ROWS // H, H)), (BLOCK_ROWS,))
+        valid = tl.reshape(tl.broadcast_to(valid[:, None], (BLOCK_ROWS // H, H)), (BLOCK_ROWS,))
     # The pullback with respect to weights sums over channels and components.
     offsets = (pairs % H)[:, None] * D + (cols // D * C + cols % D)[None, :]
-    mask = (i_ok & j_ok)[:, None] & (cols[None, :] < WIDTH)
+    mask = valid[:, None] & (cols[None, :] < WIDTH)
     x = tl.load(left + i[:, None] * left_stride + offsets, mask, 0)
     y = tl.load(right + j[:, None] * right_stride + offsets, mask, 0)
-    tl.store(out + pairs, tl.sum(x * y, axis=1), edges < n_edges)
+    tl.store(out + pairs, tl.sum(x * y, axis=1), pairs // H < n_edges)
 
 
 def _batched_coo(first, second, receiver, sender, size, *, dot):

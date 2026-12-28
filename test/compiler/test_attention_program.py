@@ -194,22 +194,25 @@ def test_coo_batched_vjps(device, monkeypatch):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("edge_values", [False, True])
-def test_coo_value_and_force_gradients(dtype, edge_values, monkeypatch):
+@pytest.mark.parametrize("heads,width", [(3, 33), (4, 36)])
+def test_coo_value_and_force_gradients(dtype, edge_values, heads, width, monkeypatch):
     pytest.importorskip("triton")
     monkeypatch.setattr(attention, "MIN_COO_BYTES", 0)
     torch.manual_seed(133)
     device = "cuda"
-    edges, nodes, sources, heads = 2051, 79, 101, 3
+    # A tile can straddle an edge (3 heads) or reuse each endpoint across
+    # a complete group (4 heads). Both require padding and a partial last tile.
+    edges, nodes, sources = 2051, 79, 101
 
     def rand(*shape):
         return torch.randn(*shape, device=device, dtype=dtype, requires_grad=True)
 
     i = torch.randint(nodes - 1, (edges,), device=device)
     j = torch.randint(sources - 1, (edges,), device=device)
-    q, k = rand(nodes, 33), rand(sources, 33)
-    v = rand(edges if edge_values else sources, 4, 33)[:, 1:]
+    q, k = rand(nodes, width), rand(sources, width)
+    v = rand(edges if edge_values else sources, 4, width)[:, 1:]
     inputs = q, k, v
-    upstream = rand(nodes, 33, 3).transpose(1, 2)
+    upstream = rand(nodes, width, 3).transpose(1, 2)
     probes = tuple(torch.randn_like(field) for field in inputs)
 
     def evaluate(optimize):
