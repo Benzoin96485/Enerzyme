@@ -2114,6 +2114,19 @@ def _summary(report):
             hits = sum(map(bool, choices))
             rules = sorted({op for group in choices for s in group for op in (s.get("operations") or [s["rule"]])})
             lines.append(f"  Policy selected on {hits}/{len(choices)} final warmups" + ("  " + ", ".join(rules) if rules else ""))
+            misses = Counter()
+            for row, selected in zip(data["timing"]["graphs"], choices, strict=True):
+                if not selected:
+                    observation = row["fusion_warmup"]
+                    if observation.get("considered") == 0:
+                        misses["no candidates reached the policy"] += 1
+                    elif isinstance(observation.get("declined"), dict):
+                        # Count each reason once per warmup, even if several
+                        # alternatives missed for the same reason.
+                        misses.update(observation["declined"].keys())
+            if misses:
+                lines.append("  Fallback warmups by reason (may overlap)  " +
+                             ", ".join(f"{reason} {n}" for reason, n in misses.most_common()))
         if data.get("mode") == "md":
             lines.append("  MD setting  enabled vs disabled. Kernel dispatch was not traced.")
             if "median_speedup" in data.get("timing", {}):

@@ -402,8 +402,14 @@ settings. It adds no forward pass and turns off tracing before timing.
   filtering. It can be zero on an unseen workload.
 * ``selected`` lists the chosen rules, with ``operations`` and ``graph_id``
   where available. For a selection between measured edge counts,
-  ``source_edges`` gives the endpoints. An empty list means that the
+  ``source_edges`` gives the endpoints. A joint angular comparison
+  also records ``source_triplets``. An empty list means that the
   policy made no selection during this warmup.
+* ``declined`` counts alternatives by reason. On a fallback, check
+  ``outside measured edge range`` before widening the set of calibration
+  examples. A ``target mismatch`` calls for calibration in the current
+  environment. A workspace rejection calls for checking the requested
+  memory limit. Some alternatives can be declined even on a hit.
 * A reported ``backend declined`` retracts the selection. Use a separate
   profiler run to confirm kernel execution. Dedicated MD kernels
   can also run independently of the policy. The field is absent

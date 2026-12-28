@@ -2,6 +2,7 @@
 
 import json
 import math
+from collections import Counter
 from contextlib import closing, nullcontext
 
 from ..certification.cli import _model_options, model_arguments
@@ -497,10 +498,12 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
             if call["selected"]:
                 fields = call["workload"]
                 selected = {key: fields[key] for key in ("rule", "operations", "graph_id") if key in fields}
-                if call.get("source_edges"):
-                    selected["source_edges"] = call["source_edges"]
+                for key in ("source_edges", "source_triplets"):
+                    if call.get(key):
+                        selected[key] = call[key]
                 choices.append(selected)
-        evidence["fusion_warmup"] = dict(considered=len(calls), selected=choices)
+        declined = Counter(c["reason"] for c in calls if not c["selected"])
+        evidence["fusion_warmup"] = dict(considered=len(calls), selected=choices, declined=dict(declined))
         return out
 
     policy = getattr(getattr(net, "layer_plan", None), "policy", None)

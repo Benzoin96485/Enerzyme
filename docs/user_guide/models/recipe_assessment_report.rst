@@ -221,9 +221,12 @@ identities, the report withholds the payback estimate for that profile.
 When the timed model has a fusion policy, compare the selection on
 each graph as well as the elapsed time. The summary counts the final
 warmups on which the policy chose a measured alternative. An empty
-selection on a new size can explain a missing speedup. See
-:ref:`fusion-warmup` for the distinction between a policy choice
-and a kernel launch.
+selection on a new size can explain a missing speedup. The summary
+counts each reason once per fallback warmup. Several candidates can
+fail for different reasons on one frame, so the counts can overlap.
+If none reached the policy, check the program and the eligibility of
+the operations before collecting more timings. See :ref:`fusion-warmup`
+for per-graph counts and the distinction between a choice and a launch.
 
 ``comparison.timing`` gives each matched batch one vote, including
 fallbacks. Let :math:`B` and :math:`A` be the arithmetic means of

@@ -1687,6 +1687,18 @@ def test_timed_assessment_records_the_deployed_graph_only_on_a_warmup(monkeypatc
                           graph_id=trial["workload"]["graph_id"])
     assert not miss["fusion_warmup"]["selected"]
     assert "Policy selected on 1/2 final warmups  indexed_cg" in assessment._summary(report)
+    evidence = miss["fusion_warmup"]
+    assert sum(evidence["declined"].values()) == evidence["considered"]
+    assert "unmeasured workload" in evidence["declined"]
+    assert "unmeasured workload 1" in assessment._summary(report)
+    evidence.update(considered=3, declined={"outside measured edge range": 2, "workspace budget": 1})
+    summary = assessment._summary(report)
+    assert "outside measured edge range 1" in summary and "workspace budget 1" in summary
+    evidence.update(considered=0, declined={})
+    assert "no candidates reached the policy 1" in assessment._summary(report)
+    evidence.pop("declined")
+    evidence.update(considered=3)
+    assert "Fallback warmups" not in assessment._summary(report)
     del miss["fusion_warmup"]
     assert "Policy selected" not in assessment._summary(report)
 
