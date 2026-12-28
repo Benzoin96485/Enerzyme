@@ -204,3 +204,47 @@ energy. Exclude OOM, unpaired and above-limit samples from speed claims.
 The time is a warmed median and peak memory is incremental allocation during
 a step. Other route models share the process. Neither metric includes the
 cost of discovering the optimization.
+
+## What a calibrated step saved
+
+The following V100 PCIe 32 GB comparison starts with seed-123 parameters
+mapped between implementations. The FP32 training step differentiates
+$(E/N)^2+\operatorname{mean}(F^2)$ through all parameters on a fixed
+graph. It uses zero targets. These results measure execution. For a test
+of fitted weights and label conventions use the aspirin release above.
+
+Each cell gives **ms / MiB** for one warmed step, taking the median of
+three held-out frame medians. Memory is the extra allocated peak.
+Static keeps eligible configured projections with no measured rewrite.
+Automatic runs a reloaded policy with a 32 MiB workspace allowance.
+The last column compares with the original configured plan in a separate
+replay. It includes fitting, vetoes and independent testing, assuming a
+uniform mix of the three frames.
+
+| PyTorch | Model | Atoms | Publisher | Static | Automatic | Calls to repay |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 2.5.1 | ET | 21 | 80.19 / 73 | 67.56 / 73 | 67.41 / 73 | no hit |
+| 2.13 | ET | 21 | 49.11 / 73 | 43.50 / 73 | 43.56 / 73 | no hit |
+| 2.5.1 | ET | 148 | 81.80 / 1042 | 76.83 / 992 | 71.65 / 993 | 3645 |
+| 2.13 | ET | 148 | 49.95 / 1042 | 45.78 / 992 | 45.76 / 992 | no hit |
+| 2.5.1 | ET | 545 | 109.86 / 4403 | 97.07 / 4190 | 84.61 / 3749 | 1932 |
+| 2.13 | ET | 545 | 99.61 / 4403 | 93.45 / 4190 | 77.89 / 3749 | 1482 |
+| 2.5.1 | ViSNet | 21 | 159.57 / 497 | 155.41 / 426 | 155.37 / 426 | no hit |
+| 2.13 | ViSNet | 21 | 101.66 / 497 | 97.66 / 426 | 98.61 / 426 | no hit |
+| 2.5.1 | ViSNet | 148 | 232.02 / 7216 | 199.66 / 6138 | 154.54 / 4729 | 1648 |
+| 2.13 | ViSNet | 148 | 228.82 / 7216 | 193.54 / 6138 | 111.56 / 3726 | 849 |
+| 2.5.1 | ViSNet | 545 | 842.75 / 30201 | 705.24 / 25659 | 366.64 / 15608 | 580 |
+| 2.13 | ViSNet | 545 | 837.35 / 30209 | 699.87 / 25667 | 351.14 / 15616 | 552 |
+
+The systems are aspirin, the MD22 buckyball catcher and HcgC. Over both
+models, both stacks and all three sizes, 6/12 training profiles and 5/12
+frozen E/F profiles repaid their cost at 3,000 calls. Rerun calibration
+on the actual device, objective and frame mix.
+
+A second check on HcgC illustrates why changing the objective matters.
+The [command-line example](../../../docs/user_guide/operations/performance.rst#measure-vector-messages-on-your-graph)
+uses default initialization and targets. Both training profiles failed
+independent tests with no active rewrite. Even a control compared with
+itself crossed the pointwise tolerance. On one test the failing entry
+was `post_sequence.0.head.0.weight[462]`, despite a relative gradient L2
+error below $3.4\times10^{-7}$. Keep the failed profiles blocked.
