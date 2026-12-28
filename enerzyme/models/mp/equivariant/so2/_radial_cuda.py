@@ -8,6 +8,76 @@ from ...ops.rotated_sum import _gated_rotation_vjp
 from ...ops.triton_support import LAUNCH_ERRORS, requires_tensor_path, resolve_neg, toolchain_unavailable
 
 
+@triton.jit
+def _channels(
+    X, G, A, Out, Grad, DX, DG, DA, TX, TG, TA,
+    e, node, valid, degree, ok, r, k, c, offset, acc,
+    R: tl.constexpr, K: tl.constexpr, L: tl.constexpr,
+    C: tl.constexpr, WIDTH: tl.constexpr, TANGENT: tl.constexpr,
+):
+    valid_x = (r[:, None] < R) & (c[None, :] < C) & valid
+    valid_a = (k[:, None] < K) & (r[None, :] < R)
+    valid_y = (k[:, None] < K) & (c[None, :] < C)
+    ix = (node * R + r[:, None]) * C + c[None, :]
+    ig = (e * L + degree[:, None]) * WIDTH + offset + c[None, :]
+    ia = (e * K + k[:, None]) * R + r[None, :]
+    iy = (e * K + k[:, None]) * WIDTH + offset + c[None, :]
+    x = tl.load(X + ix, valid_x, 0.0)
+    g = tl.load(G + ig, valid_x & ok[:, None], 0.0)
+    a = tl.load(A + ia, valid_a, 0.0)
+    z = x * g
+
+    if TANGENT:
+        tx = tl.full(z.shape, 0.0, tl.float32)
+        tg = tl.full(z.shape, 0.0, tl.float32)
+        ta = tl.full(a.shape, 0.0, tl.float32)
+        if TX is not None:
+            tx = tl.load(TX + ix, valid_x, 0.0)
+        if TG is not None:
+            tg = tl.load(TG + ig, valid_x & ok[:, None], 0.0)
+        if TA is not None:
+            ta = tl.load(TA + ia, valid_a, 0.0)
+        tz = tx * g + x * tg
+
+    if Out is not None:
+        if TANGENT:
+            y = tl.dot(a, tz, input_precision="ieee") + tl.dot(ta, z, input_precision="ieee")
+        else:
+            y = tl.dot(a, z, input_precision="ieee")
+        tl.store(Out + iy, y, valid_y)
+    if Grad is not None:
+        dy = tl.load(Grad + iy, valid_y, 0.0)
+        if DA is not None:
+            if TANGENT:
+                if acc is None:
+                    da = tl.dot(dy, tl.trans(tz), input_precision="ieee")
+                else:
+                    da = tl.dot(dy, tl.trans(tz), acc=acc, input_precision="ieee")
+            else:
+                da = tl.dot(dy, tl.trans(z), input_precision="ieee")
+            if acc is None:
+                tl.atomic_add(DA + ia, da, valid_a, sem="relaxed")
+        if DX is not None or DG is not None:
+            dz = tl.dot(tl.trans(a), dy, input_precision="ieee")
+            if TANGENT:
+                tdz = tl.dot(tl.trans(ta), dy, input_precision="ieee")
+                dx = dz * tg + tdz * g
+                dg = dz * tx + tdz * x
+            else:
+                dx = dz * g
+                dg = dz * x
+            if DX is not None:
+                tl.atomic_add(DX + ix, dx, valid_x, sem="relaxed")
+            if DG is not None:
+                for ell in tl.static_range(L):
+                    # Padded rows need not be finite for a non-finite cotangent.
+                    rows = (r < R) & (degree == ell)
+                    part = tl.sum(tl.where(rows[:, None], dg, 0.0), axis=0)
+                    tl.store(DG + (e * L + ell) * WIDTH + offset + c, part, c < C)
+    if acc is not None:
+        return da
+
+
 @triton.jit(debug=True)
 def _radial(
     X,
@@ -32,11 +102,12 @@ def _radial(
     WIDTH: tl.constexpr,
     BLOCK: tl.constexpr,
     TANGENT: tl.constexpr,
+    STEPS: tl.constexpr = 1,
 ):
     # X[n,r,c], G[e,l,f*c], A[e,k,r]. Endpoint f owns a disjoint channel range.
     e = tl.program_id(0).to(tl.int64)
     tile = tl.program_id(1)
-    c = tile * BLOCK + tl.arange(0, BLOCK)
+    c = tile * (STEPS * BLOCK) + tl.arange(0, BLOCK)
     offset = tl.program_id(2) * C
     node = tl.load(First + e)
     if Second is not None:
@@ -51,61 +122,25 @@ def _radial(
     degree = tl.load(Degree + r, r < R, 0)
     ok = (degree >= 0) & (degree < L)
     tl.device_assert(ok, "Degree index outside the gate bank")
-    valid_x = (r[:, None] < R) & (c[None, :] < C) & valid
-    valid_a = (k[:, None] < K) & (r[None, :] < R)
-    valid_y = (k[:, None] < K) & (c[None, :] < C)
-    ix = (node * R + r[:, None]) * C + c[None, :]
-    ig = (e * L + degree[:, None]) * WIDTH + offset + c[None, :]
-    ia = (e * K + k[:, None]) * R + r[None, :]
-    iy = (e * K + k[:, None]) * WIDTH + offset + c[None, :]
-    x = tl.load(X + ix, valid_x, 0.0)
-    g = tl.load(G + ig, valid_x & ok[:, None], 0.0)
-    a = tl.load(A + ia, valid_a, 0.0)
-    z = x * g
-
-    if TANGENT:
-        tx = tl.full((ROWS, BLOCK), 0.0, tl.float32)
-        tg = tl.full((ROWS, BLOCK), 0.0, tl.float32)
-        ta = tl.full((ORDERS, ROWS), 0.0, tl.float32)
-        if TX is not None:
-            tx = tl.load(TX + ix, valid_x, 0.0)
-        if TG is not None:
-            tg = tl.load(TG + ig, valid_x & ok[:, None], 0.0)
-        if TA is not None:
-            ta = tl.load(TA + ia, valid_a, 0.0)
-        tz = tx * g + x * tg
-
-    if Out is not None:
-        if TANGENT:
-            y = tl.dot(a, tz, input_precision="ieee") + tl.dot(ta, z, input_precision="ieee")
-        else:
-            y = tl.dot(a, z, input_precision="ieee")
-        tl.store(Out + iy, y, valid_y)
-    if Grad is not None:
-        dy = tl.load(Grad + iy, valid_y, 0.0)
-        if DA is not None:
-            if TANGENT:
-                da = tl.dot(dy, tl.trans(tz), input_precision="ieee")
-            else:
-                da = tl.dot(dy, tl.trans(z), input_precision="ieee")
-            tl.atomic_add(DA + ia, da, valid_a, sem="relaxed")
-        if DX is not None or DG is not None:
-            dz = tl.dot(tl.trans(a), dy, input_precision="ieee")
-            if TANGENT:
-                tdz = tl.dot(tl.trans(ta), dy, input_precision="ieee")
-                dx = dz * tg + tdz * g
-                dg = dz * tx + tdz * x
-            else:
-                dx = dz * g
-                dg = dz * x
-            if DX is not None:
-                tl.atomic_add(DX + ix, dx, valid_x, sem="relaxed")
-            if DG is not None:
-                for ell in tl.static_range(L):
-                    # Padded rows need not be finite for a non-finite cotangent.
-                    rows = (r < R) & (degree == ell)
-                    part = tl.sum(tl.where(rows[:, None], dg, 0.0), axis=0)
-                    tl.store(DG + (e * L + ell) * WIDTH + offset + c, part, c < C)
+    if STEPS == 1:
+        _channels(
+            X, G, A, Out, Grad, DX, DG, DA, TX, TG, TA,
+            e, node, valid, degree, ok, r, k, c, offset, None,
+            R, K, L, C, WIDTH, TANGENT,
+        )
+    else:
+        # Do not round two independent partial dots before cancellation.
+        # Keep one rotation accumulator per original 64-channel tile.
+        da = tl.full((ORDERS, ROWS), 0.0, tl.float32)
+        for step in range(STEPS):
+            da = _channels(
+                X, G, A, Out, Grad, DX, DG, DA, TX, TG, TA,
+                e, node, valid, degree, ok, r, k, c + step * BLOCK, offset, da,
+                R, K, L, C, WIDTH, TANGENT,
+            )
+        valid_a = (k[:, None] < K) & (r[None, :] < R)
+        ia = (e * K + k[:, None]) * R + r[None, :]
+        tl.atomic_add(DA + ia, da, valid_a, sem="relaxed")
 
 
 # A first layer can have no node tangent. Remember the last specialization
@@ -152,14 +187,16 @@ def _launch(inputs, grad=None, needs=(False, False, False), tangent=None, output
     tensors = (*inputs, y, grad, dx, dg, da, *vectors)
     sizes = (x.shape[0], full, local, g.shape[1], channels, g.shape[2])
     endpoints = 2 if second is not None else 1
+    grid = (edges, triton.cdiv(channels, block), endpoints)
+    steps = 1
     with torch.cuda.device(x.device):
         # Avoid a host query for small, mostly padded matrices. With a VJP
         # the 64-column branch already implies full <= 16 and one warp.
         if (block == 64 and full > 8 and grad is not None and output and all(needs)
                 and vectors[1] is not None and vectors[2] is not None and hasattr(_radial, "warmup")):
-            block = _mixed_tile(tensors, sizes, (edges, channels // block, endpoints), vectors[0] is not None)
-        grid = (edges, triton.cdiv(channels, block), endpoints)
-        _radial[grid](*tensors, *sizes, block, tangent is not None, num_warps=warps)
+            block = _mixed_tile(tensors, sizes, grid, vectors[0] is not None)
+            steps = 64 // block
+        _radial[grid](*tensors, *sizes, block, tangent is not None, STEPS=steps, num_warps=warps)
     return y, dx, dg, da
 
 

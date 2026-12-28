@@ -86,6 +86,48 @@ def test_gather_mixed_first_layer():
     _compare_gather("cuda", torch.float32, 1031, 3, 10, 64, False, (True,) * 3, True, first_layer=True)
 
 
+@CUDA
+@pytest.mark.parametrize("first_layer", [False, True])
+def test_gather_split_preserves_rotation_residual(monkeypatch, first_layer):
+    pytest.importorskip("triton")
+    from enerzyme.models.mp.equivariant.so2 import _radial_cuda as kernel
+
+    # Test an off-diagonal entry of the l=1 block. The two halves nearly
+    # cancel. Rounding the second dot before adding it loses the last 16 terms.
+    ids = torch.arange(512, device="cuda")
+    degree = so3_expand_index(2, 2)[1].cuda()
+    x = torch.zeros(512, 9, 64, device="cuda")
+    x[:, 1] = 4 if first_layer else 2
+    g = torch.full((512, 3, 64), 1.0 if first_layer else 2.0, device="cuda")
+    a = torch.eye(9, device="cuda").expand(512, -1, -1).contiguous()
+    grad = torch.zeros_like(x)
+    grad[:, 2, :16] = 4 if first_layer else 2
+    grad[:, 2, 32:48] = -grad[:, 2, :16]
+    grad[:, 2, 48:] = 2.0 ** (-21 if first_layer else -20)
+    probes = (x.detach(), torch.full_like(g, 4 if first_layer else 2), torch.zeros_like(a))
+    fields = tuple(t.requires_grad_() for t in (x, g, a))
+    y = gather_degree_rotate(*fields, degree, ids)
+    assert "GatherRotate" in type(y.grad_fn).__name__
+    vjp = torch.autograd.grad(y, fields, grad.requires_grad_(), create_graph=True)
+    start = int(first_layer)
+    launches = []
+    run = kernel._radial.run
+
+    def record(*args, **kwargs):
+        result = run(*args, **kwargs)
+        launches.append((args[-2], kwargs["STEPS"], kwargs["grid"], args[11] is not None))
+        return result
+
+    monkeypatch.setattr(kernel._radial, "run", record)
+    for block in (64, 32):
+        monkeypatch.setattr(kernel, "_mixed_tile", lambda *args: block)
+        *_, da = torch.autograd.grad(vjp[start:], (grad, *fields), probes[start:], retain_graph=block == 64)
+        assert launches == [(block, 64 // block, (512, 1, 1), not first_layer)]
+        launches.clear()
+        # 16 * 8 * 2**-20, or 16 * 16 * 2**-21 without the node tangent.
+        torch.testing.assert_close(da[:, 2, 1], da.new_full((512,), 2.0 ** -13), rtol=0, atol=0)
+
+
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="two CUDA devices required")
 def test_gather_rechecks_resources_on_device_switch(monkeypatch):
     pytest.importorskip("triton")
