@@ -515,10 +515,37 @@ Report this as a local optimization.
 python -m scripts.benchmarks.architectures.bench_replay aspirin.npz --frames 40 --repeats 4
 python -m scripts.benchmarks.architectures.bench_replay hcg.npz --capacity 19968
 python -m scripts.benchmarks.architectures.bench_replay aspirin.npz \
-    --source example/compiler/attention_so2.yaml --frames 40 --capacity 420
+    --source example/compiler/attention_so2.yaml --frames 40 --capacity 420 --tolerance 1e-4
+python -m scripts.benchmarks.architectures.bench_replay aspirin.npz \
+    --source painn --block-backend recipe --frames 5 --capacity 420 --tolerance 1e-4
 ```
 
-With ``--source`` the tool accepts an independent definition and optional ``--checkpoint`` without upstream model packages. Inputs are already on the GPU. The timed path includes retries and output copies. Graph construction and capture are reported separately. For 40 aspirin frames with 302 to 310 edges, a fixed-count graph hit 80 of 160 calls. A capacity of 352 hit all calls. The masked median was 1.16 ms for SchNet, 1.76 ms for PaiNN and 9.11 ms for Equiformer. At 19,772 to 19,790 pairs on HcgC, overallocating to 22,272 slots slowed down PaiNN. See [memory and replay](../../../docs/user_guide/operations/receiver_execution.rst) for the limits, break-even calculation, changing labels and full ASE runs.
+The default compares SchNet, PaiNN and Equiformer with their respective
+upstream models. Use `--models painn` to select one matched comparison.
+With `--source` you can test a compatible recipe and optional `--checkpoint`
+without upstream packages. A named source keeps its execution settings
+unless you explicitly request the recipe binding. Use weights compatible
+with that binding. Masked replay needs a short-range graph, a receiver
+reduction the compiler can isolate and a supported atomwise readout.
+
+The tool builds the input graphs first and warms the reference routes on
+frame zero. It reports construction and capture separately. Timed steps
+include replay input updates, retries and returned output copies. Extra
+copies for validation are outside the timer. In every traversal, compare
+each energy and force component against the ordinary recipe and, when
+available, directly against the publisher. With `--tolerance t`, abort if
+$|y-y_{\rm ref}|/(1+|y_{\rm ref}|)>t$. Omitting the option reports the
+differences without imposing a numerical limit. A nonfinite result or
+an incomplete force tensor always fails.
+
+Read `pass_ms` alongside the traversal-ordered `samples_ms`. A large
+first pass can include initialization on later shapes. `fallback_frames`
+lists zero-based positions per traversal. `step_peak_mib` is the maximum
+extra PyTorch allocation of any timed step, separate from capture memory.
+In `vs_recipe` and `vs_upstream`, `trial` and `frame` locate the largest
+absolute error. The largest scaled error can occur elsewhere.
+
+For 40 aspirin frames with 302 to 310 edges, a fixed-count graph hit 80 of 160 calls. A capacity of 352 hit all calls. The masked median was 1.16 ms for SchNet, 1.76 ms for PaiNN and 9.11 ms for Equiformer. At 19,772 to 19,790 pairs on HcgC, overallocating to 22,272 slots slowed down PaiNN. See [memory and replay](../../../docs/user_guide/operations/receiver_execution.rst) for the limits, break-even calculation, changing labels and full ASE runs.
 
 With `--source` we also tested the first 40 MD22 buckyball catcher frames, three timed traversals and the automatically chosen capacity. These V100 FP32 measurements include input updates for the changing graph and exclude neighbor construction. All recorded a hit on each of the 120 calls. We used seeded initial weights for this test.
 
@@ -537,6 +564,53 @@ python -m scripts.benchmarks.architectures.bench_replay catcher.npz \
 | Equiformer V3 | 26.19 | 15.47 | 5216 |
 
 The eSCN timing has little headroom in this setting despite perfect hit coverage. Use the [closed-loop test](../../uno_real_contacts.md) to evaluate a trained system when integration and graph construction matter.
+
+### Moving sites in TUCIP
+
+Use an isolated molecule with fixed atomic numbers `z` and coordinates
+`R` or `r` of shape `[frames, atoms, 3]` in Å. Pass a short segment,
+since each repeat traverses every frame. For the optional upstream
+comparison, put the directory containing `tucip` from the
+[pinned source](https://github.com/KurbanIntelligenceLab/TUCIP/tree/2a088b80ee6b1692becbdaee377770d931b6c274)
+on `PYTHONPATH` and add `--upstream`. The publisher supplies the common
+initialized weights in this mode. Without that flag Enerzyme initializes
+the model locally. Compare the weight digests before pairing results.
+
+```bash
+python -m scripts.benchmarks.architectures.bench_tucip \
+    --trajectory segment.npz --device cuda --repeats 3 \
+    --live compact --replay --kernels --skin 2.4 --pair-skin 1.2
+```
+
+Repeat in a fresh process with `--reverse`. This captures at the other
+end. The displacement check and omitted-pair check can each trigger a
+retry on a new graph. The original snapshot remains fixed. To isolate
+kernel changes on the same inputs, add `--compare-portable`. Each path
+reports its own capture time and per-block candidate counts in `setup`.
+Those counts describe the prepared layout. The kernel flags record
+requests. For static clouds (`--k 0`), choose `--live full`.
+
+The output checks the same components on every traversal with a limit
+of $10^{-4}$. Inputs are resident on the device. Dynamic paths include
+graph construction. Every fallback includes the unsuccessful replay.
+The first timed traversal can contain new compilation or loading costs.
+The command measures attempted execution and checks outputs. It does
+not independently reconstruct every internal cloud graph. For a
+publication comparison, also audit actual support and first-use costs
+as in the [trajectory controls](../../../docs/user_guide/models/tucip.rst#test-a-segment-outside-the-capture-window).
+
+**Command checks.** We replayed [MD17 aspirin](https://www.sgdml.org/#datasets)
+on a V100 using PyTorch 2.5.1 / Triton 3.1.0 and PyTorch 2.13.0 / Triton
+3.7.1. The 1,032 calls include a named PaiNN, a custom SO(2) attention
+recipe, three publisher-matched radius models and TUCIP. For 450 calls
+we checked the outputs directly against a publisher. Maximum scaled
+errors were $1.05\times10^{-6}$ for energy and $7.07\times10^{-6}$ for
+forces, rounded up. These include 90 calls each for SchNet, PaiNN and
+Equiformer on the supplied graphs and 180 TUCIP calls on the newer stack.
+The first three used reporting mode without a rejection threshold.
+For the radius models that tried both replays, fixed counts hit on
+114/174 calls and a capacity of 420 hit on 174/174. These are correctness
+and bookkeeping checks. The three traversals share caches.
 
 ## Channel-preserving convolutions
 

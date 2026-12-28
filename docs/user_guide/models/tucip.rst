@@ -13,6 +13,10 @@ For the YAML instructions, follow :doc:`math/cloud` from pair selection
 to the covariance update. See :doc:`recipe_states` to use bounded sites
 in a different architecture.
 
+.. contents:: On this page
+   :local:
+   :depth: 1
+
 Choosing the named preset
 -------------------------
 
@@ -212,6 +216,30 @@ energy and forces on a fresh graph in the same call. The snapshot stays
 at its original reference. Increase the margin or recapture when this
 happens frequently. Omit ``pair_skin`` for the full candidate list.
 
+Distinguish the two tests. With reference centers :math:`\mu_i^0`,
+current initial centers :math:`\mu_i` and list margin :math:`s`,
+the displacement test requires
+:math:`\max_i\|\mu_i-\mu_i^0\|_2 < s/2`. A pair can then shorten by
+less than :math:`s`. The block test checks distances again after
+learned motion. An omitted pair at any block with distance below
+:math:`r_c+10^{-4}` Å invalidates an otherwise reusable graph.
+
+For the hybrid radial basis at distance :math:`d`, write
+
+.. math::
+
+   x=\frac{\sqrt{d^2+r_0^2}-r_0}{\sqrt{r_c^2+r_0^2}-r_0},
+   \qquad
+   w(x)=\begin{cases}
+      (1-x)^4(1+4x+10x^2+20x^3),&0\le x<1,\\
+      0,&x\ge 1.
+   \end{cases}
+
+The first three derivatives of :math:`w` vanish at support. The extra
+guard distance keeps some pairs whose window is already zero. In FP32,
+rounding can change either comparison. A small final force difference
+alone cannot tell which comparison changed.
+
 The ``kernels=True`` option needs Triton, FP32 CUDA inputs and weights,
 and autocast disabled. Enerzyme prepares a private frozen copy, binding
 the named model to its recipe if necessary. This leaves the training
@@ -342,3 +370,123 @@ keep eligible kernels. All three timings exclude initial capture.
 Choose the margin using actual trajectories and include recapture
 costs in long runs. These measurements do not establish training speed
 or prediction accuracy.
+
+Test a segment outside the capture window
+-----------------------------------------
+
+Choose a short trajectory in advance. Fit the margins on one segment
+and keep them fixed on the next. Count the time spent retrying expired
+steps and report the one-time setup separately. For a nonperiodic NPZ
+with atomic numbers ``z`` and positions ``R`` in Å, try
+
+.. code-block:: bash
+
+   python -m scripts.benchmarks.architectures.bench_tucip \
+       --trajectory segment.npz --repeats 3 --device cuda \
+       --live compact --replay --kernels --skin 2.4 --pair-skin 1.2
+
+Inspect ``routes.replay.fallback_frames`` and ``pass_ms``. Repeat
+with ``--reverse`` in a new process. Compare against the
+`publisher <https://github.com/KurbanIntelligenceLab/TUCIP/tree/2a088b80ee6b1692becbdaee377770d931b6c274>`_
+with ``--upstream``. The command checks energy and forces on every
+frame. The measurements below also checked the actual graphs and
+logged first use of Triton specializations. They used the same
+initialized weights (seed 123), a V100, PyTorch 2.13 and Triton 3.7.1.
+The unmodified publisher's backward failed to compile with Triton
+3.1.0 in our test, so there is no old-stack GPU speed ratio.
+
+**Rebuilding on each frame.** As a control, compare ``--live full``
+(one candidate list for all six blocks) and ``--live compact``
+(recheck the list in each block) with the ordinary recipe. On seven
+frames per molecule, both modes ran faster than that recipe in both
+orders for aspirin, Ac-Ala3-NHMe, the buckyball catcher and the
+double-walled nanotube. The publisher was faster on all four.
+Only the nanotube benefited from compaction relative to ``full``
+(1.068× and 1.072×). HcgC passed the numerical check but differed
+in active edges, so we excluded it from this timing comparison.
+
+**Repeating versus continuing.** Each ratio divides total publisher
+time by total replay time. Above one favors replay. The first timing
+column uses visits two and three to the same 40 frames, starting from
+either end. The second uses a separate run starting at frame 0 or
+239. Each process first traverses its own 40-frame prefix, then the
+same 160 unseen frames (40–199) in opposite directions. It repeats
+the traversal with the timing order swapped. Both columns include
+every fallback and exclude capture.
+
+.. list-table::
+   :header-rows: 1
+
+   * - System
+     - Repeat 40
+     - Next 160 and repeat
+     - Hits per 160, forward / reverse
+   * - MD17 aspirin
+     - 2.799–2.943×
+     - 0.476–0.656×
+     - 49 / 80
+   * - MD22 Ac-Ala3-NHMe
+     - 1.200–1.571×
+     - 0.326–0.329×
+     - 0 / 0
+
+The two margins worked for a short replay and failed to transfer.
+In the reverse peptide prefix eight frames failed only the block
+test. Checking the nuclear displacement alone would miss those cases.
+
+**A small-molecule alternative.** Use an independent window from
+`sGDML <https://www.sgdml.org/#datasets>`_. On frames 1024–1263 we
+captured at either end and timed 1064–1223, again in both directions.
+We tried a complete list on these small molecules. Set
+:math:`D=\max_{i,j}\|r_i^0-r_j^0\|_2` from the reference nuclei,
+use ``skin=2*D`` and omit ``pair_skin``. Verify that the atom and
+cloud lists contain all directed pairs between distinct sites,
+including the six block lists. The repulsive core needs each unordered
+nuclear pair only once. This choice keeps the displacement check.
+The cost of measuring :math:`D` was outside the timer.
+
+.. list-table::
+   :header-rows: 1
+
+   * - System
+     - Hits with 2.4 / 1.2 Å, forward / reverse
+     - Complete list, first visit
+     - Complete list, second visit
+   * - MD17 aspirin (21 atoms)
+     - 105 / 116
+     - 2.990× / 3.759×
+     - 2.908× / 2.777×
+   * - MD22 DHA (56 atoms)
+     - 18 / 3
+     - 1.536× / 1.437×
+     - 1.471× / 1.435×
+
+All four complete lists hit on all 160 frames of both visits. The
+first aspirin visits included publisher JIT costs. The second visits
+had no new JIT entries on either side. Ratios exclude setup. For DHA,
+the complete list increased peak allocation above baseline during
+capture from 443–467 to 673–705 MiB. Work and storage grow quadratically
+with atom count. This experiment does not justify a dense default.
+
+For Ac-Ala3-NHMe, both policies were excluded. The two implementations
+disagreed on a pair at the guard distance in block four on frame
+1066. The probed radial weights were zero. The sampled windows
+never activated nuclear repulsion. A separate two-atom test moved
+H–H, C–O and N–O pairs from 4.5 Å into repulsive range. The shorter
+list expired and the full model recovered the repulsion in the retry.
+
+**First use.** On the short reverse peptide traversal one publisher
+call took 7,045 ms and its duplicate took 70 ms. Eight Triton entries
+for compilation or loading occupied 6,971 ms. The cloud edge count
+changed from 5,536 to 5,542 and the coordinate pointer changed
+alignment. No such entries occurred on the later two visits. Warming up
+only the starting frame can miss these costs.
+
+**Boundary controls.** For the MD22 catcher we observed an FP32 tie
+at the 5.5001 Å guard while both windows were zero. On the nanotube
+and HcgC, some weights near 5.5 Å were zero in one implementation and
+nonzero in another. The largest force-component change on masking
+those features was :math:`6.48\times10^{-5}`, close to the
+:math:`6.28\times10^{-5}` difference between unchanged repeats.
+Masking does not delete an edge or its history. We retained the graph
+exclusions for those comparisons.
