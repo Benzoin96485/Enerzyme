@@ -321,6 +321,35 @@ def test_paired_units_follow_the_selected_mae_and_cost_across_fits(tmp_path):
     assert not summarize(scaled, ["force_mae"])["summary"]
 
 
+def test_paired_units_must_have_one_rule_across_all_seeds(tmp_path):
+    from itertools import permutations
+    from example.compiler.paired import summarize
+
+    def pair(seed, std, mean, scale, shift):
+        path = tmp_path / f"{seed}.pt"
+        torch.save(dict(model=load_model(MODEL, init_seed=seed).state_dict(), seed=seed, std=std, mean=mean), path)
+        opts = dict(checkpoint=path, dataset=dict(WATER, E=0.))
+        base = assess(MODEL, energy_scale=1., energy_shift=0., **opts)
+        changed = assess(EXAMPLES / "exchange_unwindowed.yaml", energy_scale=scale, energy_shift=shift, **opts)
+        return str(seed), base, changed
+
+    # For this seed the resolved values also equal both training statistics.
+    first = pair(3, 1., 0., 1., 0.)
+    fixed = pair(7, 2., 10., 1., 0.)
+    by_fit = pair(8, 3., 20., "std", "mean")
+    metrics = ["force_mae", "energy_mae_per_atom"]
+    for other in (fixed, by_fit):
+        assert summarize([first, other], metrics)["summary"]
+    for order in permutations((first, fixed, by_fit)):
+        result = summarize(order, metrics)
+        assert not result["summary"]
+        assert set(result["incomplete"]) in ({"7.candidate"}, {"8.candidate"})
+
+    shifted = pair(9, 4., 30., 1., "mean")
+    assert summarize([first, fixed, shifted], ["force_mae"])["summary"]
+    assert not summarize([first, fixed, shifted], ["energy_mae_per_atom"])["summary"]
+
+
 def test_live_weights_cannot_claim_a_previous_fit(tmp_path):
     from example.compiler.paired import summarize
 

@@ -225,6 +225,11 @@ Code 0 means the available records agree. Inspect the verdicts and
   Use each fit's own conversion. If the readout already returns physical
   units, confirm this explicitly with ``--energy-scale 1 --energy-shift 0``.
   Older reports cannot distinguish these arguments from omitted ones.
+  For each design, every relevant scale or offset must be constant
+  across seeds or match the corresponding statistic in every fit.
+  The reports store resolved values. For example, when a fit has
+  ``std=1``, its ``units`` entry can show ``std`` even if you supplied
+  ``--energy-scale 1``. That fit is compatible with either rule.
 * Check the input files, initialization protocol, training effort and
   units independently. The report does not establish that an ID
   denotes the same geometry in two different corpora.

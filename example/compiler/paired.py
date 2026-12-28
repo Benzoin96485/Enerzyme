@@ -12,11 +12,22 @@ from enerzyme.diagnostics.assessment import _normalization_keys, _unused_normali
 _NO_PARAMETERS = sha256().hexdigest()
 
 
-def _units(report, metrics):
-    """Allow run-specific normalization, but catch a dropped conversion within a design."""
+def _units(report, metrics, common):
+    """Keep the conversions consistent with all fits of this design."""
     stats = report["model"].get("normalization", {})
-    return [name if name in stats and report.get(k) == stats[name] else report.get(k)
-            for k, name in _normalization_keys(report, metrics)]
+    units, consistent = [], True
+    for key, name in _normalization_keys(report, metrics):
+        value = report.get(key)
+        # Reports store the resolved number. A scale of 1 can also match
+        # this fit's std, so a pairwise check against this fit is ambiguous.
+        label = name if name in stats and value == stats[name] else value
+        choices = {value, label}
+        if remaining := common.get(key, choices) & choices:
+            common[key] = remaining
+        else:
+            consistent = False
+        units.append(label)
+    return units, consistent
 
 
 def summarize(pairs, metrics):
@@ -24,6 +35,7 @@ def summarize(pairs, metrics):
     runs, problems = {}, {}
     first, seen, parameter_runs = {}, {}, {}
     seeds = {"baseline": set(), "candidate": set()}
+    common_units = {side: {} for side in seeds}
     trajectory_metrics = {k for k in metrics if k.startswith(("contact_", "swap_"))}
     needs_sample = bool(set(metrics) - trajectory_metrics)
     needs_labels = bool(set(metrics) & {"energy_mae_per_atom", "force_mae", "stress_mae"})
@@ -53,11 +65,12 @@ def summarize(pairs, metrics):
                 seeds[side].add(seed)
             digest = model.get("tensors_sha256")
             parameters = model.get("parameters_sha256")
+            units, consistent = _units(report, metrics, common_units[side])
             row[side] = dict(
                 status=report["status"], tensors_sha256=digest,
                 fit=fit, fit_id_matches=matches, trajectory_fit_id_matches=trajectory,
                 policy_graph_matches=policy, policy_reordered_graph_matches=reordered,
-                policy_input_graph_matches=cast, units=_units(report, metrics),
+                policy_input_graph_matches=cast, units=units,
                 **{k: report.get(k, []) for k in ("exceeded", "invalid", "review", "missing")},
             )
             if not digest or model.get("weights", "").startswith("untrained"):
@@ -83,7 +96,7 @@ def summarize(pairs, metrics):
             definition = ("definition_sha256" if model.get("definition_sha256")
                           and ref["model"].get("definition_sha256") else "config_sha256")
             if (ref["trainable_parameters"] != report["trainable_parameters"]
-                    or _units(ref, metrics) != _units(report, metrics)
+                    or not consistent
                     or any(ref["model"].get(k) != model.get(k) for k in
                            ("architecture", definition, "program_sha256", "options_sha256",
                             "dispatch_sha256", "ff_id", "block_backend", "test_mode", "weights"))):
