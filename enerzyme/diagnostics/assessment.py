@@ -1276,11 +1276,13 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     energy_scale, energy_shift = units(1. if energy_scale is None else energy_scale,
                                       0. if energy_shift is None else energy_shift, stats)
     from ..models.mp.fusion_cost import program_signature
-    from ..models.mp.precision_identity import options_digest
+    from ..models.mp.precision_identity import dispatch_digest, options_digest
 
     # Two Python-built models can have the same name, parameter shapes
     # and even checkpoint tensors but use different message equations.
     proof.metadata.update(program_sha256=program_signature(model), options_sha256=options_digest(model))
+    if (dispatch := dispatch_digest(model)) is not None:
+        proof.metadata["dispatch_sha256"] = dispatch
     # Count the supplied parameters before the execution probe makes its
     # own frozen copy. Tied parameters occur once in model.parameters().
     total = trainable = 0

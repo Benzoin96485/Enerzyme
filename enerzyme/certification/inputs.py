@@ -224,6 +224,47 @@ def _same_setting(a, b):
     return (type(a) is type(b) or {type(a), type(b)} == {int, float}) and a == b
 
 
+def _strip_execution(layers, params, execution):
+    """Normalize private copies for unit checks. Preserve changes to the potential."""
+    def clean(options, keys):
+        for key in keys:
+            options.pop(key, None)
+        if options.get("cutoff_fn") == "cosine_multiply_first":
+            options["cutoff_fn"] = "cosine"
+        recipe = options.get("recipe")
+        if isinstance(recipe, dict) and recipe.get("window_kind") in ("cosine", "cosine_multiply_first"):
+            recipe.pop("window_kind")
+
+    if params is not None:
+        clean(params, execution)
+    if not layers:
+        return
+    normalized = []
+    pre_core = True
+    for layer in layers:
+        name = layer["name"]
+        if name in ("DistanceLayer", "EdgeEnvelopeLayer"):
+            name = layer["name"] = name.removesuffix("Layer")
+        settings = layer.get("params") or {}
+        if name == "Core":
+            pre_core = False
+        if name == "Distance":
+            settings.pop("distance_reduction", None)
+            # adopt_radius_stack supplies this prefix even when omitted.
+            if pre_core and not settings and set(layer) <= {"name", "params"}:
+                continue
+        if name == "EdgeEnvelope":
+            kind = settings.get("kind", (params or {}).get("kind", "cosine"))
+            settings["kind"] = "cosine" if kind == "cosine_multiply_first" else kind
+        clean(settings, execution if name == "Core" else ())
+        if settings:
+            layer["params"] = settings
+        else:
+            layer.pop("params", None)
+        normalized.append(layer)
+    layers[:] = normalized
+
+
 def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode):
     """A fresh private model can go straight into its first assessment."""
     import torch
@@ -263,25 +304,26 @@ def _load_model(source, *, checkpoint, ff_id, init_seed, dtype, device, weights,
     if isinstance(source, dict) or Path(source).is_file():
         import yaml
 
-        # Training expands YAML anchors into separate objects. Fingerprint
-        # the selected values, independent of container identity and aliases.
+        family = get_architecture(name).family
+        if family == "recipe" and layers is None and isinstance((params or {}).get("recipe"), dict):
+            from ..models.presets.recipe import pipeline_layers
+
+            layers = pipeline_layers(params)
         selected = addict2dict([name, layers, params])
-        if get_architecture(name).family not in ("recipe", "wrapper"):
-            options = selected[2] or {}
-            options.pop("block_backend", None)
-            selected[2] = options or None
-            for layer in selected[1] or ():
-                if layer["name"] == "Core":
-                    (layer.get("params") or {}).pop("block_backend", None)
-            # Keep the original document and entry hashes for old reports.
-            # Check whether this entry reproduces the bare named model too.
-            defaults, template = addict2dict(default_params(name))
-            physical = {k: v for k, v in options.items() if k not in _EXECUTION_SETTINGS}
-            inherited = params is None or (bool(params) and not physical)
-            uses_preset_defaults = (
-                (inherited or _same_setting(physical, defaults))
-                and (layers is None or _same_setting(selected[1], template))
-            )
+        if family != "wrapper":
+            execution = _EXECUTION_SETTINGS
+            if family == "recipe":
+                execution = execution | {"optimize", "fuse_edges", "use_cartesian"}
+            else:
+                defaults, template = addict2dict(default_params(name))
+                if layers is None:
+                    selected[1] = template
+                if params is None or (params and params.keys() <= execution):
+                    selected[2] = defaults
+            _strip_execution(*selected[1:], execution)
+            if family != "recipe":
+                _strip_execution(template, defaults, execution)
+                uses_preset_defaults = _same_setting(selected[1:], [template, defaults])
         definition = sha256(yaml.safe_dump(selected, sort_keys=True).encode()).hexdigest()
     with _construction(105 if init_seed is None else init_seed):
         model = build_model(name, layers, params, verbose=0)

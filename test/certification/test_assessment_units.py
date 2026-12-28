@@ -59,6 +59,98 @@ def test_checkpoint_units_are_visible_and_cannot_flip_a_paired_verdict(tmp_path)
         compare_assessments(full, drift)
 
 
+@pytest.mark.parametrize("placement", ["build_params", "Core"])
+def test_optimizer_switch_cannot_relabel_the_same_fit(tmp_path, placement):
+    import yaml
+    from example.compiler.paired import summarize
+    from enerzyme.models.presets.recipe import _standalone_params, default_layers
+
+    source = EXAMPLES / "first_network.yaml"
+    spec = yaml.safe_load(source.read_text())
+    path = tmp_path / "fit.pt"
+    torch.save(load_model(source, init_seed=7).state_dict(), path)
+
+    def trial(optimize, shift=0.):
+        params = _standalone_params(spec)
+        entry = dict(architecture="recipe", build_params=params)
+        settings = params
+        if placement == "Core":
+            entry["layers"] = default_layers(spec)
+            core, = (layer for layer in entry["layers"] if layer["name"] == "Core")
+            settings = core.setdefault("params", {})
+        settings.update(optimize=optimize, fuse_edges=optimize)
+        return assess(dict(Modelhub=dict(internal_FFs=dict(FF01=entry))), checkpoint=path,
+                      dataset=dict(WATER, E=1000.), energy_shift=shift)
+
+    plain, fast, relabeled = trial(False), trial(True), trial(True, 1000.)
+    assert plain["model"]["program_sha256"] != fast["model"]["program_sha256"]
+    assert plain["model"]["definition_sha256"] == fast["model"]["definition_sha256"]
+    metric = "energy_mae_per_atom"
+    assert compare_assessments(plain, fast)["candidate_minus_baseline"][metric] == pytest.approx(0.)
+    with pytest.raises(ValueError, match="energy-shift"):
+        compare_assessments(plain, relabeled)
+    assert not summarize([("seed", plain, relabeled)], [metric])["summary"]
+    standalone = assess(source, checkpoint=path, dataset=dict(WATER, E=1000.))
+    assert standalone["model"]["definition_sha256"] == fast["model"]["definition_sha256"]
+    with pytest.raises(ValueError, match="energy-shift"):
+        compare_assessments(standalone, relabeled)
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_geometry_order_does_not_relabel_a_checkpoint(tmp_path, external):
+    from copy import deepcopy
+    from enerzyme.models.mp.recipe import load_recipe
+    from enerzyme.models.presets import default_params
+
+    params, layers = default_params("recipe")
+    spec = load_recipe(EXAMPLES.parents[1] / "enerzyme/config/recipes/scalar.yaml")
+    spec.update(schema=2, channels=8, num_rbf=5)
+    if external:
+        spec["window_input"] = "edge_envelope_weight"
+        layers.insert(2, dict(name="EdgeEnvelope"))
+    params.update(recipe=spec, dim_embedding=8, num_rbf=5)
+    first = dict(architecture="recipe", build_params=params, layers=layers)
+    second = deepcopy(first)
+    if external:
+        second["layers"][2] = dict(name="EdgeEnvelopeLayer", params=dict(kind="cosine_multiply_first"))
+    else:
+        second["build_params"]["recipe"]["window_kind"] = "cosine_multiply_first"
+    second["layers"].insert(0, dict(name="DistanceLayer", params=dict(distance_reduction="vector_norm")))
+    path = tmp_path / "fit.pt"
+    torch.save(dict(model=load_model(first, init_seed=7).state_dict(), std=3.), path)
+    a, b = (assess(cfg, checkpoint=path, dataset=WATER, energy_scale=s) for cfg, s in
+            ((first, "std"), (second, 1.)))
+    assert a["model"]["program_sha256"] != b["model"]["program_sha256"]
+    assert a["model"]["definition_sha256"] == b["model"]["definition_sha256"]
+    with pytest.raises(ValueError, match="energy-scale"):
+        compare_assessments(a, b)
+
+
+def test_pairing_requires_consistent_dispatch_on_each_side(tmp_path):
+    import yaml
+    from example.compiler.paired import summarize
+    from enerzyme.models.presets.recipe import _standalone_params
+
+    source = EXAMPLES / "first_network.yaml"
+    spec = yaml.safe_load(source.read_text())
+
+    def trial(seed, calls):
+        path = tmp_path / f"{seed}.pt"
+        torch.save(dict(model=load_model(source, init_seed=seed).state_dict(), seed=seed), path)
+        params = _standalone_params(spec, fuse_layers=dict(algebra=True, expected_calls=calls))
+        entry = dict(architecture="recipe", build_params=params)
+        return assess(dict(Modelhub=dict(internal_FFs=dict(FF01=entry))), checkpoint=path,
+                      dataset=dict(WATER, E=0.))
+
+    a, b, c, d = (trial(seed, calls) for seed in (7, 8) for calls in (1, 2))
+    assert a["model"]["definition_sha256"] == b["model"]["definition_sha256"]
+    assert a["model"]["dispatch_sha256"] != b["model"]["dispatch_sha256"]
+    metrics = ["energy_mae_per_atom"]
+    assert summarize([("a", a, b), ("b", c, d)], metrics)["summary"]
+    mixed = summarize([("a", a, b), ("b", c, c)], metrics)
+    assert not mixed["summary"] and "b.candidate" in mixed["incomplete"]
+
+
 def test_same_checkpoint_keeps_units_across_block_backends(tmp_path):
     from enerzyme.models.presets import default_params
 

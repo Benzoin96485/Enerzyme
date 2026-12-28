@@ -931,9 +931,16 @@ keys. Python also accepts a built model or a dictionary
 such as the result of ``YamlHandler.read_yaml()``. Pass the file itself
 to detect duplicate keys before a dictionary discards them.
 
-Compare ``model.definition_sha256`` for the selected configuration and
-``model.tensors_sha256`` for its tensors. Unrelated training settings
-can change the full file fingerprint. Without data,
+Compare ``model.definition_sha256`` for the selected potential and
+``model.tensors_sha256`` for its tensors. The expanded definition groups
+execution choices such as ``optimize`` or ``fuse_layers`` so switching
+schedules for the same checkpoint cannot change the reporting units.
+The full file hash also covers unrelated training settings.
+Within a pair the execution plans may differ. Across seeds keep each
+side's program, module options and dispatch policy fixed. The paired
+helper checks ``program_sha256``, ``options_sha256`` and, for replay
+or receiver plans, ``dispatch_sha256``. Reassess older reports when
+comparing different configurations. Without data,
 ``comparison.candidate_minus_baseline`` is empty. Use
 ``comparison.total_parameter_change`` for the change in model size,
 counting tied parameters once. Older reports can lack this field.

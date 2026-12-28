@@ -86,7 +86,7 @@ def summarize(pairs, metrics):
                     or _units(ref, metrics) != _units(report, metrics)
                     or any(ref["model"].get(k) != model.get(k) for k in
                            ("architecture", definition, "program_sha256", "options_sha256",
-                            "ff_id", "block_backend", "test_mode", "weights"))):
+                            "dispatch_sha256", "ff_id", "block_backend", "test_mode", "weights"))):
                 problems[f"{key}.{side}"] = "Model definition, weight selection or unit conversion changed."
         left, right = (row[s]["fit"] for s in ("baseline", "candidate"))
         # A shared checkpoint can measure an intervention. Its delta is
