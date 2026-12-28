@@ -361,6 +361,11 @@ Additional heads, ensemble energies, custom force layers and autocast
 retain their original readout behavior. A joint stress request uses
 its own derivative path.
 
+The recipe control in ``bench_replay`` also requests a single
+derivative. Older files without ``recipe_readout`` timed a direct
+model call that could retain activations. Repeat those measurements
+before comparing memory or attributing a difference to replay.
+
 This records a private frozen snapshot. Changing the original weights
 requires a new capture. Keep the species, order, number of atoms, image
 convention and arithmetic settings fixed. Serialize calls on one stream

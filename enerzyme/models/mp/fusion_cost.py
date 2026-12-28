@@ -55,13 +55,18 @@ def force_mode_overrides(model):
 
 
 @contextmanager
-def workload_inputs(model, fields):
+def workload_inputs(model, fields, *, readout=None):
     """Keep input precision and periodic derivatives visible inside the core."""
     # The core can cast an FP64 geometry to the same edge dtype as an
     # ordinary FP32 graph. Capture the inputs before any layer runs.
     ra, cell, offsets = fields.get("Ra"), fields.get("cell"), fields.get("offsets")
     dtype = ra.dtype if torch.is_tensor(ra) else None
     inputs = dict(input_dtype=str(dtype) if dtype is not None else None)
+    if readout is not None:
+        # A terminal derivative can free saved projections during the VJP.
+        # Record the request here, before the core. The consumer can still
+        # decline on seeing a multi-head energy or a changed layer.
+        inputs["force_readout"] = readout[3] if len(readout) == 4 else "custom"
     if overrides := force_mode_overrides(model):
         inputs["force_mode_overrides"] = overrides
     if dtype is not None:

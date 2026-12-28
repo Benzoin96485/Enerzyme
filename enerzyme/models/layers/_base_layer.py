@@ -293,7 +293,7 @@ class BaseFFCore(BaseFFModule):
         plan = None if torch.compiler.is_compiling() else getattr(self, "layer_plan", None)
         if plan is not None and plan.policy is not None:
             from ..mp.fusion_cost import workload_inputs
-            with workload_inputs(self, net_input):
+            with workload_inputs(self, net_input, readout=_readout):
                 return self._execute_layers(net_input, plan, prepared_topology, _readout)
         return self._execute_layers(net_input, plan, prepared_topology, _readout)
 

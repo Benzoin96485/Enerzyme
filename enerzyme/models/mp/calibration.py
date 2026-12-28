@@ -197,7 +197,14 @@ class DisconnectedLoss(ValueError):
 
 def _force_step(net, fields, stress, reduction="mean", *, before_backward=None, targets=None, component=None):
     positions, counts, segment = fields["Ra"].shape, fields.get("N"), fields.get("batch_seg")
-    out = _stress_output(net, fields) if stress else net(fields)
+    if stress:
+        out = _stress_output(net, fields)
+    elif net.training:
+        out = net(fields)
+    else:
+        from ..layers.gradient import observed_force_output
+
+        out = observed_force_output(net, fields)
     energy_force_outputs(out, positions, counts, segment=segment)
     if net.training:
         parts = _loss_terms(out, stress, reduction, targets)

@@ -120,6 +120,35 @@ def test_final_coordinate_derivative_can_release_the_energy_graph(isolated):
     assert torch.isfinite(torch.autograd.grad(ordinary["E"].sum(), model.weights)[0]).all()
 
 
+@pytest.mark.parametrize("kernels", [None, False, True])
+def test_both_md_controls_consume_the_same_terminal_derivative(kernels):
+    from contextlib import nullcontext
+
+    from enerzyme.certification.controls import _pose
+    from enerzyme.diagnostics.harness import force_step
+    from enerzyme.models.mp.calibration import _force_step
+    from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
+
+    model = ScalarPotential().eval().requires_grad_(False)
+    x = torch.ones((1, 3), dtype=torch.double, requires_grad=True)
+    fields = {"Ra": x}
+    with md_inference_kernels(kernels) if kernels is not None else nullcontext():
+        ordinary = model(fields.copy())
+        with patch("enerzyme.models.layers.gradient.grad", wraps=torch.autograd.grad) as grad:
+            result = _force_step(model, fields.copy(), False)
+            force_step(model, fields.copy())
+            _pose(model, fields.copy(), torch.eye(3, dtype=x.dtype), stress=False)
+        assert [call.kwargs["retain_graph"] for call in grad.call_args_list] == [kernels is None] * 3
+        for key in ("E", "Fa"):
+            torch.testing.assert_close(result[key], ordinary[key])
+        assert result["E"].requires_grad == (kernels is None)
+        torch.testing.assert_close(torch.autograd.grad(ordinary["E"].sum(), x)[0], -ordinary["Fa"])
+        # Captured replay can request a single derivative without a kernel context.
+        with patch("enerzyme.models.layers.gradient.grad", wraps=torch.autograd.grad) as grad:
+            force_step(model, fields.copy(), consume=True)
+        assert not grad.call_args.kwargs["retain_graph"]
+
+
 def test_final_coordinate_derivative_preserves_observers_and_training():
     model = ScalarPotential().eval()
     x = torch.linspace(.2, .7, 6, dtype=torch.double).reshape(2, 3).requires_grad_()

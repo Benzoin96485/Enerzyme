@@ -79,9 +79,11 @@ def _run(model, data, fmt, q, autocast_dtype=None):
 
 
 def _evaluate(model, args, q, autocast_dtype=None, *, require_double=False):
+    from ...layers.gradient import observed_force_output
+
     positions = args["Ra"].shape
     with torch.autocast(args["Ra"].device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None):
-        out = model(args)
+        out = observed_force_output(model, args)
     return _aligned(out, positions, q, require_double=require_double)
 
 

@@ -386,11 +386,17 @@ def test_calibration_and_ase_keep_the_same_periodic_force_workload(tmp_path, pbc
     for key in ("Ra", "Za", "idx_i", "idx_j", "offsets", "cell", "pbc"):
         torch.testing.assert_close(sample[key], real[key].reshape_as(sample[key]), rtol=0., atol=0.)
 
-    def run(graph, **settings):
+    from enerzyme.models.layers.gradient import single_force_output
+
+    def run(graph, *, retained=False, **settings):
         policy = FusionPolicy({"format": FORMAT, "algebra": True, "records": [], **settings})
         compile_layers(model, policy=policy)
         with trace_fusions() as events:
-            model(dict(graph, Ra=graph["Ra"].clone().requires_grad_()))
+            fields = dict(graph, Ra=graph["Ra"].clone().requires_grad_())
+            if retained:
+                model(fields)
+            else:
+                single_force_output(model, fields)
         return [e for e in events if e["workload"].get("operations") == ["indexed_cg"]]
 
     with md_inference_kernels():
@@ -407,6 +413,12 @@ def test_calibration_and_ase_keep_the_same_periodic_force_workload(tmp_path, pbc
     compile_layers(model, policy=FusionPolicy(dict(format=FORMAT, algebra=True, records=[row])))
     hit, = measured_pose(True)
     assert hit["selected"] and hit["workload"] == event["workload"]
+    assert event["workload"]["force_readout"] == "single"
+    with md_inference_kernels():
+        kept, = run(sample, retained=True, records=[row])
+    assert kept["target"] == event["target"] and not kept["selected"]
+    assert "force_readout" not in kept["workload"]
+    compile_layers(model, policy=FusionPolicy(dict(format=FORMAT, algebra=True, records=[row])))
     assert not any(e["selected"] for e in measured_pose(False))
     with_derivatives = dict(real, cell=real["cell"].requires_grad_(), offsets=real["offsets"].requires_grad_())
     with md_inference_kernels():

@@ -91,7 +91,7 @@ def _stress_output(model, fields):
     if force is None or torch.is_autocast_enabled(x.device.type):
         out = model(fields)
     else:
-        out = model(fields, _readout=(force, len(model.post_sequence) - 1, joint))
+        out = model(fields, _readout=(force, len(model.post_sequence) - 1, joint, "stress"))
     if stress is None:
         stress = _stress(fields, out, model.training)
     return dict(out, stress=stress)

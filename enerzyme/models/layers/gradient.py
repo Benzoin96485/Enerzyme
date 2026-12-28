@@ -79,7 +79,23 @@ def single_force_output(model, net_input):
         forces = force._coordinate_vjp(energy.sum(), positions, retain_graph=False)
         return dict(data, E=energy.detach(), Fa=forces)
 
-    return model(net_input, _readout=(force, len(model.post_sequence) - 1, finish))
+    return model(net_input, _readout=(force, len(model.post_sequence) - 1, finish, "single"))
+
+
+def observed_force_output(model, fields, *, consume=None):
+    """Match the force request in detached E/F probes, timers and their controls.
+
+    Both sides of an MD kernel comparison request the same one-shot
+    derivative. The kernel switch alone does not change model.forward.
+    Keep member outputs for diagnostics, including ensemble checks.
+    """
+    if consume is None:
+        from ..mp.nn.md_kernels import md_kernel_settings
+
+        consume = md_kernel_settings()["enabled"] is not None
+    if consume:
+        return single_force_output(model, fields)
+    return model(fields)
 
 
 def molecular_dynamics_output(model, net_input, *, mean_forces):
@@ -113,7 +129,7 @@ def molecular_dynamics_output(model, net_input, *, mean_forces):
     def mean(data):
         return force.reduce_mean_force(data, reduce)
 
-    return model(net_input, _readout=(force, len(model.post_sequence) - 2, mean))
+    return model(net_input, _readout=(force, len(model.post_sequence) - 2, mean, "mean"))
 
 
 class ForceLayer(BaseFFLayer):

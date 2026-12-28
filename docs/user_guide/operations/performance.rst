@@ -1705,6 +1705,22 @@ direct model call in its ordinary execution context. The two contexts
 can run different kernels. To calibrate a named potential, supply the
 same Modelhub file and checkpoint that the simulator will use.
 
+For an eligible scalar energy with a final force layer, MD requests
+one derivative, :math:`F=-\partial E/\partial R`. This releases saved
+activations during the backward pass. Direct evaluation can retain
+them for a second derivative of the energy. Time both MD kernel settings
+with the same readout. The difference in peak memory between these two
+readouts can exceed the entire scratch budget of a candidate.
+
+The measured workload records the requested terminal path in
+``force_readout``. Ordinary calls omit the key. Recalibrate earlier
+MD profiles to cover ``single``. A calculation with stress, a reduced
+ensemble or a local center selection has a different request. A hook
+can prevent the optimization, and the terminal layer may still find an
+extra head or autocast input and retain the graph. Check the application
+itself when using those options. Assessment preserves per-member outputs
+where available and does not time an ASE ensemble reduction.
+
 .. code-block:: bash
 
    enerzyme calibrate --config model.yaml --ff FF01 --checkpoint weights.pt \

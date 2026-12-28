@@ -233,7 +233,7 @@ def local_energy_forces(model, batch, *, tile_edges):
         # the mixed derivatives only when replaying this tile in backward.
         keep = torch.is_grad_enabled()
         with torch.enable_grad():
-            values = model(fields, _readout=(reduce, readout_position, select))
+            values = model(fields, _readout=(reduce, readout_position, select, "local"))
             x = fields["Ra"]
             # Single-head native addition sends a unit adjoint to every
             # atomic term. Isolated atoms may have only a frozen baseline.

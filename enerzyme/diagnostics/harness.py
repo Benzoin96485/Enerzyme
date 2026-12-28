@@ -177,9 +177,12 @@ def measure_energy_forces(model, batch, training, repeats):
     return measure_steps(lambda: force_step(model, batch), batch["Ra"].device, repeats)
 
 
-def force_step(model, batch):
+def force_step(model, batch, *, consume=None):
+    from ..models.layers.gradient import observed_force_output
+
     model.zero_grad(set_to_none=True)
-    out = model({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
+    fields = {**batch, "Ra": batch["Ra"].detach().requires_grad_()}
+    out = observed_force_output(model, fields, consume=consume)
     if model.training:
         (out["E"].square().mean() + out["Fa"].square().mean()).backward()
     return out["E"].detach(), out["Fa"].detach()

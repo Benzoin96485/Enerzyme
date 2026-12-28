@@ -50,7 +50,7 @@ def measure(name, args, data):
         digests.update(tensor_digest((k, v) for k, v in batch.items() if torch.is_tensor(v)).encode())
     counts = [len(g["idx_i"]) for g in batches]
     capacity = args.capacity or math.ceil(1.125 * counts[0] / 32) * 32
-    routes = {"recipe": lambda k: force_step(model, batches[k])}
+    routes = {"recipe": lambda k: force_step(model, batches[k], consume=True)}
     if ref is not None:
         upstream = [_runner(name, "upstream", ref, models, g)[0] for g in batches]
         routes["upstream"] = lambda k: upstream[k]()
@@ -109,7 +109,7 @@ def measure(name, args, data):
             row.update(hits=plans[key].hits, misses=plans[key].misses)
         if key != "recipe":
             row["vs_recipe"] = worst[key]
-    return dict(model=name, dtype=args.dtype, tensors_sha256=model_digest(model), inputs=digests.hexdigest(),
+    return dict(model=name, dtype=args.dtype, recipe_readout="single", tensors_sha256=model_digest(model), inputs=digests.hexdigest(),
                 target=numerical_target(torch.device("cuda")), cutoff=cutoff, skin=args.skin, edges=counts,
                 capacity=capacity, frames=len(batches), repeats=args.repeats, build_ms=build_ms, routes=rows)
 
