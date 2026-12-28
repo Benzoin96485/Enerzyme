@@ -633,8 +633,10 @@ def test_program_distinguishes_distance_formulas_with_equal_parameter_shapes():
     assert program_signature(base.train()) == program_signature(net("SchNet").eval())
 
 
-@pytest.mark.parametrize("backend", ["native", "recipe"])
-def test_cpu_projection_profiles_separate_radial_tails_without_changing_the_graph(monkeypatch, backend):
+@pytest.mark.parametrize("backend, rule", [
+    ("native", "radial_projection"), ("recipe", "radial_projection"), ("recipe", "reciprocal_projection"),
+])
+def test_cpu_projection_profiles_separate_radial_tails_without_changing_the_graph(monkeypatch, backend, rule):
     from enerzyme.models.mp.recipe import basis_linear
     from enerzyme.models.schnet import DEFAULT_BUILD_PARAMS as params, DEFAULT_LAYER_PARAMS as layers
 
@@ -643,13 +645,16 @@ def test_cpu_projection_profiles_separate_radial_tails_without_changing_the_grap
     model = build("schnet", layers[:4] + layers[-2:], dict(params, num_rbf=15, block_backend=backend)).float().eval()
     data = batch(2)
     frames = [dict(data, Ra=torch.tensor([[0., 0., 0.], [d, 0., 0.]], dtype=torch.float32)) for d in (4.8, 4.)]
-    compile_layers(model, policy=FusionPolicy())
+    algebra = rule == "reciprocal_projection"
+    compile_layers(model, policy=FusionPolicy(algebra=algebra))
+
+    def install(row, **opts):
+        evidence = dict(profile(row), algebra=algebra)
+        compile_layers(model, policy=FusionPolicy(evidence, expected_calls=100, **opts))
 
     def observe(frame):
         result, calls = step(model, frame)
-        radial = [e for e in calls if e["workload"]["rule"] == "radial_projection"
-                  or "radial_projection" in e["workload"].get("operations", ())]
-        return result, radial[0]
+        return result, next(e for e in calls if rule in e["workload"].get("operations", [e["workload"]["rule"]]))
 
     baselines, rows = zip(*(observe(frame) for frame in frames))
     a, b = rows
@@ -658,7 +663,7 @@ def test_cpu_projection_profiles_separate_radial_tails_without_changing_the_grap
     assert a["workload"] == dict(b["workload"], basis_subnormal=True)
 
     for fit in (a, b):
-        compile_layers(model, policy=FusionPolicy(profile(record(fit)), expected_calls=100))
+        install(record(fit))
         for frame, baseline, row in zip(frames, baselines, rows, strict=True):
             actual, trial = observe(frame)
             assert trial["selected"] == (row is fit)
@@ -667,11 +672,49 @@ def test_cpu_projection_profiles_separate_radial_tails_without_changing_the_grap
     # Old profiles lacking this observation cannot establish a match.
     legacy = deepcopy(record(a))
     del legacy["workload"]["basis_subnormal"]
-    compile_layers(model, policy=FusionPolicy(profile(legacy), expected_calls=100))
+    install(legacy)
     assert not observe(frames[0])[1]["selected"]
-    compile_layers(model, policy=FusionPolicy(profile(record(a)), expected_calls=100, workspace_bytes=1))
+    install(record(a), workspace_bytes=1)
     monkeypatch.setattr(basis_linear, "_scale_range", lambda *a, **k: pytest.fail("over-budget range scan"))
     assert observe(frames[0])[1]["reason"] == "workspace budget"
+
+
+def test_grouped_projection_profiles_check_each_distinct_basis(monkeypatch):
+    from enerzyme.models.mp.recipe import basis_linear
+    from enerzyme.models.presets import default_params
+
+    params, layers = default_params("mattersim")
+    model = build("mattersim", layers, dict(params, dim_embedding=8, block_backend="recipe")).float().train()
+    compile_layers(model, policy=FusionPolicy())
+    assert model.layer_plan.projection_fields == ("rbf", "graphormer_rbf")
+    data = dict(batch(3), Za=torch.tensor([3, 9, 3]))
+    scan = basis_linear._scale_range
+    widths = []
+
+    def count(x, *, down):
+        widths.append(x.shape[1])
+        return scan(x, down=down)
+
+    monkeypatch.setattr(basis_linear, "_scale_range", count)
+
+    def observe(distance):
+        ra = torch.tensor([[0., 0., 0.], [distance, 0., 0.], [1., 1., 0.]], dtype=torch.float32)
+        widths.clear()
+        result, calls = step(model, dict(data, Ra=ra))
+        assert sorted(widths) == [9, 16]
+        return result, next(e for e in calls if e["workload"].get("operations") == ["radial_projection"])
+
+    # Only the attention basis changes class. A record of the primary
+    # Bessel basis alone would match both geometries.
+    a, fit = observe(4.8)
+    b, other = observe(4.2)
+    assert fit["workload"]["basis_subnormal"] == {"rbf": False, "graphormer_rbf": True}
+    assert other["workload"] == dict(fit["workload"], basis_subnormal={"rbf": False, "graphormer_rbf": False})
+    compile_layers(model, policy=FusionPolicy(profile(record(fit)), expected_calls=100))
+    for distance, baseline, expected in [(4.8, a, True), (4.2, b, False)]:
+        result, event = observe(distance)
+        assert event["selected"] is expected
+        torch.testing.assert_close(result, baseline)
 
 
 def test_projection_profile_roundtrip_and_runtime_rejections(tmp_path, monkeypatch):

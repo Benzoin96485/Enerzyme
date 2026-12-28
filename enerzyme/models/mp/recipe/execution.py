@@ -598,7 +598,7 @@ class RecipeSearch:
             and all(s["layout"] is None for s in binding["stages"].values())
         )
         wide_steps = getattr(model, "_precision_steps", None)
-        probe = None
+        probes = {}
         for c in candidates:
             key = c.key
             # Canonicalize dormant stages first. An unmeasured equivalent
@@ -608,13 +608,13 @@ class RecipeSearch:
             scratch = 0
             ops = key["operations"]
             if ("cpu_basis_linear" in ops or "cpu_basis_layout" in ops
-                    or x.device.type == "cpu" and "radial_projection" in ops):
-                from .basis_linear import basis_probe
+                    or x.device.type == "cpu" and c.grouped):
+                from ..fusion import projection_probe
 
-                # All projections read the same rows. The presence of tiny
-                # tails is part of the cost key, never a reason to force a win.
-                if probe is None:
-                    probe = basis_probe(x, policy.workspace_bytes)
+                # CPU basis rewrites operate on rbf alone. A grouped graph
+                # may additionally pack projections of other basis fields.
+                fields = model.layer_plan.projection_fields if c.grouped else ("rbf",)
+                probe = projection_probe(ctx, fields, policy.workspace_bytes, probes)
                 if probe is None:
                     continue
                 # Keep a budget rejection visible even when the scan itself

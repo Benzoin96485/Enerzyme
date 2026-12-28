@@ -1355,6 +1355,13 @@ Fit each on its own inputs and include fallback costs. The scan shares
 the workspace limit and runs outside the contraction. It leaves the
 basis values and the floating-point environment unchanged.
 
+A grouped recipe records a separate range per input when it projects
+multiple bases. In MatterSim the Bessel basis can stay in the same
+range while the attention basis changes. Both must match. Repeated
+reads of a field share one scan, including when comparing the full
+and reciprocal projections. The peak scratch for these scans is the
+largest single scan.
+
 Refit profiles made before this check. A missing range observation
 cannot stand in for a measured absence of subnormals. The program
 identity also includes non-tensor distance basis settings so that

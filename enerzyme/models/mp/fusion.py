@@ -156,6 +156,26 @@ def _basis_input(ctx, source):
     return ctx.rbf if source == "rbf" else ctx.inputs.get(source)
 
 
+def projection_probe(ctx, fields, budget, probes):
+    """Record the CPU range of each packed basis once per selection."""
+    from .recipe.basis_linear import basis_probe
+
+    classes = {}
+    scratch = 0
+    for source in fields:
+        if source not in probes:
+            x = _basis_input(ctx, source)
+            probes[source] = basis_probe(x, budget) if x is not None else None
+        if probes[source] is None:
+            return None
+        classes[source], size = probes[source]
+        # The scan releases its scratch before the next field or contraction.
+        scratch = max(scratch, size)
+    if not classes:
+        return None
+    return (classes["rbf"] if classes.keys() == {"rbf"} else classes), scratch
+
+
 def _projection_barrier(*roots):
     """A callback before a later affine read can change its live parameters."""
     # can_inline(model) already checked global hooks. Walk the live children
