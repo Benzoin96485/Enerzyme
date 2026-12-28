@@ -28,7 +28,9 @@ _INPUT, _OUTPUT, _WEIGHT = range(3)
 def _scale_range(t, *, down):
     """Require a subnormal to lift, but only zeros or normals after shrinking."""
     f = torch.finfo(t.dtype)
-    values = t.abs()
+    # aminmax may otherwise materialize a second full copy for a
+    # transposed layout. A lazy negative view can do the same in abs().
+    values = t.abs() if t.is_contiguous() and not t.is_neg() else t.clone(memory_format=torch.contiguous_format).abs_()
     low, high = map(float, torch.aminmax(values))
     if not high <= (f.max if down else f.max * f.eps):
         return False
@@ -111,6 +113,21 @@ class _Affine(torch.autograd.Function):
         return derivative(0), derivative(1), None, grad.sum(0) if ctx.needs_input_grad[3] else None
 
 
+class _CheckWeight(torch.autograd.Function):
+    """Keep the native version check when an input gradient needs the live weight."""
+
+    @staticmethod
+    def forward(ctx, result, weight):
+        ctx.save_for_backward(weight)
+        return result
+
+    @staticmethod
+    def backward(ctx, grad):
+        # Unpacking also honors saved tensor hooks and mutation contexts.
+        _ = ctx.saved_tensors
+        return grad, None
+
+
 def _project(layer, x, cache, source, *, budget, packed=None):
     if (not plain_affine(layer) or not can_inline(layer) or x.device.type != "cpu"
             or x.dtype not in (torch.float32, torch.float64) or x.ndim != 2 or not x.numel()
@@ -129,7 +146,13 @@ def _project(layer, x, cache, source, *, budget, packed=None):
         # together in Execution.fixed, even when a block is shared.
         if tuple(layer.weight.shape) != packed or not layer.weight.requires_grad:
             decline_product()
-        return F.linear(x, layer.weight.T.contiguous().T, layer.bias)
+        y = F.linear(x, layer.weight.T.contiguous().T, layer.bias)
+        # mm saves the copy, which can hide a parameter update between
+        # forward and backward. Check the original without creating a
+        # second derivative path from the output to that parameter.
+        if torch.is_grad_enabled() and x.requires_grad:
+            return _CheckWeight.apply(y, layer.weight.detach())
+        return y
     # One site at a time. The saved tensors are always the original inputs.
     # The input round trip, then both shifted operands. Include the extrema.
     other = layer.weight.numel()

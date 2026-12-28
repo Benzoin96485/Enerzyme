@@ -361,8 +361,12 @@ order can matter even if the forward times are identical.
 Both candidates keep the stored weights and bias. The checks in
 :file:`test/compiler/test_basis_linear.py` cover scaling at the exponent
 boundaries, mixed derivatives, repeated weights and the workspace limit.
-Reduction order can still change. Compare the full step with an ordinary
-repeat and a wider reference. See :ref:`basis-recipe-calibration`.
+The packed layout checks the original weight version when computing
+input gradients. Run a fresh forward after each optimizer step.
+The scaling guard covers operand range. At extreme cancellation,
+different reduction orders can still overflow even when the ordinary
+path stays finite. Compare the full step with an ordinary repeat and a
+wider reference. See :ref:`basis-recipe-calibration`.
 
 .. _vector-recipe-plans:
 

@@ -189,6 +189,41 @@ def test_layout_native_selective_and_mixed_gradients(bias):
         affine._project(layer, x, None, "rbf", packed=(4, 10), budget=320)
 
 
+@pytest.mark.parametrize("input_grad,target", [(True, "x"), (True, "w"), (False, "w")])
+def test_layout_preserves_inplace_version_check(input_grad, target):
+    layer = nn.Linear(5, 8)
+    x = torch.randn(4, 5, requires_grad=input_grad)
+    w = layer.weight
+    expected = layer(x)
+    actual = affine._project(layer, x, None, "rbf", packed=(8, 5), budget=160)
+    with torch.no_grad():
+        w.add_(1)
+    if input_grad:
+        for result in (expected, actual):
+            with pytest.raises(RuntimeError, match="modified by an inplace operation"):
+                grad(result.sum(), w if target == "w" else x)
+    else:
+        torch.testing.assert_close(grad(actual.sum(), w), grad(expected.sum(), w))
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_one_contiguous_range_buffer(monkeypatch, dtype):
+    original = torch.aminmax
+    seen = []
+
+    def probe(t):
+        assert t.is_contiguous() and not t.is_neg()
+        seen.append(t.shape)
+        return original(t)
+
+    x = torch.tensor([[0., torch.finfo(dtype).tiny / 2], [-1., 1.]], dtype=dtype)
+    monkeypatch.setattr(torch, "aminmax", probe)
+    expected = bool(x[0, 1] != 0)
+    for t in (x.T, torch.complex(torch.zeros_like(x), -x).conj().imag, x[:1].expand_as(x)):
+        assert affine._scale_range(t, down=False) == expected
+    assert len(seen) == 3
+
+
 def test_replay_requires_a_complete_measurement_and_live_budget(monkeypatch):
     spec = recipe("scalar")
     spec["blocks"]["other"] = deepcopy(spec["blocks"]["filter"])
