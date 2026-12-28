@@ -242,12 +242,11 @@ def check(architecture, dtype, atol, rtol, device, *, e3nn_codegen=None, match_r
         model.load_state_dict(weights, strict=True)
 
     from torch._inductor import config
+    from enerzyme.models.layers.compiled_grad import cpu_scatter_risk, force_backend_for
+
     if backend == "auto":
-        key = "_force_training_backends" if mode == "training" else "_force_inference_backends"
-        backends = getattr(model, key, {})
-        backend = backends.get((device.type, dtype), "inductor")
+        backend = force_backend_for(model, device.type, dtype, training=mode == "training") or "inductor"
     recorder = GraphRecorder(lookup_backend(backend))
-    from enerzyme.models.layers.compiled_grad import cpu_scatter_risk
 
     options = {"fallback_random": True} if match_rng else {}
     if backend == "inductor" and device.type == "cpu" and cpu_scatter_risk():

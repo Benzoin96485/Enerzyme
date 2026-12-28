@@ -106,16 +106,23 @@ def inductor_force_device(core, inputs, *, devices=("cpu",), include_eval=False,
     return None
 
 
+def _force_backends(core, training):
+    return getattr(core, "_force_training_backends" if training else "_force_inference_backends", {})
+
+
+def force_backend_for(core, device, dtype, *, training):
+    """Backend for a joint force graph. Split inference keeps its original compiler."""
+    if not training and not getattr(core, f"_joint_{device}_force_inference", False):
+        return None
+    return _force_backends(core, training).get((device, dtype))
+
+
 def force_backend(core, inputs):
     """Select a backend only for an active force head on a supported device."""
-    key = "_force_training_backends" if core.training else "_force_inference_backends"
-    backends = getattr(core, key, None)
-    if backends:
+    if _force_backends(core, core.training):
         coords = _force_coordinates(core, inputs, ("cpu", "cuda"), not core.training, None)
         if coords is not None:
-            if not core.training and not getattr(core, f"_joint_{coords.device.type}_force_inference", False):
-                return None
-            return backends.get((coords.device.type, coords.dtype))
+            return force_backend_for(core, coords.device.type, coords.dtype, training=core.training)
     return None
 
 
@@ -328,15 +335,23 @@ def float64_cuda_reduction_scope(core, inputs):
     return scope
 
 
+def supports_force_options(options):
+    """Can the compiler scope these settings over both forward and backward?"""
+    from torch._functorch import config as autograd_config
+    from torch._inductor import config
+
+    return (all(hasattr(config.cpp if key.startswith("cpp.") else config, key.removeprefix("cpp."))
+                for key in options)
+            and hasattr(autograd_config, "force_non_lazy_backward_lowering"))
+
+
 @torch.compiler.disable(recursive=False)
 def compiled_forces_with_options(core, inputs, device, options):
     """Lower the forward and backward under the preset’s device-specific kernel options."""
     from torch._functorch import config as autograd_config
     from torch._inductor import config
 
-    if not (all(hasattr(config.cpp if key.startswith("cpp.") else config,
-                        key.removeprefix("cpp.")) for key in options)
-            and hasattr(autograd_config, "force_non_lazy_backward_lowering")):
+    if not supports_force_options(options):
         return native_forces(core, inputs)
     # Training's weight backward happens after this scope. During inference
     # the Force layer runs its retained backward here. Let AOT lower that
