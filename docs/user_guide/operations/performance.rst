@@ -1413,6 +1413,23 @@ The controls use eager CUDA and an available Triton installation.
   A trial that exceeded the workspace limit during force differentiation
   cannot justify a timing claim for the requested kernel.
 
+**Is a larger plan worth its extra workspace?** Check
+``independent_test.added_operations`` for either named or custom recipes.
+A row compares a selected graph to an eligible graph with one fewer
+operation, a strict subset of sites and less planned workspace. Both
+graphs must transfer between the same two measured edge counts. This
+check excludes node and triplet transfers.
+
+Read ``rounds`` for the median times at each endpoint during fitting
+and confirmation. ``wins`` counts strict improvements over the smaller
+graph out of four. The test frames in ``trials`` identify where the
+larger graph was selected. Their times never enter this comparison.
+An empty list means no qualifying comparison was available.
+
+If the larger graph ties or loses any round, measure both on fresh
+frames. Even four wins can miss a slowdown inside the interval. The
+diagnostic leaves selection, numerical vetoes and payback unchanged.
+
 Both rules can now differentiate a force loss without rebuilding the
 whole edge expression. Refit profiles that used the earlier pullbacks.
 The local estimates count copies for strided gradients and lazy negative

@@ -232,6 +232,7 @@ def test_search_payback_includes_fallback_and_excludes_holdout(tmp_path, monkeyp
     assert report["calibration_seconds"] == .025
     assert len(report["execution_tensors_sha256"]) == 64
     assert test["with_choices"] == 2 and test["faster_batches"] == 1
+    assert test["added_operations"] == []
     total = test["calibration_payback"]
     assert report["precision"]["schnet"]["search_seconds"] == .001
     measured = FusionPolicy(report, expected_calls=5)
@@ -249,6 +250,39 @@ def test_search_payback_includes_fallback_and_excludes_holdout(tmp_path, monkeyp
         assert total["break_even_calls"] == 13
         assert total["speedup_at_expected_calls"] == pytest.approx(15 / 18)
         assert total["net_seconds_at_expected_calls"] == pytest.approx(-.015)
+
+
+def test_added_operation_uses_confirmed_endpoints_without_reselecting_on_test_times():
+    def choice(large):
+        return dict(rule="recipe_contractions", graph_id="large" if large else "small", selected=large,
+                    source_edges=[10, 20], reason="between measured edge counts" if large else "another variant saves more")
+
+    def record(edges, large):
+        workload = dict(rule="recipe_contractions", graph_id=choice(large)["graph_id"], shape=[edges, 8],
+                        operations=["A", "B"] if large else ["A"], sites=["a:A", "b:B"] if large else ["a:A"])
+        return dict(workload=workload, verified=True, target="cpu", edge_kernel=True,
+                    workspace_bytes=edges * (1 + large), candidate_ms=[2, 1, 99] if large else [3, 4, 3],
+                    confirmation=dict(candidate_ms=[1 if large else 2] * 3))
+
+    rows = [record(n, large) for n in (10, 20) for large in (True, False)]
+    trial = dict(verified=True, choices=[choice(True), choice(False)])
+    tests = {12: dict(trial, auto_ms=100.), "y": dict(trial, auto_ms=.1), "z": dict(trial, verified=False)}
+    compare = calibration._added_operations
+    original = json.dumps([rows, tests])
+    pair, = compare(rows, tests)
+    assert (pair["operation"], pair["wins"], pair["trials"]) == ("B", 4, ["12", "y"])
+    assert pair["rounds"][0] == dict(edges=10, phase="fit", extra_workspace_bytes=10, selected_ms=2, smaller_ms=3)
+    assert json.dumps([rows, tests]) == original
+    rows[-1]["confirmation"]["candidate_ms"] = [1, 1, 1]
+    assert compare(rows, tests)[0]["wins"] == 3  # a tie is inconclusive
+    assert not compare(rows[:-1], tests) and not compare(rows + rows[-1:], tests)
+    for change in (dict(verified=False), dict(workspace_bytes=40), dict(edge_kernel=False),
+                   dict(confirmation=None), dict(target="other"), dict(workload=dict(rows[-1]["workload"], sites=["c:A"]))):
+        assert not compare([*rows[:-1], dict(rows[-1], **change)], tests)
+    for change in (dict(reason="no consistent saving"), dict(source_edges=[10]), dict(source_edges=[10, 21]),
+                   dict(node_local=True), dict(source_triplets=[20, 40])):
+        trial["choices"][1] = dict(choice(False), **change)
+        assert not compare(rows, tests)
 
 
 def test_no_payback_from_unverified_fallback_or_slower_batches():

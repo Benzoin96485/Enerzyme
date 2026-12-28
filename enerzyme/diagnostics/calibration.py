@@ -337,6 +337,63 @@ def _guard_replay(records, trials):
     return failed
 
 
+def _added_operations(records, trials):
+    """Compare admitted nested graphs using fit data only. Never change the winner."""
+    pairs = {}
+    for label, trial in trials.items():
+        if not trial["verified"]:
+            continue
+        choices = [e for e in trial["choices"] if e["rule"] == "recipe_contractions"
+                   and not e.get("node_local") and not e.get("source_triplets")
+                   and len(e.get("source_edges") or ()) == 2]
+        for winner in choices:
+            if not winner["selected"]:
+                continue
+            for other in choices:
+                if (other["selected"] or other["reason"] != "another variant saves more"
+                        or other["source_edges"] != winner["source_edges"]):
+                    continue
+                key = winner["graph_id"], other["graph_id"], tuple(winner["source_edges"])
+                pairs.setdefault(key, []).append(str(label))
+    if not pairs:
+        return []
+
+    rows = {}
+    for row in records:
+        w = row["workload"]
+        if w["rule"] == "recipe_contractions":
+            key = w["graph_id"], w["shape"][0]
+            rows[key] = None if key in rows else row
+    result = []
+    for (graph, smaller, edges), labels in pairs.items():
+        rounds = []
+        operation = None
+        for n in edges:
+            a, b = (rows.get((g, n)) for g in (graph, smaller))
+            if not all(r and r["verified"] and r.get("edge_kernel") and r.get("confirmation") for r in (a, b)):
+                break
+            x, y = a["workload"], b["workload"]
+            extra = Counter(x["operations"]) - Counter(y["operations"])
+            delta = a["workspace_bytes"] - b["workspace_bytes"]
+            if operation is None:
+                operation = next(iter(extra), None)
+            if (delta <= 0 or a["target"] != b["target"] or extra != {operation: 1}
+                    or len(x["operations"]) != len(y["operations"]) + 1
+                    or not Counter(y["sites"]) < Counter(x["sites"])
+                    or any(w.get("radial_rows", "edges") != "edges" for w in (x, y))
+                    or any(x.get(k) != y.get(k) for k in x.keys() | y.keys()
+                           if k not in {"graph_id", "operations", "sites", "radial_rows"})):
+                break
+            for phase, left, right in (("fit", a, b), ("confirmation", a["confirmation"], b["confirmation"])):
+                rounds.append(dict(edges=n, phase=phase, extra_workspace_bytes=delta,
+                                   selected_ms=median(left["candidate_ms"]), smaller_ms=median(right["candidate_ms"])))
+        else:
+            wins = sum(r["selected_ms"] < r["smaller_ms"] for r in rounds)
+            result.append(dict(operation=operation, graph_id=graph, smaller_graph_id=smaller,
+                               trials=labels, wins=wins, rounds=rounds))
+    return result
+
+
 def _test_profile(model, report, args, dtype, targets, options, budget, graph_hashes):
     """Reload after vetoes. Never select a runner-up or refit on the test set."""
     policy = FusionPolicy(report, expected_calls=args.expected_calls, workspace_bytes=budget)
@@ -351,7 +408,8 @@ def _test_profile(model, report, args, dtype, targets, options, budget, graph_ha
     return dict(status="fail" if failed else "pass", failed=failed, settings=policy.replay_settings(),
                 active=sum(map(bool, selected)), active_by_rule=active_by_rule, batches=len(trials),
                 with_choices=considered, faster_batches=sum(r > 1. for r in ratios),
-                baseline=baseline, median_speedup=median(ratios), trials=trials)
+                baseline=baseline, median_speedup=median(ratios), trials=trials,
+                added_operations=_added_operations(report["records"], trials))
 
 
 def _search_clock(device):
@@ -827,6 +885,10 @@ def _run(parser, args):
             print(name, "test replay", test["status"], "failed", test["failed"], "active", test["active"],
                   "of", test["batches"], "with choices", test["with_choices"],
                   "faster", test["faster_batches"], "median warm ratio vs", test["baseline"], test["median_speedup"])
+            for pair in test["added_operations"]:
+                if pair["wins"] < len(pair["rounds"]):
+                    print(name, "check added", pair["operation"], "on", ", ".join(pair["trials"]),
+                          "faster than the smaller plan in", pair["wins"], "of", len(pair["rounds"]), "fit rounds")
         del model
     if graph_hashes is not None:
         exact = _split_matches(args, {i: pair[0] for i, pair in graph_hashes.items()})

@@ -306,6 +306,30 @@ won the incremental comparison. Of nine ViSNet selections, five lost
 and four were inconclusive. Two candidates can both beat the fallback
 even if the more expensive edit adds nothing.
 
+We then fixed this check before changing the weights and frames. For
+a selected plan, look for a second eligible plan on a strict subset of
+its sites with one fewer operation and less workspace. Compare their
+median wall times at the two fitted edge counts, in both the fit and
+confirmation rounds. Flag the addition if it ties or loses any round.
+
+We initialized both published models with seed 612, transferred the
+weights and tested three new frames each of the 148-atom catcher and
+370-atom nanotube. We kept the two stacks, frozen and training requests,
+512 MiB and the same two-clock controls. All 48 comparisons passed the
+numerical checks. The forced projection won all 24 ET comparisons,
+lost 15 of 24 on ViSNet and was inconclusive on the other nine.
+
+| Automatic projection | Selected | Eligible smaller plan | Flagged | Slower among flagged |
+| --- | ---: | ---: | ---: | ---: |
+| ET | 18 | 9 | 0 | — |
+| ViSNet | 9 | 9 | 6 | 6 |
+
+One ViSNet plan won all four rounds and still lost on one test frame.
+Three frames share each calibration, so six flagged frames cover only
+two fitted plans. Inspect `independent_test.added_operations` in a
+calibration report. It recommends a comparison without replacing the
+measured selection or attributing a saving to a plan that never ran.
+
 ### Does the projection transfer to CPU?
 
 We used the same mapped initialization (seed 123) on one Xeon Platinum
@@ -324,8 +348,9 @@ mean squared forces with zero labels.
 | Radial packing with node packing already enabled | ET | 0.867–0.976 | 1.201–1.225 |
 | Radial packing with node packing already enabled | ViSNet | 0.969–1.002 | 1.001–1.010 |
 
-The ranges cover two timing rounds per size and stack. A ratio above
-one favors adding the projection. All 24 numerical controls passed
+The ranges cover two 12-row timing cycles on aspirin and one each on
+catcher and HcgC per stack. A ratio above one favors adding the
+projection. All 24 numerical controls passed
 against upstream, including all 110 ET or 207 ViSNet parameter tensors
 when training. Against the publisher, the fully packed ViSNet training
 step ran at 1.299–1.374×. Adding the radial projection alone gave no
