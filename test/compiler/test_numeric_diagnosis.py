@@ -9,6 +9,7 @@ import torch
 from enerzyme.models.mp.recipe import load_recipe
 from enerzyme.diagnostics.harness import make_batch, random_molecules
 from enerzyme.diagnostics.numerics import _select, compare, conditioning, diagnose
+from ..helpers import perturb_output
 from ..recipes.test_recipe import HERE, full_model
 
 
@@ -329,10 +330,11 @@ def test_supervised_diagnosis_replays_the_calibration_control(tmp_path, static):
 def test_conditioning_cannot_widen_a_rounded_response(channel_mixing, field):
     model, batch = channel_mixing
 
-    def round_output(module, args, result):
+    def round_output(data, result):
         return dict(result, **{field: result[field].float()})
 
-    with model.register_forward_hook(round_output), pytest.raises(ValueError, match="requires FP64"):
+    perturb_output(model, round_output)
+    with pytest.raises(ValueError, match="requires FP64"):
         conditioning(model.eval(), batch)
 
 
