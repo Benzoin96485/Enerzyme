@@ -61,6 +61,9 @@ def test_lost_last_neighbor_branch_preserves_confirmed_work_and_reports_unresolv
     assert any(m["operation"] == "window" and not m["changed"] for m in fine["masks"])
     assert any(m["operation"] == "where" and m["rows"] == [3, 3] and not m["changed"] for m in fine["masks"])
     assert data["resolution"]["unresolved"] == data["resolution"]["confirmed"] == 1
+    restored = data["worst_work"]["resolution"]["replay"]
+    assert restored["eps"] == fine["eps"] and restored["calls"]
+    assert restored["jump"] - fine["jump"] == pytest.approx(coarse["jump"], rel=1.e-6)
     assert data["net_jump"] is None
     assert all(torch.equal(value, original[key]) for key, value in model.state_dict().items())
     assert not any(m._forward_pre_hooks for m in model.modules())
@@ -128,6 +131,58 @@ def test_numerical_window_loss_alone_does_not_confirm_a_jump():
     assert data["resolution"]["unresolved"] == 1
     assert data["resolution"]["confirmed"] == 0
     assert data["resolution"]["max_jump"] == abs(fine["jump"])
+
+
+def _steep_selector(conditional, bias=0., *, seed=9):
+    spec = _weighted_recipe(["scaled", "scale", "window", 3.e15], ["weight", "tanh", "scaled"])
+    block = spec["blocks"]["pass"]
+    block["ops"] += [
+        ["s", "sum_receiver", "window"], ["s2", "mul", "s", "s"],
+        ["corr", "mul", "s2", "x"], ["plus", "add", "next", "corr"],
+    ]
+    if conditional:
+        if bias:
+            block["ops"] += [["bias", "scale", "x", bias], ["other", "add", "next", "bias"]]
+        block["ops"] += [
+            ["n", "scale", "s", -1.], ["selected", "where_lt", "n", "plus", "other" if bias else "next", 0.],
+        ]
+    block["returns"] = [block["ops"][-1][0]]
+    return load_model(spec, init_seed=seed, dtype=torch.float64).eval()
+
+
+@pytest.mark.parametrize("seed,status", [(9, "review"), (1, "fail")])
+def test_equivalent_steep_signals_keep_the_same_verdict(tmp_path, seed, status):
+    # s >= 0. At s=0, x*s**2 and its first derivative vanish, so the
+    # two implementations agree even when their observed selectors differ.
+    path = tmp_path / "frames.npz"
+    np.savez(path, R=_frames(1.e-3), z=[8, 6, 1])
+    limits = {"contact_work": 1.e-3, "contact_unresolved": 0}
+    reports = [assess(_steep_selector(flag, seed=seed), trajectory=path, limits=limits) for flag in (False, True)]
+    plain, conditional = (r["contacts"]["worst_work"] for r in reports)
+    assert reports[0]["status"] == reports[1]["status"] == status
+    for a, b in zip([*plain["probes"], plain["recheck"]], [*conditional["probes"], conditional["recheck"]]):
+        assert a["jump"] == b["jump"] and a["max_dF"] == b["max_dF"]
+    coarse, fine = conditional["probes"]
+    assert abs(coarse["jump"]) > limits["contact_work"]
+    assert (abs(fine["jump"]) > limits["contact_work"]) == (status == "fail")
+    replay = conditional["resolution"]["replay"]
+    assert replay["eps"] == fine["eps"] and replay["jump"] == fine["jump"]
+    assert all(r["metrics"]["contact_work"] == abs(fine["jump"]) for r in reports)
+    assert all(r["contacts"]["resolution"]["confirmed"] == 0 for r in reports)
+
+
+def test_tiny_real_jump_cannot_confirm_an_unrelated_smooth_plateau():
+    # This switch really is discontinuous. Its contribution is much too
+    # small to explain the large finite-step work of the tanh path.
+    data = calibrate_continuity(_steep_selector(True, 1.e-5), _frames(1.e-3),
+                                atomic_numbers=[8, 6, 1], energy_tolerance=1.e-3)["calibration"]
+    event, = data["measurements"]
+    coarse, fine = event["probes"]
+    effect = event["resolution"]["replay"]["jump"] - fine["jump"]
+    assert 1.e-9 < abs(effect) < 1.e-3 < abs(coarse["jump"])
+    assert data["resolution"]["max_jump"] == abs(fine["jump"])
+    assert data["resolution"]["unresolved"] == 1
+    assert data["resolution"]["confirmed"] == data["above_tolerance"] == 0
 
 
 def test_bessel_crossing_observes_the_inner_clamp_on_unchanged_rows():

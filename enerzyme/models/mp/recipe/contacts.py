@@ -6,6 +6,8 @@ forces must be in consistent units. The caller owns the model and its graph.
 
 from __future__ import annotations
 
+from functools import partial
+
 import numpy as np
 
 from .continuity import explain_continuity
@@ -367,9 +369,9 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale, inputs, *, masks=N
         raise ValueError("provide a built layer pipeline or an evaluate callback")
 
     probe = device = z = None
-    observe = nullcontext()
+    observe = None
 
-    def evaluate(frames, cells=None, *, directed=None):
+    def evaluate(frames, cells=None, *, directed=None, selector=None):
         nonlocal probe, device, z, inputs, observe
         # A window with only unresolved crossings never needs a model copy.
         if probe is None:
@@ -403,7 +405,9 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale, inputs, *, masks=N
             data.update(inputs)
             if pairs.periodic:
                 data["offsets"] = torch.as_tensor(offsets[order], device=device)
-            with torch.enable_grad(), observe:
+            select = partial(selector, index) if selector is not None else None
+            recording = observe.frame(masks, select) if observe is not None else nullcontext()
+            with torch.enable_grad(), recording:
                 if cell is None:
                     result = probe(data)
                 else:
@@ -418,9 +422,6 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale, inputs, *, masks=N
                 force = result.get("Fa")
                 if force is None:
                     force = -torch.autograd.grad(value, x)[0]
-            if masks is not None:
-                masks.append(observe.rows)
-                observe.rows = []
             if force.shape != x.shape:
                 raise ValueError("expected a single force vector per atom")
             energies.append(value.detach().item() * scale)
@@ -428,6 +429,13 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale, inputs, *, masks=N
         return (energies, forces) if cells is None else (energies, forces, stresses)
 
     return evaluate
+
+
+def _sample_selector(pairs, frames, evaluator, row, eps, select):
+    """Run one isolated bracket with an intervention on the private model."""
+    probe, = probe_events(pairs, frames, partial(evaluator, selector=select),
+                          events=[dict(row)], fractions=(eps,))
+    return probe["probes"][0]
 
 
 def _intervals(x, *, outer=None):
@@ -537,8 +545,10 @@ def calibrate_continuity(
     Scores are for the entire model at a radius, not for individual paths.
     resolution compares each event across displacements and can perform an
     extra bracket when the signal collapses. The built-in evaluator observes
-    window and branch activity in its private FP64 copy. input_resolution
-    independently tests the model's declared geometry precision.
+    window and branch activity in its private FP64 copy. A larger plateau
+    needs matching work or force evidence when the lost decisions are
+    restored at the fine coordinates. input_resolution independently tests
+    the model's declared geometry precision.
     The fields max_jump, max_dF and optionally max_dstress in resolution
     are the resulting per-event maxima for assessment. A lost switch
     counts towards unresolved even if two brackets confirm a violation.
@@ -697,12 +707,13 @@ def calibrate_continuity(
                 for row, check in zip(pending, probes):
                     row["recheck"] = check["probes"][0]
             for row in rows:
+                if row["probes"][-1]["isolated"]:
+                    sample = partial(_sample_selector, pairs, frames, evaluator, row) if masks is not None else None
+                    row["resolution"] = resolve(row, sample)
                 row["step"] += start
                 row["list_start"] = start
             events.extend(rows)
     measured = [row for row in events if row["probes"][-1]["isolated"]]
-    for row in measured:
-        row["resolution"] = resolve(row)
     resolution = summarize(measured)
     fine = [row["probes"][-1] for row in measured]
     groups = sum("group" in row for row in measured)
