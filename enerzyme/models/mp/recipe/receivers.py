@@ -402,7 +402,7 @@ def _check_source(model):
     if hasattr(model, "_preset_source"):
         checked_source(model)
     elif not matches_recipe(model):
-        raise ValueError("Receiver execution requires the original recipe module structure.")
+        raise ValueError("Receiver execution requires the original recipe module structure and settings.")
 
 
 def _regions(model, *, masked=False):

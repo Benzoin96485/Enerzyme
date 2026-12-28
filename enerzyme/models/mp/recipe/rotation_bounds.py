@@ -228,6 +228,10 @@ def compile_rotation_bounds(model):
     """
     spec = getattr(model, "recipe_spec", None)
     _require(spec is not None, "Expected an inline recipe.")
+    # Masked rotations use a different chart. Report the unsupported
+    # domain before a changed mask is caught by the general source guard.
+    rotation = getattr(getattr(model, "embed", None), "rotation", None)
+    _require(not getattr(rotation, "use_rotation_mask", False), "Expected an unmasked Wigner chart.")
     require_rewrites(analyze_rewrites(model))
     state, programs = check_recipe(spec)
     sphere = next(iter(programs.values())).sphere

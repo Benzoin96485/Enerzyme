@@ -855,7 +855,7 @@ def _static_blocks(core, spec, saved):
             or not _same([names.index(k) for k in spec["schedule"]], core.schedule)):
         return dict(status="unknown", reason="Different block schedule or module sharing.")
     if not matches_recipe(core):
-        return dict(status="unknown", reason="Expected the original recipe module structure.")
+        return dict(status="unknown", reason="Expected the original recipe module structure and settings.")
     blocks = {}
     for i, (name, src) in enumerate(programs.items()):
         target, _ = plan(src, saved["optimize"], fuse_edges=saved["fuse_edges"])

@@ -93,6 +93,13 @@ def test_reject_unreviewed_gate_and_stale_binding():
         compile_rotation_bounds(model)
 
 
+def test_reject_masked_chart_before_orbit_execution():
+    model = build()
+    model.embed.rotation.use_rotation_mask = True
+    with pytest.raises(ValueError, match="unmasked Wigner chart"):
+        compile_rotation_bounds(model)
+
+
 def seed_attention(spec):
     for block in spec["blocks"].values():
         for group in block["ops"]:
