@@ -10,6 +10,22 @@ from .gated_vector import supports_transport
 from .scatter import gather_sender, scatter_sum
 
 
+def _edge_kernel(*, debug=None):
+    """Reuse a binary when only the divisibility of the neighbor count changes."""
+    def bind(fn):
+        fixed = triton.jit(fn, debug=debug)
+        varying = triton.jit(fn, debug=debug, do_not_specialize=["num_edges"])
+
+        def select(dtype, edges):
+            # A singleton can fold away the edge bound. In double precision
+            # that bound can affect vectorized loads and mixed derivatives.
+            return varying if dtype == torch.float32 and edges > 1 else fixed
+
+        return select
+
+    return bind
+
+
 @triton.jit
 def _gate_column(feature, head_stride, F: tl.constexpr, HEAD: tl.constexpr):
     if HEAD == F:
@@ -18,7 +34,7 @@ def _gate_column(feature, head_stride, F: tl.constexpr, HEAD: tl.constexpr):
         return (feature // HEAD).to(tl.int64) * head_stride + feature % HEAD
 
 
-@triton.jit(debug=True)
+@_edge_kernel(debug=True)
 def _forward(vector, direction, dir_gate, vec_gate, receiver, sender, out, num_edges, num_nodes,
              vector_stride, direction_stride, dir_stride, vec_stride, dir_head_stride, vec_head_stride,
              M: tl.constexpr, F: tl.constexpr, HEAD: tl.constexpr, BLOCK_E: tl.constexpr, BLOCK_F: tl.constexpr):
@@ -42,7 +58,7 @@ def _forward(vector, direction, dir_gate, vec_gate, receiver, sender, out, num_e
         tl.atomic_add(out + dst_offset + axis * F, a * u[:, None] + b * v, mask, sem="relaxed")
 
 
-@triton.jit
+@_edge_kernel()
 def _backward(vector, direction, dir_gate, vec_gate, receiver, sender, grad, grad_v, grad_d,
               grad_a, grad_b, num_edges, num_nodes,
               vector_stride, direction_stride, dir_stride, vec_stride, dir_head_stride, vec_head_stride,
@@ -84,16 +100,16 @@ def _backward(vector, direction, dir_gate, vec_gate, receiver, sender, grad, gra
         tl.store(grad_b + edge[:, None] * F + feature[None, :], db, mask)
 
 
-@triton.jit
-def _tangent(v, d, a, b, i, j, p, q, r, s, out, E, N,
+@_edge_kernel()
+def _tangent(v, d, a, b, i, j, p, q, r, s, out, num_edges, N,
              vs, ds, a0, b0, ah, bh, ps, qs, r0, s0, rh, sh,
              M: tl.constexpr, F: tl.constexpr, HEAD: tl.constexpr,
              BLOCK_E: tl.constexpr, BLOCK_F: tl.constexpr):
     e = (tl.program_id(0) * BLOCK_E + tl.arange(0, BLOCK_E)).to(tl.int64)
     c = tl.arange(0, BLOCK_F)
-    src = tl.load(j + e, e < E, 0)
-    dst = tl.load(i + e, e < E, 0)
-    valid = (e < E) & (src >= 0) & (src < N) & (dst >= 0) & (dst < N)
+    src = tl.load(j + e, e < num_edges, 0)
+    dst = tl.load(i + e, e < num_edges, 0)
+    valid = (e < num_edges) & (src >= 0) & (src < N) & (dst >= 0) & (dst < N)
     mask = valid[:, None] & (c[None, :] < F)
     if s is not None:
         sw = tl.load(s + e[:, None] * s0 + _gate_column(c, sh, F, HEAD)[None, :], mask, 0)
@@ -150,9 +166,10 @@ def _cuda_vjp(values, grad, needs):
              for x, needed in zip((direction, dir_gate, vec_gate), needs[1:])]
     grid, block_e, block_f = _tiles(receiver.numel(), components, width)
     with torch.cuda.device(vector.device):
-        _backward[grid](vector, direction, dir_gate, vec_gate, receiver, sender, grad.contiguous().resolve_neg(),
-                        dv, *other, receiver.numel(), num_nodes, *_layout(vector, direction, dir_gate, vec_gate),
-                        *needs, block_e, block_f, enable_fp_fusion=False)
+        kernel = _backward(vector.dtype, receiver.numel())
+        kernel[grid](vector, direction, dir_gate, vec_gate, receiver, sender, grad.contiguous().resolve_neg(),
+                     dv, *other, receiver.numel(), num_nodes, *_layout(vector, direction, dir_gate, vec_gate),
+                     *needs, block_e, block_f, enable_fp_fusion=False)
     return (dv, *other)
 
 
@@ -199,8 +216,9 @@ def _mixed(values, grad, probes, needs, trial, budget):
         dg = torch.zeros_like(v, memory_format=torch.contiguous_format)
         grid, be, bf = _tiles(i.numel(), v.size(1), v.size(2))
         with torch.cuda.device(v.device):
-            _tangent[grid](v, d, a, b, i, j, *directions, dg, i.numel(), len(v),
-                           *_layout(v, d, a, b)[:6], *layout, be, bf, enable_fp_fusion=False)
+            kernel = _tangent(v.dtype, i.numel())
+            kernel[grid](v, d, a, b, i, j, *directions, dg, i.numel(), len(v),
+                         *_layout(v, d, a, b)[:6], *layout, be, bf, enable_fp_fusion=False)
     return *result, None, None, dg, None
 
 
@@ -268,9 +286,10 @@ class _GatedVectorSum(torch.autograd.Function):
         out = torch.zeros_like(vector, memory_format=torch.contiguous_format)
         grid, block_e, block_f = _tiles(receiver.numel(), components, width)
         with torch.cuda.device(vector.device):
-            _forward[grid](vector, direction, dir_gate, vec_gate, receiver, sender, out,
-                           receiver.numel(), num_nodes, *_layout(vector, direction, dir_gate, vec_gate),
-                           block_e, block_f, enable_fp_fusion=False)
+            kernel = _forward(vector.dtype, receiver.numel())
+            kernel[grid](vector, direction, dir_gate, vec_gate, receiver, sender, out,
+                         receiver.numel(), num_nodes, *_layout(vector, direction, dir_gate, vec_gate),
+                         block_e, block_f, enable_fp_fusion=False)
         return out
 
     @staticmethod

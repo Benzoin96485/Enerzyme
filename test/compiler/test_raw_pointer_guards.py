@@ -18,7 +18,8 @@ def test_indexed_kernel_entry_points_keep_device_assertions():
 
     entries = ((0, 1, 0, 1, 0, 1, 0, 1, 1., True),)
     for kernel in (
-        _zbl_cuda._screened_pair, _radial_cuda._radial, _gated_vector_cuda._forward,
+        _zbl_cuda._screened_pair, _radial_cuda._radial,
+        _gated_vector_cuda._forward(torch.float32, 16), _gated_vector_cuda._forward(torch.float64, 16),
         _rotated_sum_cuda._rotate, _rotated_sum_cuda._pullback,
         _attention_cuda._weighted, _attention_cuda._dot, _sender_weight, _sender_weight_grad,
         _product_sum_cuda._segment_sum, _product_sum_cuda._contract, _analytic_cuda._contract,
