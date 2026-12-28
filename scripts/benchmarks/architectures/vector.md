@@ -306,6 +306,34 @@ won the incremental comparison. Of nine ViSNet selections, five lost
 and four were inconclusive. Two candidates can both beat the fallback
 even if the more expensive edit adds nothing.
 
+### Does the projection transfer to CPU?
+
+We used the same mapped initialization (seed 123) on one Xeon Platinum
+8260 thread with FP32, PyTorch 2.5.1 and 2.13.0. Use aspirin frame 23,
+catcher frame 23 and HcgC frame 3 (21, 148 and 545 atoms). Compare
+transport with and without packing the radial projections. Keep the
+transport rewrite and the node projection setting fixed. Use a 512 MiB
+budget for these forced alternatives. Frozen calls return energy and
+forces. Training adds a backward through squared energy per atom and
+mean squared forces with zero labels.
+
+| Added to transport | Model | Frozen ratio | Training ratio |
+| --- | --- | ---: | ---: |
+| Radial packing | ET | 0.872–0.983 | 1.203–1.223 |
+| Radial packing | ViSNet | 0.990–1.004 | 0.997–1.013 |
+| Radial packing with node packing already enabled | ET | 0.867–0.976 | 1.201–1.225 |
+| Radial packing with node packing already enabled | ViSNet | 0.969–1.002 | 1.001–1.010 |
+
+The ranges cover two timing rounds per size and stack. A ratio above
+one favors adding the projection. All 24 numerical controls passed
+against upstream, including all 110 ET or 207 ViSNet parameter tensors
+when training. Against the publisher, the fully packed ViSNet training
+step ran at 1.299–1.374×. Adding the radial projection alone gave no
+clear win on ViSNet after accounting for repeat noise on both stacks.
+For ET the incremental gain in training reversed in frozen inference.
+The configured CPU plan can already pack small graphs. Check that
+baseline separately before estimating deployment savings.
+
 ### When assessment runs out of memory before training
 
 The combined backward can fit while the separate energy and force
