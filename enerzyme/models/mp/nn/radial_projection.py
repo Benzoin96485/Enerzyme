@@ -145,6 +145,12 @@ def _joint_linear(rbf, weights, biases, rows):
     return F.linear(half, weight, bias).index_select(0, inverse)
 
 
+def _weight_gradient(x, dy):
+    # Gaussian tails contain subnormals. On CPU put the narrow basis on
+    # the left so fewer output tiles repeatedly process the same values.
+    return (x.T @ dy).T if x.device.type == "cpu" else dy.T @ x
+
+
 class _Project(torch.autograd.Function):
     """Keep unused branches disconnected, including under weight decay."""
 
@@ -175,21 +181,27 @@ class _Project(torch.autograd.Function):
         live = [i for i, grad in enumerate(grads) if grad is not None]
         if not live:
             return (None,) * len(ctx.needs_input_grad)
-        cols = [len(weights[i]) for i in live]
         dy = torch.cat([grads[i] for i in live], dim=-1)
         dx = dy @ torch.cat([weights[i] for i in live]) if ctx.needs_input_grad[0] else None
         n = len(grads)
         other = [None] * (2 * n if ctx.biased else n)
-        if any(ctx.needs_input_grad[2 : 2 + n]):
-            # Gaussian tails contain subnormals. On CPU put the narrow
-            # basis on the left to avoid repeatedly processing those inputs
-            # in every output tile. Keep the normal floating-point mode.
-            dw = (rbf.T @ dy).T if rbf.device.type == "cpu" else dy.T @ rbf
-            for i, gw in zip(live, dw.split(cols)):
-                other[i] = gw
-        if ctx.biased and any(ctx.needs_input_grad[2 + n :]):
-            for i, gb in zip(live, dy.sum(0).split(cols)):
-                other[n + i] = gb
+        # A penalty on just one weight gradient must not connect it to
+        # another branch via a concatenation of output cotangents. A zero
+        # gradient instead of None can trigger a weight decay update.
+        if torch.is_grad_enabled() and dy.requires_grad:
+            for i in live:
+                if ctx.needs_input_grad[2 + i]:
+                    other[i] = _weight_gradient(rbf, grads[i])
+                if ctx.biased and ctx.needs_input_grad[2 + n + i]:
+                    other[n + i] = grads[i].sum(0)
+        else:
+            cols = [len(weights[i]) for i in live]
+            if any(ctx.needs_input_grad[2 : 2 + n]):
+                for i, gw in zip(live, _weight_gradient(rbf, dy).split(cols)):
+                    other[i] = gw
+            if ctx.biased and any(ctx.needs_input_grad[2 + n :]):
+                for i, gb in zip(live, dy.sum(0).split(cols)):
+                    other[n + i] = gb
         return dx, None, *other
 
 
@@ -259,6 +271,10 @@ def project_radial_group(
         if rows is None:
             return None
     if torch.is_grad_enabled() and any(t.requires_grad for t in (rbf, *params)):
+        # A multi-output Function may notify a hook on an unused branch
+        # with None. Preserve independent backward edges for these tensors.
+        if any(t._backward_hooks or getattr(t, "_post_accumulate_grad_hooks", None) for t in params):
+            return None
         return _Project.apply(rbf, (len(weights), rows), *params)
     return _joint_linear(rbf, tuple(weights), biases, rows).split(widths, dim=-1)
 
