@@ -15,7 +15,7 @@ import torch
 
 from enerzyme.certification.frames import DATASET_HELP
 from enerzyme.models.mp.calibration import (
-    _check_training_branch,
+    _check_probe_model,
     _copy_model,
     _double_snapshot,
     _force_step,
@@ -94,7 +94,7 @@ def _objective(model, batch, loss, stress):
             raise ValueError("choose an available loss component")
         terms = (_TERMS[loss],) if loss in _TERMS else None
         info = dict(loss=loss if model.training else None)
-    _check_training_branch(model, model.training, terms)
+    _check_probe_model(model, model.training, terms)
     if info["loss"] == "joint" or (isinstance(loss, dict) and len(loss) > 1):
         info["gradient_scope"] = "Combined loss only. Check individual terms separately."
     return info, loss

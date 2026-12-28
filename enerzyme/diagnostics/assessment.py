@@ -1229,6 +1229,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     fusion_profile accepts a calibration report or its JSON path. Install
     its measured plan on the evaluation copy with its recorded budget.
     Supply the model, mode, objective and weights independently.
+    A measured module must be self-contained and free of module hooks.
+    For training use a uniform module mode and no parameter gradient hooks.
     precision_policy accepts a saved rotation precision report or its JSON path.
     This selects eval mode on the original target. The default without a policy
     is frozen mode. Repeated policy inputs trigger review. Version 3 also
@@ -1279,7 +1281,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     mode="md" uses frozen inference kernels and compares the same inputs
     with those kernels disabled, independently of reference_device.
     """
-    from ..models.mp.calibration import _check_training_branch, _copy_model
+    from ..models.mp.calibration import _check_probe_model, _copy_model
     from ..models.mp.recipe import explain_continuity
     from ..models.mp.recipe.contacts import requires_cell
     import torch
@@ -1342,7 +1344,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     from ..models.mp.precision_identity import calibration_source_digest, dispatch_digest, options_digest
 
     model = _resolve(source, "static", checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
-    _check_training_branch(model, mode == "train", loss_weights)
+    if dataset is not None or trajectory is not None or mode == "train":
+        _check_probe_model(model, mode == "train", loss_weights, reset_mode=True)
     # Source analysis reads the live eval module. Contact probes already run
     # on their own FP64 copy. Only a mode change or an observed forward needs
     # isolation here, especially for potentials with large parameter tables.

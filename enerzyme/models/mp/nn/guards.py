@@ -118,6 +118,13 @@ def can_inline(module):
     )
 
 
+def check_parameter_hooks(params):
+    # Parameter deepcopy drops both kinds. With captured training the
+    # Python callbacks would also be bypassed on subsequent steps.
+    if any(p._backward_hooks or getattr(p, "_post_accumulate_grad_hooks", None) for p in params if p is not None):
+        raise ValueError("Remove parameter gradient hooks before measuring or replaying training.")
+
+
 def has_hooks(module):
     return bool(
         module._forward_hooks

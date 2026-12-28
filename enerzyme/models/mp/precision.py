@@ -13,7 +13,7 @@ from ..layers.drude import DrudeEnergyLayer
 from ..layers.electrostatics import ChargeConservationLayer
 from ..layers.reduce import EdgeEnergyReduceLayer, EnergyReduceLayer
 from .calibration import (
-    _check_training_branch,
+    _check_probe_model,
     _copy_model,
     _double_snapshot,
     _force_step,
@@ -430,7 +430,7 @@ def compile_precision(
     if loss_reduction not in ("mean", "sum"):
         raise ValueError("loss_reduction must be mean or sum")
     loss_weights = _loss_weights(loss_weights, model.training, stress)
-    _check_training_branch(model, model.training, loss_weights)
+    _check_probe_model(model, model.training, loss_weights)
     if loss_weights and loss_reduction != "mean":
         raise ValueError("Supervised loss uses mean reduction.")
     if not 0 < tolerance < float("inf") or isinstance(tolerance, bool):

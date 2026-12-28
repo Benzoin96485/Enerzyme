@@ -663,6 +663,17 @@ branches of ``test_only`` and ``test_exclude`` layers, which can change
 the loss. If an older training report has ``model.test_mode`` set to
 ``true``, rerun the assessment without this flag before comparing.
 
+When passing a live Python module, register shared layers and parameters
+directly. A copied hook or weak reference can still update the original
+model. A parameter hook that freezes selected element rows can disappear
+on copy, so a training check could report a gradient on a frozen row.
+Measurements reject module hooks and direct weak references to model
+state. Training probes also reject parameter gradient hooks and mixed
+train/eval settings. Keep a fixed normalization rule in the layer if
+reapplying ``train()`` would otherwise change it. Custom modules must
+keep their state in the module tree. An arbitrary Python closure can
+still refer to external state.
+
 Choose the loss explicitly when testing gradients against labels. With
 ``--mode train``, the default probe uses **zero targets even on labeled
 data**. A fitted model can show zero label error and still have large

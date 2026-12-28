@@ -12,6 +12,7 @@ from enerzyme.models.mp import fusion
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, estimate, target, trace_fusions
 from enerzyme.diagnostics.harness import build, make_batch, random_molecules
+from ..helpers import perturb_output
 
 
 def record(event=None, **kwargs):
@@ -772,15 +773,15 @@ def test_calibration_cannot_check_only_the_first_structure(field):
     model = _indexed_replay().eval()
     data = make_batch(random_molecules(30, [3, 4]), torch.float32)
 
-    def first(module, args, out):
+    def first(data, out):
         return dict(out, **{field: out[field][:(1 if field == "E" else 3)]})
 
-    with model.register_forward_hook(first):
-        for check in (calibrate_layers, compile_precision):
-            with pytest.raises(ValueError, match="per atom per member"):
-                check(model, data, max_variants=1)
+    perturb_output(model, first)
+    for check in (calibrate_layers, compile_precision):
         with pytest.raises(ValueError, match="per atom per member"):
-            diagnose(model, data, "indexed_cg")
+            check(model, data, max_variants=1)
+    with pytest.raises(ValueError, match="per atom per member"):
+        diagnose(model, data, "indexed_cg")
 
 
 def test_calibration_validates_loss_on_each_graph_and_at_execution_precision():

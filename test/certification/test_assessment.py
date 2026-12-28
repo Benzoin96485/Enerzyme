@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import sys
+import weakref
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ from enerzyme.certification import load_model, molecular_graph
 from enerzyme.cli import main
 from enerzyme.diagnostics import compare_assessments
 from enerzyme.diagnostics.assessment import _summary
+from ..helpers import perturb_output
 
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "example/compiler/first_network.yaml"
@@ -235,8 +237,8 @@ def test_fp64_control_preserves_real_inversion_failures_and_selection():
 
 
 def test_fp64_replay_keeps_the_member_that_exceeded_the_force_limit():
-    def ensemble(_, args, out):
-        x = args[0]["Ra"]
+    def ensemble(data, out):
+        x = data["Ra"]
         forces = x.new_zeros((*x.shape, 2))
         if torch.allclose(x, -x.new_tensor(WATER["Ra"])):
             forces[0, 0, 0] = 1.
@@ -246,7 +248,7 @@ def test_fp64_replay_keeps_the_member_that_exceeded_the_force_limit():
         return dict(out, E=out["E"].reshape(1, 1).expand(1, 2), Fa=forces)
 
     model = load_model(EXAMPLE, init_seed=3, dtype=torch.float32)
-    model.register_forward_hook(ensemble)
+    perturb_output(model, ensemble)
     report = assess(model, dataset=WATER, compare_fp64=True, limits={"symmetry_Fa": 1.})
     control = report["sample"]["fp64_control"]
     assert report["exceeded"] == ["symmetry_Fa"]
@@ -255,13 +257,14 @@ def test_fp64_replay_keeps_the_member_that_exceeded_the_force_limit():
 
 
 def test_energy_limit_points_to_its_own_fp64_witness():
-    def offset(_, args, out):
-        x = args[0]["Ra"]
+    def offset(data, out):
+        x = data["Ra"]
         if x.dtype == torch.float32 and x.size(0) == 2:
             return dict(out, E=out["E"] + 1)
+        return out
 
     model = load_model(EXAMPLE, init_seed=5, dtype=torch.float32)
-    model.register_forward_hook(offset)
+    perturb_output(model, offset)
     pair = dict(Za=[1, 8], Ra=[[0., 0., 0.], [1., 0., 0.]])
     report = assess(model, dataset=[WATER, pair], all_frames=True, limits={"fp64_E": .5})
     text = _summary(report)
@@ -271,7 +274,7 @@ def test_energy_limit_points_to_its_own_fp64_witness():
 
 
 def test_fp64_force_component_belongs_to_the_worst_ensemble_member():
-    def ensemble(_, args, out):
+    def ensemble(data, out):
         force = out["Fa"]
         forces = torch.stack((force, force), dim=-1)
         if force.dtype == torch.float32:
@@ -280,7 +283,7 @@ def test_fp64_force_component_belongs_to_the_worst_ensemble_member():
         return dict(out, E=out["E"].reshape(1, 1).expand(1, 2), Fa=forces)
 
     model = load_model(EXAMPLE, init_seed=5, dtype=torch.float32)
-    model.register_forward_hook(ensemble)
+    perturb_output(model, ensemble)
     report = assess(model, dataset=WATER, limits={"fp64_Fa": 1.5})
     assert report["exceeded"] == ["fp64_Fa"]
     site = report["sample"]["fp64_predictions"]["fp64_Fa"]
@@ -316,8 +319,7 @@ def test_fp64_replay_uses_the_reported_action_after_a_skipped_permutation():
     pair = dict(Za=[1, 8], Ra=[[0., 0., 0.], [1., 0., 0.]])
     triple = dict(WATER, Za=[8, 1, 6])
 
-    def perturb(_, args, out):
-        data = args[0]
+    def perturb(data, out):
         z = data["Za"].tolist()
         force = torch.zeros_like(out["Fa"])
         if len(z) == 3 and z not in (triple["Za"], triple["Za"][::-1]):
@@ -327,7 +329,7 @@ def test_fp64_replay_uses_the_reported_action_after_a_skipped_permutation():
         return dict(out, Fa=force)
 
     model = load_model(EXAMPLE, init_seed=5, dtype=torch.float32)
-    model.register_forward_hook(perturb)
+    perturb_output(model, perturb)
     data = assess(model, dataset=[pair, triple], all_frames=True, compare_fp64=True)["sample"]
     assert data["control_maxima"]["reverse_edges"]["Fa"]["value"] == 1.
     assert data["symmetry_witnesses"]["symmetry_Fa"] == {"frame": 1, "action": "shuffle_atoms"}
@@ -453,6 +455,67 @@ def test_attention_denominator_changes_a_surviving_message_with_the_same_numerat
     assert not raw["continuity"]["proposed_edits"]
     assert raw["continuity"]["edit_effect"] is None
     assert smooth["status"] == "pass" and smooth["metrics"]["contact_work"] < 1.e-9
+
+
+@pytest.mark.parametrize("post", [False, True])
+def test_training_copies_cannot_drop_frozen_species_hooks(post):
+    from enerzyme.diagnostics.benchmark import benchmark
+    from enerzyme.models.mp.calibration import calibrate_layers
+
+    model = load_model(design(), init_seed=5).train().requires_grad_(False)
+    weight = model.pre_sequence[3].embedding.weight.requires_grad_()
+    mask = torch.ones_like(weight)
+    mask[[1, 8]] = 0
+
+    def after(p):
+        p.grad.mul_(mask)
+
+    hook = weight.register_post_accumulate_grad_hook(after) if post else weight.register_hook(lambda g: mask * g)
+    with hook:
+        graph = molecular_graph(WATER)
+        graph["Ra"].requires_grad_()
+        out = model(graph)
+        (out["E"].square().mean() + out["Fa"].square().mean()).backward()
+        assert not weight.grad.any()
+        with pytest.raises(ValueError, match="parameter gradient hooks"):
+            assess(model, dataset=WATER, mode="train")
+        with pytest.raises(ValueError, match="parameter gradient hooks"):
+            benchmark(model, WATER, mode="train")
+        with pytest.raises(ValueError, match="parameter gradient hooks"):
+            calibrate_layers(model, molecular_graph(WATER))
+    report = assess(model, dataset=WATER, mode="train")
+    assert report["metrics"]["repeat_dL"] == 0 and not weight.grad.any()
+
+
+@pytest.mark.parametrize("mode", ["train", "frozen"])
+def test_observing_tied_layers_cannot_write_the_callers_model(mode):
+    model = load_model(design(), init_seed=5).train()
+    block = model.blocks[0]
+    model.observer = torch.nn.BatchNorm1d(1).double()
+
+    def record(*args):
+        model.observer.num_batches_tracked.add_(1)
+
+    with block.register_forward_pre_hook(record), pytest.raises(ValueError, match="module hooks"):
+        assess(model, dataset=WATER, mode=mode)
+    block.ref = weakref.ref(model.observer)
+    with pytest.raises(ValueError, match="weak reference"):
+        assess(model, dataset=WATER, mode=mode)
+    assert model.observer.num_batches_tracked == 0
+
+
+@pytest.mark.parametrize("op", [["dropout", "state", .2], ["feature_norm", "state", "batch"]])
+def test_training_measurement_does_not_reactivate_frozen_layers(op):
+    spec = design()
+    spec["schema"] = 2
+    block = spec["blocks"]["exchange"]
+    block["ops"].append(["out", *op])
+    block["returns"] = ["out"]
+    model = load_model(spec, init_seed=5).train()
+    frozen = model.blocks[0].fn.op_out.eval()
+    with pytest.raises(ValueError, match="mixed train/eval modes"):
+        assess(model, dataset=WATER, mode="train", repeats=1)
+    assert model.training and not frozen.training
 
 
 def test_timing_and_missing_evidence(tmp_path):
@@ -1703,13 +1766,13 @@ def test_cell_dependent_readouts_cannot_be_checked_on_image_offsets_alone():
 def test_shuffle_adds_a_distinct_permutation_and_identifies_changed_probes():
     # A term coupling only the first and last atom survives reversal.
     # Any other nontrivial permutation on three atoms changes the pair.
-    def endpoints(module, args, out):
-        r = args[0]["Ra"]
+    def endpoints(data, out):
+        r = data["Ra"]
         e = (r[0] - r[-1]).square().sum()
         return dict(out, E=out["E"] + e, Fa=out["Fa"] - torch.autograd.grad(e, r)[0])
 
     model = load_model(EXAMPLE.with_name("angle_sum.yaml"), init_seed=31, dtype=torch.double)
-    model.register_forward_hook(endpoints)
+    perturb_output(model, endpoints)
     graph = dict(Za=[1, 6, 8], Ra=[[0., 0., 0.], [1., 0., 0.], [0., 2., 0.]])
     # Find all three cases without fixing PyTorch's sequence across versions.
     cases = {}

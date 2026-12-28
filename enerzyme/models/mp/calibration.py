@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import copy
 import math
+import weakref
 from time import perf_counter
 
 import torch
 
 from ..layers.gradient import energy_force_outputs
 from .fusion import compile_layers
-from .nn.guards import FrozenState, rebind_frozen_state
+from .nn.guards import FrozenState, check_parameter_hooks, has_hooks, rebind_frozen_state
 from .precision_tables import _control_double
 from .stress import _stress as _stress, _stress_output, _validate_stress_batch
 from .fusion_cost import (
@@ -74,13 +75,28 @@ def loss_label(term):
     return "E" if term == "E_per_atom" else term
 
 
-def _check_training_branch(model, training, loss_terms=None):
+def _check_probe_model(model, training, loss_terms=None, *, reset_mode=False):
+    """Reject known cases where a private measurement would run a different program."""
     if training and getattr(model, "test_mode", False) is True:
         raise ValueError("For training, omit --test-mode or load the model with test_mode=False.")
     if (training and model.training and (loss_terms is None or "Fa" in loss_terms or "stress" in loss_terms)
             and any(writes for _, writes in force_mode_overrides(model))):
         raise ValueError("An active ForceLayer in eval mode detaches the force contribution to the loss. "
                          "Call model.train() or select only an energy loss.")
+    if training:
+        check_parameter_hooks(model.parameters())
+    for name, layer in model.named_modules():
+        site = name or "<model>"
+        if reset_mode and training and layer.training != model.training:
+            raise ValueError(f"Training measurement resets mixed train/eval modes at {site}. "
+                             "Use a uniform mode or encode the fixed behavior in the layer.")
+        # Copied callbacks and weak references can still write the caller's
+        # gradients or running statistics. Normal registered aliases are safe.
+        if has_hooks(layer):
+            raise ValueError(f"Remove module hooks before measuring a copy ({site}).")
+        if any(type(v) in weakref.ProxyTypes or isinstance(v, weakref.ReferenceType)
+               and isinstance(v(), (torch.nn.Module, torch.Tensor)) for v in vars(layer).values()):
+            raise ValueError(f"Register shared modules or parameters directly instead of a weak reference at {site}.")
 
 
 def _loss_weights(weights, training, stress):
@@ -469,7 +485,7 @@ def calibrate_layers(
     if type(stress) is not bool:
         raise ValueError("stress must be boolean")
     loss_weights = _loss_weights(loss_weights, model.training, stress)
-    _check_training_branch(model, model.training, loss_weights)
+    _check_probe_model(model, model.training, loss_weights)
     if stress:
         _validate_stress_batch(batch)
     if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():

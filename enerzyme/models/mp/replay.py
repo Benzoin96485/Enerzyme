@@ -6,6 +6,7 @@ import torch
 from torch import Tensor
 
 from .backend_precision import cudnn_precision, matmul_precision
+from .nn.guards import check_parameter_hooks
 from .nn.md_kernels import md_kernel_settings, stage_md_tables
 
 
@@ -125,13 +126,6 @@ def _training_state(model):
     return slots, params, buffers
 
 
-def _check_parameter_hooks(params):
-    # deepcopy drops parameter hooks, and replay bypasses Python autograd.
-    # Check both the original model and the public trainable snapshot.
-    if any(p._backward_hooks or getattr(p, "_post_accumulate_grad_hooks", None) for p in params if p is not None):
-        raise ValueError("Remove parameter gradient hooks before training replay.")
-
-
 def _shared_snapshot(model):
     """Own module state and buffers but borrow versioned, read-only weight storage."""
     from .calibration import _copy_model
@@ -226,7 +220,7 @@ class _RadiusReplay(EnergyForceReplay):
         if seg is not None and (seg.dtype != torch.long or seg.device != pos.device or not torch.equal(seg, expected)):
             raise ValueError("Supply contiguous batch segments consistent with N.")
         if self._training:
-            _check_parameter_hooks(model.parameters())
+            check_parameter_hooks(model.parameters())
         self._check_weights = None
         if type(share_frozen_weights) is not bool or (share_frozen_weights and self._training):
             raise ValueError("Weight sharing is an explicit frozen inference option.")
@@ -520,7 +514,7 @@ class ForceLossReplay(_RadiusReplay):
             return id(t), t.data_ptr(), t.requires_grad, t.shape, t.stride(), t.dtype, t.device
 
         slots, params, buffers = _training_state(self.model)
-        _check_parameter_hooks(params)
+        check_parameter_hooks(params)
         params = tuple(entry(t) if t is not None else None for t in params)
         versions = []
         for t in buffers:

@@ -103,6 +103,8 @@ def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed
 
     Modes are eval, frozen (disable parameter gradients) and train (include
     a backward pass on mean(E²)+mean(Fa²), without an optimizer update).
+    Use self-contained modules without hooks. Training applies one mode
+    to the full copy and rejects mixed train/eval settings.
     CUDA timing synchronizes each sample and resets peak allocation counters.
     The process peak includes the source and benchmark model copies.
     The incremental CUDA peak subtracts allocations live after warmup.
@@ -115,9 +117,9 @@ def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed
         raise ValueError("Check the benchmark mode and nonnegative profile count.")
     if torch.is_inference_mode_enabled():
         raise ValueError("Computing forces needs coordinate gradients. Leave inference_mode first.")
-    from ..models.mp.calibration import _check_training_branch
+    from ..models.mp.calibration import _check_probe_model
 
-    _check_training_branch(model, mode == "train")
+    _check_probe_model(model, mode == "train", reset_mode=True)
     net = _benchmark_copy(model, mode)
     return _measure(net, data, mode, repeats, warmup, seed, profile, breakdown)
 
