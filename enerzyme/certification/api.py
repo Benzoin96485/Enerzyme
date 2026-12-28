@@ -96,8 +96,8 @@ def _precision(bits):
 def _static(model, fields, group, *, assume_spherical_activation=False, permutation=False,
             gradient_consistency=False, verify_rewrites=False, bound_spherical_products=False,
             spherical_radius=None, frame_min_length=None):
-    from ..models.mp.recipe import (analyze_rewrites, analyze_symmetry, require_gradient_consistency,
-                                    require_rewrites, require_symmetry)
+    from ..models.mp.recipe import (analyze_rewrites, analyze_symmetry, proof_obligations,
+                                    require_gradient_consistency, require_rewrites, require_symmetry)
     from ..models.mp.recipe.symmetry import GROUPS
 
     with _LOCK:
@@ -121,6 +121,11 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
     evidence = dict(gradient_consistency=derivative["gradient_consistency"],
                     derivative_diagnostics=derivative["diagnostics"], continuity=derivative["continuity"],
                     spherical_assumptions=report.get("spherical_activation_assumptions", {}))
+    if report["outputs"]:
+        evidence["obligations"] = [
+            item for item in proof_obligations(report, actions=actions)
+            if (gradient_consistency if item["property"] == "gradient_consistency" else item["output"] in fields)
+        ]
     if bound_spherical_products or spherical_radius is not None or frame_min_length is not None:
         evidence["local_bounds"] = dict(
             scope="Local maps with stored coefficients in real arithmetic. No whole-model error budget.",
@@ -128,7 +133,9 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
             bound_spherical_products=bound_spherical_products,
             spherical_quadrature=report.get("spherical_quadrature", {}), frames=report.get("frame_bounds", []),
         )
+    assumptions = list(report["assumptions"])
     if gradient_consistency:
+        assumptions.extend(derivative["assumptions"])
         try:
             require_gradient_consistency(report)
         except ValueError as error:
@@ -143,11 +150,12 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
             checks["rewrites"] = dict(status="undetermined", reason=str(error))
         else:
             checks["rewrites"] = dict(status="certified")
+            assumptions.extend(proof.get("assumptions", []))
     status = _overall(checks) if report["outputs"] else "unsupported"
     if "unsupported" in report:
         evidence["reason"] = report["unsupported"]
     return CertificationReport("static", status, f"{group} source rules in real arithmetic, ideal tables",
-                               checks, evidence, list(report["assumptions"]))
+                               checks, evidence, assumptions)
 
 
 def _overall(checks):

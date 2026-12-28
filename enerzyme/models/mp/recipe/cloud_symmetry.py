@@ -6,6 +6,7 @@ from torch import fx, nn
 from ...tucip import CloudBlock, CloudEmbed, CloudLiftLayer, CloudReadout
 from ...tucip.embedding import CloudInitializer
 from ..nn.field_norm import PerIrrepO3RMSNorm
+from .contracts import CLOUD
 from .clouds import lower_clouds, native_spec, options
 from .ir import Port
 from .model_symmetry import _Pipeline, _expect, _standard
@@ -34,13 +35,6 @@ _RULES = {
     "channels": "Add two matching fields or multiply by a scalar constant.",
     "cloud_readout": "Sum invariant tap projections, relative center lengths, traces, determinants, scalar "
                      "pair energies and species contributions, preserving the parent and role indices.",
-}
-_OPERATIONS = {
-    **{op: op for op in ("cloud_norm", "cloud_pairs", "gaussian_overlap", "cloud_moments", "vector_memory",
-                          "restore_edges", "anchor_attention", "cloud_sum", "intra_cloud", "cloud_shape", "site_step")},
-    **dict.fromkeys(("cloud_radial", "gaussian_shells", "cloud_features", "scalar_memory", "bond_projection",
-                     "attention_projection", "message_projection", "cloud_filters"), "scalar_map"),
-    "move_cloud": "site_step", "contract": "cartesian", "add": "channels", "scale": "channels",
 }
 _DROPOUT = {"scalar_memory", "cloud_sum", "intra_cloud"}
 
@@ -108,14 +102,15 @@ def trace_clouds(spec, state, programs, report, pipeline):
         env = {**initial, **current}
         for pos, op in enumerate(block.ops):
             inputs = [env[k] for k in op.inputs]
-            rule, issue = _OPERATIONS.get(op.kind), None
+            contract = CLOUD.get(op.kind)
+            rule, issue = contract.symmetry if contract else None, None
             if not rule:
                 issue = ("unknown", ACTIONS, f"No cloud action for {op.kind}.")
             elif op.kind in _DROPOUT and p.dropout and training:
                 issue = ("conditional", ("permutation",), "Training dropout requires co-permuted masks.")
             for out in op.outputs:
                 env[out] = _record(values, f"{index}.{name}.{out}", block.ports[out], inputs,
-                                   f"blocks.{name}.ops[{pos}]", op.kind, rule, issue, op.literal)
+                                   f"blocks.{name}.ops[{pos}]", op.kind, rule, issue, op.literal, family="cloud")
         current = {k: env[v] for k, v in zip(state, block.returns, strict=True)}
         step = dict(step=index, block=name, cutoff=block.cutoff, returns=current)
         if pipeline:
@@ -168,7 +163,7 @@ def _validate(core, spec):
                               "tp_v_all", "tp_q_all", "tp_v_out", "tp_q_out")),
                 "Polar and quadrupole channels require bias-free projections.")
         _expect(type(block.norm1) is type(block.norm2) is PerIrrepO3RMSNorm
-                and not any(k in vars(block) for k in (*_OPERATIONS, "eager")),
+                and not any(k in vars(block) for k in (*CLOUD, "eager")),
                 "Unverified cloud normalization or operation override.")
     for owner in (init, *core.blocks):
         eye = owner.eye3

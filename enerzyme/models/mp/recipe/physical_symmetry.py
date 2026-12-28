@@ -13,11 +13,8 @@ from .ir import Port
 from .irreps import _packed
 
 
-LAYERS = {
-    L.PolarFieldLayer: "polar", L.VirtualSiteEmbeddingLayer: "site_prior",
-    L.VirtualSiteReadoutLayer: "site_readout", L.DrudeEnergyLayer: "drude",
-    L.SoftenedDispersionEnergyLayer: "softened",
-}
+LAYERS = {L.PolarFieldLayer, L.VirtualSiteEmbeddingLayer, L.VirtualSiteReadoutLayer,
+          L.DrudeEnergyLayer, L.SoftenedDispersionEnergyLayer}
 RULES = {
     "polar": "Contract natural-parity multipoles with the isotropic Gaussian kernel and its derivatives. "
              "Redistribute only the monopoles and project to scalar energies.",

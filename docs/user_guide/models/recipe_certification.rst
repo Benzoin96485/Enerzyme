@@ -51,6 +51,14 @@ command asks what follows *if* the relevant activations are exact. Its
 ``evidence.spherical_assumptions``. It cannot pass ``--require-pass``.
 See :doc:`recipe_symmetry` for the rules.
 
+Inspect ``evidence.obligations`` in the static JSON report for the live
+local conditions and their paths to the requested outputs. An entry
+with ``property`` equal to ``branch`` or ``domain`` describes an assumption
+on the differentiated program. A certified source check can still rely
+on it. In particular, gradients on a fixed branch give no guarantee of
+matching energy or force when a neighbor leaves. See
+:ref:`source-operator-contracts` for a complete example.
+
 2. Measure the actual execution
 -------------------------------
 

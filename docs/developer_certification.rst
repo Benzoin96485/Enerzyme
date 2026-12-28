@@ -97,6 +97,118 @@ the value level alone gives no bound on the error in the force. See
 choices and the distinction between a true gradient and a programmed
 coordinate derivative.
 
+.. _source-operator-contracts:
+
+Register a source operator
+--------------------------
+
+Start in ``enerzyme/models/mp/recipe/contracts.py``. A contract selects
+a symmetry lemma and an independently reviewed first-derivative rule.
+Consider the following two lookups.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.recipe import contract_coverage, operator_contract
+
+   print(operator_contract("irreps_norm").symmetry)          # copy_norm
+   print(operator_contract("where_lt").predicate)           # 0
+   print(operator_contract("contract").symmetry)             # contract
+   print(operator_contract("contract", family="cloud").symmetry)  # cartesian
+   print(contract_coverage())
+
+The cloud language has a separate set of typed layouts. The ``layer``
+family describes standard layer classes, and ``source`` covers the
+synthetic input, head and selection nodes in a source trace. A lookup
+returns a frozen description. A proof must still inspect the actual
+options, layout, producer and module instance.
+
+For a new instruction add a row to the appropriate family. The row for
+``where_lt`` is ``add("scalar", "chain", "where_lt", predicate=0,
+condition="predicate")``. Operand numbers are zero based. Use
+``unreviewed`` for a missing pullback rule. A symmetry proof alone cannot
+discharge it. Declare implicit inputs such as ``topology`` or ``direction``
+when lowering reads a provider outside the explicit operand list.
+Use ``layout="parameter"`` for a parameter factory that borrows a width
+and ``layout="rows"`` for a constant that preserves the reference rows.
+
+The check in ``test/certification/test_operator_contracts.py`` compares
+each registry with its parser independently. The schema vocabulary must
+also equal the union of the two grammars. Run ``enerzyme audit coverage``
+to inspect ``recipes.operator_contracts`` in its JSON report. Counts refer
+to registered spellings. The per-case audit below checks actual options.
+
+Trace a branch decision
+-----------------------
+
+A scalar comparison can respect rotations while switching between
+different energies. Let :math:`s_i=\sum_j w(r_{ij})` with a positive
+window inside the cutoff. Consider
+
+.. math::
+
+   y_i = s_i x_i + \begin{cases}
+       x_i & -s_i < 0,\\
+       -x_i & \text{otherwise}.
+   \end{cases}
+
+As the final neighbor leaves, the two limiting features are :math:`x_i`
+and :math:`-x_i`. The selected branch has an ordinary coordinate
+derivative on either open region. A subsequent readout can distinguish
+the two limits.
+
+.. code-block:: python
+
+   from pathlib import Path
+   from tempfile import TemporaryDirectory
+   import yaml
+   from enerzyme.certification import load_model
+   from enerzyme.models.mp.recipe import analyze_dependencies, proof_obligations
+
+   ops = [
+       ["mass", "sum_receiver", "window"],
+       ["test", "scale", "mass", -1.0],
+       ["neg", "scale", "x", -1.0],
+       ["chosen", "where_lt", "test", "x", "neg", 0.0],
+       ["update", "mul", "mass", "x"],
+       ["out", "add", "chosen", "update"],
+   ]
+   spec = dict(schema=2, channels=8, num_rbf=4, cutoff=5.0,
+               edge_convention="receiver_i", vectors=False,
+               blocks={"demo": dict(ops=ops, returns=["out"])}, schedule=["demo"])
+   with TemporaryDirectory() as directory:
+       path = Path(directory) / "model.yaml"
+       path.write_text(yaml.safe_dump(spec))
+       model = load_model(path, init_seed=9)
+
+   report = analyze_symmetry(model)
+   flow = analyze_dependencies(report, output="E")
+   chosen = flow["0.demo.chosen"]
+   print(chosen["data"])                # ['initial.x', '0.demo.neg']
+   print(chosen["controls"])            # ['0.demo.test']
+   print(chosen["activity"])            # fixed
+   print(chosen["predicate_activity"])  # tracked
+   for item in proof_obligations(report, output="E"):
+       if item["kind"] == "predicate":
+           print(item["predicate"], item["threshold"], item["trace"])
+
+``activity`` tracks structural coordinate dependence along numerical
+operands on the current branch. ``predicate_activity`` describes the
+comparison operand. ``control_activity`` includes inherited decisions,
+such as the construction of the edge list. For the one-step
+``pair_response.yaml`` example the predicate is fixed for each atom pair
+even though the selected radial values vary. A standalone Core can
+report ``unknown`` when it lacks a producer. Use a built model to include
+the actual embedding and readout.
+
+``proof_obligations`` follows ``premises`` for symmetry. A composite
+quadrature proof may bypass interior nodes. The derivative analysis
+keeps the executed operands, including those interior nodes. Domain
+requirements such as :math:`u+c>0` for
+:math:`\operatorname{rsqrt\_offset}(u,c)=(u+c)^{-1/2}` carry the operand
+and offset. A positive offset alone gives no lower bound on a signed
+input. An assumed domain or branch condition states the scope of the
+fixed-branch check. Matching across a boundary remains a separate question.
+
 Follow the implementation
 --------------------------
 
@@ -110,7 +222,8 @@ stated otherwise.
    the packed layout and the literal options, then lowers the map.
    Keep the check next to the operation's actual parameter sharing,
    dtype conversions and normalization order.
-2. **State the identity.** In ``symmetry.py`` a rule records the
+2. **State the identity.** Register the local contract in ``contracts.py``.
+   In ``symmetry.py`` a rule records the
    explanation, assumptions and applicable actions. Check option
    values and layouts in ``_local`` or the relevant representation
    helper. A missing proof stays ``unknown``. Give a concrete
@@ -124,8 +237,8 @@ stated otherwise.
    ``packed_symmetry.py`` compares the live normalization parameters
    with the source literal. A model adapter must check the actual
    operation, including the path from the final energy to coordinates.
-4. **Review the reverse path.** ``derivatives.py`` follows live
-   dependencies and identifies coordinate activity. Check detach
+4. **Review the reverse path.** ``dependencies.py`` tracks which operands
+   can affect each output. ``derivatives.py`` checks their pullbacks. Check detach
    operations, maxima, masks and shared state. Test both a smooth
    branch and a branch boundary if one exists. Specify assumptions
    for training randomness separately from evaluation.
@@ -246,7 +359,7 @@ combination of literals and port actions to make it visible there.
 
 .. code-block:: bash
 
-   python -m pytest -q test/recipes/test_recipe_contracts.py
+   python -m pytest -q test/recipes/test_recipe_contracts.py test/certification/test_operator_contracts.py
    python -m pytest -q test/certification/test_recipe_preservation.py
    enerzyme audit contracts --cases cases.csv > contracts.csv
    enerzyme audit rewrites --family named --max-variants 4 schnet

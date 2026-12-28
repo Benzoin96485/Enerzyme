@@ -256,6 +256,8 @@ def test_pipeline_recipes_contribute_to_coverage():
     assert {"slot_invariants", "slot_mean"} <= set(report["examples"]["slot_invariants"]["ops"])
     assert {"mish", "species_linear", "sparse_cg"} <= set(report["examples"]["species_feedback"]["ops"])
     assert not report["missing_ops"]
+    for family in report["operator_contracts"].values():
+        assert family["missing"] == family["stale"] == family["unreviewed"] == []
     assert "map_before_inverse" in report["examples"]["so2_bottleneck"]["explored"]
     assert not report["unobserved_rules"]
     for name, count in (("physnet", 5), ("spookynet", 9)):
