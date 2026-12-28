@@ -95,29 +95,39 @@ def test_window_sources(name, power):
     report = explain_continuity(model)
     assert report["status"] == "guarded" and min(c["power"] for c in report["checks"]) == power
     if name == "penne":
-        assert {c["cutoff"] for c in report["checks"]} == {4.0, 6.0}
+        assert {c["cutoff"] for c in report["checks"] if c["graph"] != "scalar"} == {4.0, 6.0}
+        # A displaced site's scalar distance need not equal the atom distance.
+        scalar, = [c for c in report["checks"] if c["graph"] == "scalar"]
+        assert scalar["cutoff"] is None and scalar["operation"] == "windowed_sine"
         assert explain_continuity(model, order=2)["status"] == "risk"
 
 
 def test_independent_columns_for_edge_and_angle_gates():
     model = build(entry("dpa3"))
     report = explain_continuity(model, order=2)
-    assert report["status"] == "guarded"
+    # The two list boundaries are smooth. The floor on the product
+    # of two lengths is a different, non-radial switching surface.
+    assert report["status"] == "risk"
+    assert explain_continuity(model, order=0)["status"] == "guarded"
+    assert any(c["operation"] == "clamp" and c["threshold"] == 1.e-12 for c in report["checks"])
     for c in report["checks"]:
-        assert c["power"] == 3
+        if c["graph"] == "scalar":
+            assert c["cutoff"] is None and c["operation"] == "clamp"
+            continue
+        assert c["power"] in (3, 6)
         assert ("edge_switch" if c["cutoff"] == 6 else "angle_switch") in c["path"]
     # Substitute the 6 Å edge gate on just one of the two 4 Å legs.
     spec = deepcopy(model.recipe_spec)
     op = next(o for o in spec["blocks"]["init"]["ops"] if o[0] == "g2")
     op[2] = "sw"
     result = explain_continuity(stage(model, spec))
-    risks = [c for c in result["checks"] if c["status"] == "risk"]
+    risks = [c for c in result["checks"] if c["status"] == "risk" and c["graph"] != "scalar"]
     assert risks and all(c["leg"] == "incoming" and c["reason"] == "window_too_wide" for c in risks)
     config = entry("dpa3")
     next(layer for layer in config["layers"] if layer["name"] == "DPA3Radial")["params"]["switch"] = (
         "exponential"
     )
-    assert explain_continuity(build(config))["status"] == "risk"
+    assert explain_continuity(build(config), order=0)["status"] == "risk"
 
 
 def test_biased_paths_need_a_gate_after_the_projection():
@@ -221,8 +231,11 @@ def test_moving_centers_and_anchor_mass():
 def test_empty_role_branch_checks_the_last_map(name):
     model = build(entry(name))
     result = explain_continuity(model)
-    assert result["status"] == "guarded"
+    assert result["status"] == "risk" and explain_continuity(model, order=0)["status"] == "guarded"
+    floors = [r for r in result["checks"] if r["status"] == "risk"]
+    assert floors and all(r["condition"]["kind"] == "receiver_floor" for r in floors)
     branch = next(row for row in result["checks"] if row.get("role") == "empty_graph")
+    assert branch["status"] == "guarded" and branch["row_guard"]
     spec = deepcopy(model.recipe_spec)
     _, programs = check_recipe(spec)
     assert any(op.name == "out" for op in programs[branch["block"]].ops)

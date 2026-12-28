@@ -34,6 +34,13 @@ class OperatorContract:
     parameters: tuple[str, ...] = ()
     resolver: Callable | None = field(default=None, repr=False)
 
+    # Transfer of a disappearing row's order through the local map.
+    # Specialized reductions and unreviewed maps have no implicit zero rule.
+    boundary: str | None = None
+    # Exponent on a factor at a simple zero. Negative powers require a
+    # lower bound on the base, positive powers require an upper bound.
+    exponent: int | float | None = None
+
     def resolve(self, literal=None, *, training=True, arity=None):
         """Specialize a declaration before binding the implicit operands.
 
@@ -73,6 +80,15 @@ def _feature_norm(base, literal, training, arity):
     return replace(base, row_guard=1, branches=("empty_rows",)) if arity == 2 else base
 
 
+def _power_window(base, literal, training, arity):
+    return replace(base, exponent=literal["power"]) if literal else base
+
+
+def _switch_window(base, literal, training, arity):
+    # Both flat ends of a C^k smoothstep agree through derivative k.
+    return replace(base, exponent=literal["order"] + 1) if literal else base
+
+
 def _when(kind, applies):
     def resolve(base, literal, training, arity):
         return replace(base, branches=(*base.branches, kind)) if applies(literal or {}) else base
@@ -100,135 +116,174 @@ def _recipe(add):
     """Schema 1 and 2. Specialized lemmas are refined against typed ports."""
     add("angular_sum", "chain", "angular_bilinear")
     add("attention", "attention", "attention", implicit=("topology",),
-        resolver=_when("active_set", lambda opt: opt.get("normalization", "softmax") in ("softmax", "dpa4")))
+        resolver=_when("active_set", lambda opt: opt.get("normalization", "softmax") in ("softmax", "dpa4")),
+        boundary="attention")
     add("axial", "chain", "axial_product", branches=("branch",))
-    add("axial_linear", "chain", "axial_linear", implicit=("direction", "frame"))
+    add("axial_linear", "chain", "axial_linear", implicit=("direction", "frame"), boundary="preserve")
     add("balance", "chain", "equilibrate_charge", implicit=("batch_seg",),
         resolver=_when("fallback", lambda opt: opt.get("fallback") == "uniform"))
     add("batch_normalization", "chain", "irreps_batch_norm")
-    add("bilinear", "chain", "bilinear channel_outer")
-    add("cartesian", "chain", "cartesian_contract cartesian_couple cartesian_project stf_apply stf_outer "
-        "stf_trace_cube vector_tensor_invariants")
-    add("channels", "chain", "add concat head_split replace_scalar roll_channels split split_widths sub")
-    add("complex", "chain", "focus_so2_linear so2_complex so2_linear so2_uv")
-    add("contract", "chain", "contract")
+    add("bilinear", "chain", "bilinear channel_outer", boundary="product")
+    add("cartesian", "chain", "cartesian_contract cartesian_couple stf_apply stf_outer", boundary="product")
+    add("cartesian", "chain", "cartesian_project", boundary="preserve")
+    add("cartesian", "chain", "stf_trace_cube vector_tensor_invariants")
+    add("channels", "chain", "add concat sub", boundary="mix")
+    add("channels", "chain", "head_split split split_widths", boundary="preserve")
+    add("channels", "chain", "replace_scalar roll_channels")
+    add("complex", "chain", "focus_so2_linear so2_uv", boundary="local")
+    add("complex", "chain", "so2_complex", boundary="mix")
+    add("complex", "chain", "so2_linear", boundary="affine")
+    add("contract", "chain", "contract", boundary="product")
     add("copy_norm", "chain", "irreps_norm")
     add("copy_normalization", "chain", "irreps_shifted_layer_norm")
-    add("couple", "chain", "couple")
+    add("couple", "chain", "couple", boundary="product")
     add("degree_mix", "chain", "degree_mix path_mix")
     add("degree_norm", "chain", "coupled_rms sphc_invariants tensor_rms")
     add("degree_norm", "chain", "degree_rms", branches=("branch",))
     add("degree_norm", "chain", "vector_norm", resolver=_when("extremum", lambda opt: opt.get("norm_type") == "max_min"))
     add("degree_projection", "chain", "degree_projection")
     add("density", "chain", "density_normalize", branches=("branch",))
-    add("dot", "chain", "channel_gram cross_gram degree_bilinear degree_dot dot irreps_dot "
-        "scalar_vector_gram")
+    add("dot", "chain", "channel_gram cross_gram degree_bilinear irreps_dot scalar_vector_gram")
+    add("dot", "chain", "degree_dot dot", boundary="product")
     add("dropout", "chain", "dropout", resolver=_dropout)
     add("dyad", "chain", "cartesian_powers")
-    add("dyad", "chain", "cartesian_dyad", branches=("branch",))
+    add("dyad", "chain", "cartesian_dyad", branches=("branch",), boundary="free")
     add("edge_residual", "chain", "edge_residual", implicit=("receiver_rows",), row_guard=2, branches=("empty_graph",))
     add("edge_residual", "chain", "row_residual", row_guard=2, branches=("empty_rows",))
     add("feature_norm", "chain", "feature_norm", resolver=_feature_norm)
     add("field", "chain", "multipole_field")
-    add("fragment", "chain", "fragment_mean fragment_receiver fragment_sender sum_fragment_edges",
-        implicit=("fragments",), branches=("branch",))
+    add("fragment", "chain", "fragment_mean", implicit=("fragments",), branches=("branch",))
+    add("fragment", "chain", "fragment_receiver fragment_sender", implicit=("fragments",), branches=("branch",),
+        boundary="free")
+    add("fragment", "chain", "sum_fragment_edges", implicit=("fragments",), branches=("branch",),
+        boundary="sum")
     add("fragment", "chain", "fragment_residual", implicit=("fragment_rows",), row_guard=2, branches=("empty_rows",))
     axial = _when("axial", lambda opt: not opt.get("projection_smoothing"))
     add("frame_pair", "chain", "frame_pair", implicit=("topology",), resolver=axial)
     add("frame_reduce", "chain", "frame_reduce", resolver=axial)
-    add("gate", "chain", "degree_gate degree_modulate density_product focus_gate head_mul "
-        "irreps_head_mul irreps_scale mul so2_gate sphc_gate sphere_gate "
-        "weighted_channels")
-    add("gather", "chain", "receiver sender", implicit=("topology",))
+    add("gate", "chain", "degree_gate degree_modulate density_product head_mul irreps_head_mul irreps_scale mul "
+        "sphc_gate weighted_channels", boundary="product")
+    add("gate", "chain", "focus_gate so2_gate sphere_gate", boundary="local")
+    add("gather", "chain", "receiver sender", implicit=("topology",), boundary="free")
     add("gather", "chain", "incoming outgoing", implicit=("triplets",))
     add("gaunt", "chain", "gaunt_bispectrum")
     add("graph_drop_path", "chain", "graph_drop_path", implicit=("batch_seg",))
     add("graph_softmax", "chain", "graph_softmax", implicit=("batch_seg",))
-    add("grid", "chain", "s2_grid s2_project s2_swiglu")
-    add("harmonics", "chain", "cartesian_harmonics neighbor_harmonics polynomial_harmonics")
-    add("harmonics", "chain", "harmonics irreps_harmonics irreps_so3_harmonics unit_harmonics", implicit=("direction",))
-    add("irrep_gate", "chain", "irreps_gate irreps_sigmoid_gate")
-    add("layout", "chain", "degree degree_scalars irreps_bilinear_split irreps_embed irreps_pack "
-        "irreps_to_sphere irreps_unpack sphere_to_irreps split_degrees")
-    add("lift", "chain", "rotate_inv rotate_transpose", implicit=("direction", "frame"), branches=("branch",))
-    add("linear", "chain", "basis_projection linear linear_no_bias zero_linear zero_linear_no_bias")
+    add("grid", "chain", "s2_grid s2_project", boundary="preserve")
+    add("grid", "chain", "s2_swiglu")
+    add("harmonics", "chain", "cartesian_harmonics polynomial_harmonics", boundary="local")
+    add("harmonics", "chain", "neighbor_harmonics")
+    add("harmonics", "chain", "harmonics irreps_harmonics irreps_so3_harmonics unit_harmonics",
+        implicit=("direction",), boundary="free")
+    add("irrep_gate", "chain", "irreps_gate")
+    add("irrep_gate", "chain", "irreps_sigmoid_gate", boundary="local")
+    add("layout", "chain", "degree irreps_to_sphere irreps_unpack sphere_to_irreps", boundary="preserve")
+    add("layout", "chain", "degree_scalars irreps_bilinear_split irreps_embed irreps_pack")
+    add("layout", "chain", "split_degrees", boundary="local")
+    add("lift", "chain", "rotate_inv rotate_transpose", implicit=("direction", "frame"), branches=("branch",),
+        boundary="preserve")
+    add("linear", "chain", "basis_projection linear_no_bias zero_linear_no_bias", boundary="preserve")
+    add("linear", "chain", "linear", boundary="affine")
+    add("linear", "chain", "zero_linear", boundary="local")
     add("linear", "chain", "species_linear", implicit=("Za",))
     add("matrix", "chain", "matrix_pack matrix_split stf_matrix")
-    add("monomial", "chain", "cartesian_basis")
+    add("monomial", "chain", "cartesian_basis", boundary="local")
     add("neighbors", "chain", "mask_neighbors neighbor_receiver neighbor_sender neighbor_softmax "
         "neighbor_value_sum sum_neighbors")
     add("nonlocal", "chain", "euclidean_attention", implicit=("Ra", "batch_seg"))
-    add("norm", "chain", "norm pair_distance")
-    add("normalize", "chain", "normalize_moment", domains=("nonzero_mass",))
-    add("ones", "chain", "ones", layout="rows")
-    add("orders", "chain", "dynamic_degree_mix so2_merge so2_modulate so2_split")
-    add("other", "chain", "sum_other_receiver", implicit=("topology",))
+    add("norm", "chain", "norm")
+    add("norm", "chain", "pair_distance", boundary="local")
+    add("normalize", "chain", "normalize_moment", domains=("nonzero_mass",), boundary="domain", exponent=-1)
+    add("ones", "chain", "ones", layout="rows", boundary="free")
+    add("orders", "chain", "dynamic_degree_mix", boundary="local")
+    add("orders", "chain", "so2_merge", boundary="mix")
+    add("orders", "chain", "so2_modulate", boundary="product")
+    add("orders", "chain", "so2_split", boundary="preserve")
+    add("other", "chain", "sum_other_receiver", implicit=("topology",), boundary="sum")
     add("performer", "chain", "performer", implicit=("batch_seg",), branches=("branch",))
-    add("phase_product", "chain", "so2_product")
-    add("power_filter", "chain", "power_mix", implicit=("receiver_rows",), row_guard=2, branches=("empty_graph",))
+    add("phase_product", "chain", "so2_product", boundary="local")
+    add("power_filter", "chain", "power_mix", implicit=("receiver_rows",), row_guard=2,
+        branches=("empty_graph",), boundary="empty_zero")
     add("power_filter", "chain", "power_filter", layout="parameter")
     add("power_norm", "chain", "power_norm")
     add("product", "chain", "matrix_product")
     add("projection", "chain", "cartesian_conditioned cartesian_linear cartesian_path_mix focus_so3_linear "
-        "irreps_affine irreps_conditioned irreps_linear irreps_linear_rs "
-        "orthonormal_probe so3_linear")
+        "irreps_conditioned orthonormal_probe")
+    add("projection", "chain", "irreps_affine irreps_linear irreps_linear_rs", boundary="affine")
+    add("projection", "chain", "so3_linear", boundary="local")
     add("radial_attention", "chain", "sinc_attention")
-    add("reduce", "chain", "index_add_receiver mean_receiver sum_receiver sum_sender", implicit=("topology",))
+    add("reduce", "chain", "index_add_receiver sum_receiver sum_sender", implicit=("topology",), boundary="sum")
+    add("reduce", "chain", "mean_receiver", implicit=("topology",), boundary="mean")
     add("reduce", "chain", "sum_triplets", implicit=("triplets",))
-    add("rejection", "chain", "rejection_inner vector_rejection")
-    add("reverse", "chain", "edge_reverse", implicit=("topology", "vij_sr"))
-    add("rotary", "chain", "rotary_dot")
-    add("rotate", "chain", "rotate", implicit=("direction", "frame"), branches=("branch",))
+    add("rejection", "chain", "rejection_inner", boundary="local")
+    add("rejection", "chain", "vector_rejection")
+    add("reverse", "chain", "edge_reverse", implicit=("topology", "vij_sr"), boundary="preserve")
+    add("rotary", "chain", "rotary_dot", boundary="local")
+    add("rotate", "chain", "rotate", implicit=("direction", "frame"), branches=("branch",), boundary="preserve")
     add("route", "chain", "bank_join")
     add("rows", "chain", "node_sum row_gather row_sum")
-    add("scalar", "chain", "abs asinh channel_bias coordination coordination_scale "
-        "descriptor_calibration exp_normal expert_sum fourier_basis "
-        "gated_mlp gaussian_grid gelu head_dot head_linear head_norm head_score "
-        "layer_norm leaky_relu learned_sum mish mix_modes normalized_silu "
-        "normalized_smooth_leaky_relu order_contract "
-        "radial_mlp relu repeat_channels residual_mlp residual_stack rotary "
-        "scaled_activation shifted_softplus sigmoid silu silut smooth_leaky_relu "
-        "softplus tanh tempered")
+    add("scalar", "chain", "abs relu leaky_relu", branches=("kink",), boundary="preserve")
+    add("scalar", "chain", "head_norm head_score mix_modes normalized_smooth_leaky_relu scaled_activation "
+        "smooth_leaky_relu", boundary="local")
+    add("scalar", "chain", "asinh channel_bias coordination coordination_scale descriptor_calibration expert_sum "
+        "fourier_basis gated_mlp gaussian_grid head_linear learned_sum mish "
+        "repeat_channels residual_mlp residual_stack rotary tempered")
+    add("scalar", "chain", "exp_normal", boundary="window")
+    add("scalar", "chain", "gelu normalized_silu shifted_softplus silu silut tanh", boundary="preserve")
+    add("scalar", "chain", "head_dot order_contract", boundary="product")
+    add("scalar", "chain", "layer_norm radial_mlp", boundary="affine")
+    add("scalar", "chain", "sigmoid softplus", boundary="free")
     add("scalar", "chain", "complex_contract mps_phase", branches=("branch",))
-    add("scalar", "chain", "ones_like", layout="rows")
-    add("scalar", "chain", "clamp", branches=("clamp",))
-    add("scalar", "chain", "channel_max", branches=("extremum",))
-    add("scalar", "chain", "divide_offset distance_divide", domains=("nonzero_shift",))
-    add("scalar", "chain", "sqrt", domains=("positive_root",))
-    add("scalar", "chain", "rsqrt_offset sqrt_offset", domains=("positive_shift",))
-    add("scalar", "chain", "power_window windowed_sine", branches=("radial_clip",))
-    add("scalar", "chain", "switch_window", branches=("switch",))
-    add("scalar", "chain", "normalize_receiver", implicit=("receiver_rows",), branches=("receiver_floor",))
-    add("scalar", "chain", "pair_radial_mlp species_gates", implicit=("topology",))
-    add("scalar", "chain", "where_lt", predicate=0, branches=("predicate",))
+    add("scalar", "chain", "ones_like", layout="rows", boundary="free")
+    add("scalar", "chain", "clamp", branches=("clamp",), boundary="local")
+    add("scalar", "chain", "channel_max", branches=("extremum",), boundary="local")
+    add("scalar", "chain", "divide_offset distance_divide", domains=("nonzero_shift",), boundary="domain", exponent=-1)
+    add("scalar", "chain", "sqrt", domains=("positive_root",), boundary="domain", exponent=.5)
+    add("scalar", "chain", "rsqrt_offset", domains=("positive_shift",), boundary="domain", exponent=-.5)
+    add("scalar", "chain", "sqrt_offset", domains=("positive_shift",), boundary="domain", exponent=.5)
+    add("scalar", "chain", "power_window", branches=("radial_clip",), boundary="window", resolver=_power_window)
+    add("scalar", "chain", "windowed_sine", branches=("radial_clip",), boundary="window", exponent=6)
+    add("scalar", "chain", "switch_window", branches=("switch",), boundary="window", resolver=_switch_window)
+    add("scalar", "chain", "normalize_receiver", implicit=("receiver_rows",), branches=("receiver_floor",),
+        boundary="mass")
+    add("scalar", "chain", "pair_radial_mlp", implicit=("topology",), boundary="local")
+    add("scalar", "chain", "species_gates", implicit=("topology",))
+    add("scalar", "chain", "where_lt", predicate=0, branches=("predicate",), boundary="select")
     add("scalar", "species", "species_mlp", implicit=("Za",))
-    add("scale", "chain", "divide", resolver=_divide)
-    add("scale", "chain", "bounded_scale channel_scale learned_scale scale tanh_channel_scale "
-        "variance_scale")
-    add("shell", "chain", "shell_decay shell_gate shell_scale")
-    add("shell", "chain", "shell_mix", implicit=("receiver_rows",), row_guard=2, branches=("empty_graph",))
+    add("scale", "chain", "divide", resolver=_divide, boundary="preserve")
+    add("scale", "chain", "bounded_scale", boundary="local")
+    add("scale", "chain", "channel_scale learned_scale scale tanh_channel_scale variance_scale",
+        boundary="preserve")
+    add("shell", "chain", "shell_decay")
+    add("shell", "chain", "shell_gate", boundary="product")
+    add("shell", "chain", "shell_scale", boundary="preserve")
+    add("shell", "chain", "shell_mix", implicit=("receiver_rows",), row_guard=2,
+        branches=("empty_graph",), boundary="empty_zero")
     add("shell", "chain", "shell_filter", layout="parameter")
     add("shell_invariants", "chain", "density_invariants")
-    add("site_pairs", "chain", "site_neighbors site_vectors", implicit=("topology",))
+    add("site_pairs", "chain", "site_neighbors", implicit=("topology",))
+    add("site_pairs", "chain", "site_vectors", implicit=("topology",), boundary="local")
     add("site_update", "chain", "site_step")
     add("slot_dot", "chain", "slot_attention")
     add("slot_norms", "chain", "slot_invariants", branches=("branch",))
     add("slots", "chain", "slot_gather slot_join slot_mean slot_reverse slot_split")
-    add("softmax", "attention", "softmax_receiver", implicit=("topology",))
-    add("species", "chain", "species species_select", implicit=("Za", "endpoint"))
+    add("softmax", "attention", "softmax_receiver", implicit=("topology",), boundary="attention")
+    add("species", "chain", "species", implicit=("Za", "endpoint"), boundary="free")
+    add("species", "chain", "species_select", implicit=("Za", "endpoint"), boundary="select")
     add("sphere_norm", "chain", "irreps_layer_norm irreps_rms_norm sphere_norm")
     add("sphere_seed", "chain", "sphere_seed")
     add("spherical_quadrature", "chain", "lebedev_product")
     add("spin", "spin", "spin_convolution")
     add("symmetric", "chain", "irreps_symmetric")
     add("symmetric_product", "chain", "anticommutator matrix_square")
-    add("tensor_product", "chain", "channel_product group_sparse_cg irreps_channelwise irreps_depthwise "
-        "irreps_depthwise_shared irreps_fc irreps_fc_rs irreps_square irreps_tp "
-        "irreps_uuu sparse_cg")
+    add("tensor_product", "chain",
+        "channel_product irreps_channelwise irreps_depthwise irreps_depthwise_shared irreps_fc "
+        "irreps_tp sparse_cg", boundary="product")
+    add("tensor_product", "chain", "group_sparse_cg irreps_fc_rs irreps_square irreps_uuu")
     add("transport", "chain", "transport_sum", implicit=("direction", "topology"))
     add("wigner_sum", "chain", "wigner_sum")
     add("zero", "chain", "cartesian_zeros", layout="rows")
-    add("zonal", "chain", "zonal_seed")
+    add("zonal", "chain", "zonal_seed", boundary="preserve")
 
 
 def _cloud(add):
@@ -282,7 +337,7 @@ def _layers(add):
         "FACTORadialLayer GaussianRBFLayer PENNeRadialLayer PathRadialLayer")
     add("radial", "chain", "DPA3RadialLayer GRACERadialLayer HyFFRadialLayer SphericalBesselRadialLayer "
         "SubgraphRadialLayer", branches=("branch",))
-    add("radial", "chain", "SphericalBesselRBFLayer", branches=("radial_clip",))
+    add("radial", "chain", "SphericalBesselRBFLayer", branches=("radial_clip",), boundary="window", exponent=1)
     add("range", "chain", "RangeSeparationLayer", branches=("branch",))
     add("readout", "chain", "CACEEnergyReadout CAMPEnergyReadout FACTOEnergyReadout HierachicalReadout "
         "NormalizedEnergyReadout SimpleReadout")
@@ -349,7 +404,7 @@ def grid_operand(node):
     )
 
 
-_SCALAR_GATES = frozenset(("clamp", "extremum", "switch", "radial_clip", "receiver_floor"))
+_SCALAR_GATES = frozenset(("clamp", "kink", "extremum", "switch", "radial_clip", "receiver_floor"))
 
 
 def selects_branch(node, branches, index):

@@ -1,8 +1,8 @@
 """Local sufficient conditions for continuity under discrete changes of a recipe graph.
 
-Analyze the checked source programs, before lowering, sharing or fusion. Assume
-smooth bounded coefficients on fixed graphs. Track powers of (cutoff - distance)
-factored out of each edge value. Never specialize to current parameter values.
+Combine specialized row and leg proofs with live output, domain and branch
+obligations. Orders are local sufficient conditions under the stated smooth
+fixed-branch hypotheses. Never specialize to current trainable parameters.
 """
 
 from __future__ import annotations
@@ -11,13 +11,13 @@ import math
 from dataclasses import dataclass, replace
 from functools import partial
 
-from .contractions import _PRODUCTS
+from .contracts import RECIPE, operator_contract
 from .ir import check_recipe
 
 # Only derivatives through order two are requested. Three is also a conservative
 # bound on flat bump functions and on a window already zero near the boundary.
 _POWERS = {
-    "bessel_root": 1,
+    "bessel_root": operator_contract("SphericalBesselRBFLayer", family="layer").exponent,
     "smooth_bessel": 3,
     "cosine": 2,
     "cosine_multiply_first": 2,
@@ -37,131 +37,17 @@ _POWERS = {
     "smooth": 3,
 }
 _DOMAINS = {"edge": "short", "fragment_edge": "fragment"}
-_SUM = {"sum_receiver", "sum_sender", "sum_other_receiver", "index_add_receiver", "sum_fragment_edges"}
-_PRODUCT = {
-    *_PRODUCTS,
-    "channel_outer",
-    "density_product",
-    "shell_gate",
-    "stf_apply",
-    "stf_outer",
-    "irreps_head_mul",
-    "irreps_depthwise",
-    "cartesian_couple",
-    "irreps_depthwise_shared",
-    "irreps_tp",
-    "irreps_channelwise",
-    "irreps_fc",
-    "degree_modulate",
-    "sparse_cg",
-    "sphc_gate",
-    "so2_modulate",
-    "degree_gate",
-    "degree_dot",
-    "couple",
-    "bilinear",
-    "channel_product",
-    "weighted_channels",
-    "irreps_scale",
-    "order_contract",
-}
-_MIX = {"add", "sub", "concat", "so2_merge", "so2_complex"}
-_PRESERVE = {
-    "linear_no_bias",
-    "silu",
-    "shifted_softplus",
-    "scale",
-    "divide",
-    "split",
-    "split_widths",
-    "head_split",
-    "so2_split",
-    "rotate",
-    "rotate_inv",
-    "rotate_transpose",
-    "s2_grid",
-    "s2_project",
-    "zonal_seed",
-    "degree",
-    "channel_scale",
-    "learned_scale",
-    "irreps_to_sphere",
-    "sphere_to_irreps",
-    "gelu",
-    "normalized_silu",
-    "tanh",
-    "zero_linear_no_bias",
-    "cartesian_project",
-    "irreps_unpack",
-    "axial_linear",
-    "basis_projection",
-    "variance_scale",
-    "edge_reverse",
-    "shell_scale",
-    "tanh_channel_scale",
-    "silut",
-}
-_AFFINE = {"linear", "radial_mlp", "layer_norm", "so2_linear", "irreps_linear_rs", "irreps_affine"}
-_FREE = {
-    "sender",
-    "receiver",
-    "fragment_sender",
-    "fragment_receiver",
-    "species",
-    "ones",
-    "ones_like",
-    "irreps_harmonics",
-    "irreps_so3_harmonics",
-    "sigmoid",
-    "softplus",
-    "harmonics",
-    "unit_harmonics",
-    "cartesian_dyad",
-}
-# The value's order is unknown, but the operation cannot couple different
-# neighbors. A subsequent explicit window can still protect the reduction.
-_LOCAL = {
-    "sphere_gate",
-    "so3_linear",
-    "mix_modes",
-    "channel_max",
-    "rejection_inner",
-    "irreps_sigmoid_gate",
-    "normalized_smooth_leaky_relu",
-    "smooth_leaky_relu",
-    "head_score",
-    "head_norm",
-    "dynamic_degree_mix",
-    "focus_gate",
-    "focus_so2_linear",
-    "rsqrt_offset",
-    "clamp",
-    "normalize_moment",
-    "bounded_scale",
-    "rotary_dot",
-    "scaled_activation",
-    "so2_gate",
-    "so2_product",
-    "so2_uv",
-    "zero_linear",
-    "cartesian_harmonics",
-    "cartesian_basis",
-    "pair_radial_mlp",
-    "pair_distance",
-    "site_vectors",
-    "windowed_sine",
-    "power_window",
-    "polynomial_harmonics",
-    "split_degrees",
-    "switch_window",
-    "abs",
-    "where_lt",
-}
+_SUM = {name for name, rule in RECIPE.items() if rule.boundary == "sum"}
+_LOCAL = {name for name, rule in RECIPE.items() if rule.boundary == "local"}
+
+
+def _resolved(op, *, training=True):
+    return operator_contract(op.kind).resolve(op.literal, training=training, arity=len(op.inputs))
 
 
 @dataclass(frozen=True)
 class _Fact:
-    power: int | None
+    power: int | float | None
     reason: str
     path: tuple[str, ...]
     # A packed field can contain both gates and raw channels. Mixing channels
@@ -174,14 +60,18 @@ class _Fact:
     # A clipped primitive may end strictly before the list changes. Keep
     # its own zero order separate from its (flat) outer-boundary behavior.
     clip: tuple[float, int] | None = None
+    # A finite row of unspecified order is safe under multiplication
+    # by a gate. An unresolved domain is not.
+    regular: bool = True
 
     def via(self, name, *, support=None):
-        return _Fact(self.power, self.reason, (*self.path, name), support=support)
+        return _Fact(self.power, self.reason, (*self.path, name), support=support, regular=self.regular)
 
 
 @dataclass(frozen=True)
 class _Columns:
     fields: tuple
+    lower_bounds: tuple = ()
 
     def at(self, name, cutoff):
         columns = []
@@ -221,25 +111,30 @@ def _window(name, kind, radius, boundary, *, positive=False):
         return _Fact(0, "window_too_wide", (name,), support=support)
     power = _POWERS[kind]
     if radius < boundary:
-        # A Bessel root at a prescribed radius need not clip the function.
-        clipped = kind in {"exponential", "cosine", "cosine_multiply_first", "xplor"}
+        # Only actual compact-support branches create internal surfaces.
+        clipped = kind in {"exponential", "cosine", "cosine_multiply_first", "xplor", "bessel_root"}
         return _Fact(3, "window", (name,), support=support, clip=(radius, power) if clipped else None)
     return _Fact(power, "window" if power else "nonzero_window", (name,), support=support)
 
 
 def _weakest(facts):
-    # Report a concrete unguarded branch first, then any unresolved branch.
+    for fact in facts:
+        if not fact.regular or (fact.power or 0) < 0:
+            return fact
     return min(
         facts, key=lambda f: (0 if f.power == 0 else 1 if f.power is None else 2, f.power or 0, -len(f.path))
     )
 
 
 def _product(facts):
-    # A known factor can still guard an arbitrary bounded row-local value.
+    # An operand with no proven bound cannot spend a zero from another row.
+    for fact in facts:
+        if not fact.regular:
+            return fact
     power = sum(f.power or 0 for f in facts)
-    if power:
+    if power or any((f.power or 0) < 0 for f in facts):
         path = dict.fromkeys(k for f in facts if f.power for k in f.path)
-        return _Fact(power, "window", tuple(path))
+        return _Fact(power, "window" if power > 0 else "singular_factor", tuple(path))
     # Prefer actionable causes over a longer but uninformative path through
     # the node features. In particular, flag a mismatch of radii at its source.
     priority = {"ungated_message": 0, "affine_bias": 1, "last_neighbor": 2}
@@ -255,31 +150,44 @@ def _preserves_zero(op):
         from e3nn import o3
 
         return not any(ir.is_scalar() for _, ir in o3.Irreps(op.literal["out"]))
-    return op.kind in _PRESERVE
+    return _resolved(op).boundary == "preserve"
 
 
-def _edge(op, name, facts, cutoff):
+def _edge(op, name, facts, cutoff, domain=None):
     kind = op.kind
     if kind in {"switch_window", "power_window", "windowed_sine", "exp_normal"} and not facts[0].distance:
         # Scalar type and spelling are insufficient. In particular, a user
         # instruction may bind bond_length before its first free reference.
         return _Fact(None, "unverified_distance", (*op.inputs, name))
-    if kind in _PRODUCT:
+    contract = _resolved(op)
+    rule = contract.boundary
+    if rule == "domain":
+        if not domain or domain[1] is None:
+            return _Fact(None, "unproved_domain", (*op.inputs, name), regular=False)
+        _, power, root = domain
+        if root is not None and root != cutoff:
+            power = 0  # The pole on the outer graph is bounded at an inner clip.
+        factor = _Fact(power, "singular_factor" if power < 0 else "bounded_factor", (name,))
+        return _product([facts[0], factor]).via(name) if len(facts) == 2 else factor
+    if rule == "product":
         support = None
         if kind == "mul" and all(f.support is not None for f in facts):
             support = min(f.support for f in facts)
         return _product(facts).via(name, support=support)
-    if kind == "switch_window":
-        family = "c3" if op.literal["order"] == 3 else "smoothstep"
-        return _window(name, family, op.literal["cutoff"], cutoff, positive=True)
-    if kind in {"power_window", "windowed_sine"}:
+    if any(not f.regular or (f.power or 0) < 0 for f in facts) and kind not in ("scale", "divide"):
+        # A nonlinear map of a divergent argument need not admit a power
+        # expansion. Do not silently preserve or discard the singularity.
+        return _Fact(None, "unproved_domain", (*op.inputs, name), regular=False)
+    if kind == "exp_normal":
+        return _window(name, "cosine", op.literal["cutoff_sr"], cutoff)
+    if rule == "window":
         radius = op.literal["cutoff"]
-        support = radius if kind == "power_window" else None
+        support = radius if kind in ("power_window", "switch_window") else None
         if radius > cutoff:
             return _Fact(0, "window_too_wide", (name,), support=support)
         # Ignore the additional sine zero. Modes can be rounded.
-        power = op.literal.get("power", 6)
-        clip = (radius, power) if radius < cutoff and power <= 2 else None
+        power = contract.exponent
+        clip = (radius, power) if radius < cutoff else None
         return _Fact(power if radius == cutoff else 3, "window", (name,), support=support, clip=clip)
     if kind == "gated_mlp":
         # The value branch has a zero-preserving activation. LayerNorm can
@@ -292,7 +200,7 @@ def _edge(op, name, facts, cutoff):
     if kind == "cartesian_powers":
         # The degree-zero component is the weight itself.
         return facts[1].via(name)
-    if kind in {"species_select", "where_lt"}:
+    if rule == "select":
         return _weakest(facts[-2:]).via(name)
     if kind == "shell_decay":
         # exp(-r / r0) is finite and nonzero. Only density and window
@@ -307,14 +215,12 @@ def _edge(op, name, facts, cutoff):
     if kind == "sphc_invariants":
         # The scalar CG contraction is homogeneous of degree two.
         return _product([facts[0], facts[0]]).via(name)
-    if kind in _MIX:
+    if rule == "mix":
         return _weakest(facts).via(name)
     if _preserves_zero(op):
         positive = kind in {"scale", "divide"} and isinstance(op.literal, (int, float)) and op.literal > 0
         return facts[0].via(name, support=facts[0].support if positive else None)
-    if kind == "exp_normal":
-        return _window(name, "cosine", op.literal["cutoff_sr"], cutoff)
-    if kind in _AFFINE or kind == "irreps_linear":
+    if rule == "affine":
         if isinstance(op.literal, dict) and op.literal.get("bias") is False:
             return facts[0].via(name)
         if kind == "radial_mlp":
@@ -326,7 +232,7 @@ def _edge(op, name, facts, cutoff):
                 return _Fact(None, "unknown_activation", (name,))
         # A trainable offset may reintroduce a constant after a perfect gate.
         return _Fact(0, "affine_bias", (name,))
-    if kind in _FREE:
+    if rule == "free":
         return _Fact(0, "ungated_message", (name,))
     return None
 
@@ -483,7 +389,9 @@ def _layers(core):
                     (1, "angle_switch", layer.switch, layer.a_rcut),
                     (1, "protected_r2", "ungated_message", None),
                     (layer.num_rbf - 4, "edge_seed", "affine_bias", None),
-                )
+                ),
+                # The fourth channel is clamp_min(r + protection, 1e-12)^2.
+                lower_bounds=(0, 0, 0, max(1.e-12, layer.env_protection) ** 2, -math.inf),
             )
         elif type(layer) is CAMPRadialLayer and layer.banks:
             fields = []
@@ -670,7 +578,13 @@ def _attention(op, args, emit, boundary):
         return _Fact(0, "ungated_message", (op.name,))
     options = op.literal or {}
     mode = options.get("normalization", "softmax")
-    gate = args[1]
+    score, gate = args[:2]
+    if not score.regular or (score.power or 0) < 0:
+        # A positive null mass bounds the denominator from below. It does
+        # not bound exp(score) times a shrinking window from above.
+        issue = _Fact(None, "unbounded_logit", score.path, regular=False)
+        emit(issue, role="logit", normalization=mode)
+        return issue.via(op.name)
     if mode == "softplus":
         return gate.via(op.name)
     if mode == "dpa4":
@@ -708,11 +622,11 @@ def _attention(op, args, emit, boundary):
     return _Fact(0, "last_neighbor", (op.name,))
 
 
-def _inner_boundaries(program, values, boundary, order, record, trace):
+def _inner_boundaries(program, values, boundary, order, record, trace, limits, prefix):
     """Trace clips and positive softmax masses inside a larger fixed graph."""
     masks = {}
     for op in program.ops:
-        if op.kind != "attention" or (op.literal or {}).get("normalization", "softmax") != "softmax":
+        if op.name not in values or op.kind != "attention" or (op.literal or {}).get("normalization", "softmax") != "softmax":
             continue
         gate = values.get(op.inputs[1])
         if gate is None or not gate.power:
@@ -729,7 +643,8 @@ def _inner_boundaries(program, values, boundary, order, record, trace):
     # order on the larger list says nothing about this inner radius.
     clips = {k: v.clip for k, v in values.items() if isinstance(v, _Fact) and v.clip}
     if clips:
-        reads = set(program.returns).union(*(op.inputs for op in program.ops))
+        reads = set(program.returns).union(*(op.inputs for op in program.ops
+                    if any(limits.live(prefix + name) for name in op.outputs)))
         for name, (radius, power) in clips.items():
             if name not in reads:
                 continue
@@ -801,7 +716,7 @@ def _triplet_inputs(spec, windows, boundary, radial):
     return result
 
 
-def _triplet_op(op, program, args, values, cutoff, region, record):
+def _triplet_op(op, program, args, values, cutoff, region, record, domain):
     """A sum into a surviving edge must not change when its partner leaves."""
 
     def emit(fact, leg):
@@ -848,8 +763,8 @@ def _triplet_op(op, program, args, values, cutoff, region, record):
             if program.ports[name].domain == "edge":
                 values[name] = _Fact(None, "unknown_operation", (name,))
             continue
-        incoming = _edge(op, name, [a.incoming for a in pairs], cutoff)
-        outgoing = _edge(op, name, [a.outgoing for a in pairs], cutoff)
+        incoming = _edge(op, name, [a.incoming for a in pairs], cutoff, domain)
+        outgoing = _edge(op, name, [a.outgoing for a in pairs], cutoff, domain)
         if incoming is None:
             if name == op.name and op.kind not in _LOCAL:
                 emit(_Fact(None, "unknown_row_coupling", ()), "both")
@@ -919,12 +834,16 @@ def _propagate_update(op, updates):
             updates[op.name] = _Fact(0, "affine_bias", (op.name,))
 
 
-def _block(program, carry, inputs, radii, record, region, spec, views, evaluation=False):
+def _block(program, carry, inputs, radii, record, region, spec, views, evaluation, limits, prefix):
     updates = {}
     bounds = dict(spec.get("site_bounds", {}))
     values = {**carry, **inputs}
     for op in program.ops:
-        if op.kind == "dropout" and (evaluation or op.literal["p"] == 0):
+        if not any(limits.live(prefix + name) for name in op.outputs):
+            continue
+        training = not evaluation and limits.values.get(prefix + op.name, {}).get("training", True)
+        contract = _resolved(op, training=training)
+        if op.kind == "dropout" and (not training or op.literal["p"] == 0):
             # Evaluation is the identity. In training a changed row count may
             # instead resample masks on surviving rows.
             op = replace(op, kind="scale", literal=1.0)
@@ -959,7 +878,8 @@ def _block(program, carry, inputs, radii, record, region, spec, views, evaluatio
         if views and views.apply(op, program, domains, args, values, record):
             continue
         if "triplet" in domains or any(program.ports[name].domain == "triplet" for name in op.outputs):
-            _triplet_op(op, program, args, values, radii["short"], region, record)
+            _triplet_op(op, program, args, values, radii["short"], region, record,
+                        limits.domains.get(prefix + op.name))
             continue
         edges = [a for a, d in zip(args, domains) if d in _DOMAINS]
         graph = next((_DOMAINS[d] for d in domains if d in _DOMAINS), "short")
@@ -968,13 +888,24 @@ def _block(program, carry, inputs, radii, record, region, spec, views, evaluatio
             if region != "inside":
                 record(graph, radii[graph], fact.via(op.name), operation=op.kind, output=op.name, **context)
 
-        if (op.kind == "divide" and isinstance(op.literal, dict) and op.literal.get("skip_empty")
+        if op.kind == "dropout" and contract.row_guard is not None and domains[0] == "node":
+            emit(_Fact(None, "empty_graph_branch", (op.inputs[0],)), role="empty_graph")
+        elif (op.kind == "divide" and contract.row_guard is not None
                 and domains[0] not in ("edge", "triplet")):
             # The implementation returns x rather than x / d when the
             # final edge leaves. A gated sum has a zero limit. A persistent
             # state need not, even if every edge message vanishes.
             key = op.inputs[0]
-            emit(updates.get(key, _Fact(None, "empty_graph_branch", (key,))), role="empty_graph")
+            if op.literal.get("trainable") or op.literal["value"] != 1:
+                emit(updates.get(key, _Fact(0, "empty_graph_branch", (key,))), role="empty_graph")
+        elif contract.boundary == "empty_zero":
+            # This mixer returns zero on an empty list. Its linear image
+            # must converge to zero on the nonempty side.
+            key = op.inputs[0]
+            if key not in updates:
+                emit(_Fact(None, "empty_graph_branch", (key,)), role="empty_graph")
+            else:
+                updates[op.name] = updates[key].via(op.name)
         elif op.kind == "site_step":
             bounds[op.name] = op.literal["radius"]
         elif op.kind == "site_neighbors":
@@ -1017,7 +948,7 @@ def _block(program, carry, inputs, radii, record, region, spec, views, evaluatio
                 domain = program.ports[name].domain
                 if domain in _DOMAINS:
                     graph = _DOMAINS[domain]
-                    value = _edge(op, name, args, radii[graph])
+                    value = _edge(op, name, args, radii[graph], limits.domains.get(prefix + name))
                     if value is None and name == op.name and op.kind not in _LOCAL:
                         # An opaque operation might change *other* rows too,
                         # independently of any gate on the disappearing row.
@@ -1088,8 +1019,9 @@ def explain_continuity(model, *, order=1, max_neighbors=None, external_cutoff=No
     For edge_set=lr or field and post-Core terms reading the original pair list,
     external_cutoff declares the actual input list radius.
     A guarded report is conditional on smooth fixed-graph operations and on the
-    specified graph construction. It covers exposed recipe reductions and
-    recognized edge readouts and physical pair terms. Set suggest=True for advice
+    specified graph construction. Follow live data and branch decisions to
+    energy (or the exposed features of a bare Core), including the readout,
+    internal radial windows and scalar switching surfaces. Set suggest=True for advice
     and a checked candidate for supported local edits. Nothing is applied.
     """
     if type(order) is not int or order not in (0, 1, 2):
@@ -1157,7 +1089,7 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
             graph = "long"
         power = fact.power
         status = "unknown" if power is None else "guarded" if power > order else "risk"
-        reason = "insufficient_order" if power and power <= order else fact.reason
+        reason = "insufficient_order" if power is not None and 0 < power <= order else fact.reason
         checks.append(
             dict(
                 graph=graph,
@@ -1236,6 +1168,11 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
         )
 
     if spec is not None:
+        from .boundary_limits import BoundaryLimits
+
+        limits = BoundaryLimits(model, spec, programs, cutoff, repeats, windows)
+        if limits.features:
+            report["energy_features"] = limits.features
         carry = {}
         if spec.get("sphc", {}).get("init") == "weighted_sum":
             # Geometry seeds the spherical coordinates before the first block.
@@ -1288,12 +1225,14 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
                     spec,
                     views,
                     evaluation,
+                    limits,
+                    f"{step}.{block}.",
                 )
 
             for region, radius in regions:
                 values = trace(region, radius, carry.get(region, {}), sink)
                 if region != "inside":
-                    _inner_boundaries(program, values, radius, order, sink, trace)
+                    _inner_boundaries(program, values, radius, order, sink, trace, limits, f"{step}.{block}.")
                 carry[region] = {
                     key: values[ret]
                     for key, ret in zip(state, program.returns)
@@ -1309,6 +1248,7 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
             outer_state = carry.get("outside", carry.get("shared", {}))
             features = outer_state.get(key, _Fact(None, "unknown_edge_state", (key,)))
             record("short", cutoff, _edge_readout(model, features), operation="edge_readout", output="Ea")
+        limits.finish(report, record)
     if not checks:
         record("short", None, _Fact(None, "no_reductions", ()))
     if getattr(model, "post_sequence", ()):

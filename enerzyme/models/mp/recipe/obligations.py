@@ -19,6 +19,7 @@ _BRANCH = {
     "empty_graph": "Keep the block edge list empty or nonempty, or check matching when its last edge leaves.",
     "empty_rows": "Keep the guarded rows empty or nonempty, or check matching when the last row leaves.",
     "switch": "Check the switch interval endpoints separately.",
+    "kink": "Check both slopes when the activation input crosses zero.",
     "clamp": "Stay on a fixed clamp branch or justify its derivative at an endpoint.",
     "extremum": "Keep the same extremizer or prove the derivative independent of a tie.",
     "axial": "Exclude zero axial projections or justify the selected derivative.",
@@ -49,6 +50,8 @@ def _branch(kind, node, row):
                     comparison="lt", threshold=literal)
     if kind in ("radial_clip", "switch", "clamp"):
         item.update(operand=node["inputs"][0], parameters=literal)
+    if kind == "kink":
+        item.update(operand=node["inputs"][0], threshold=0)
     if kind == "receiver_floor":
         item.update(operand=node["inputs"][0], reduction="sum_receiver", receiver=node["inputs"][1],
                     threshold=literal)

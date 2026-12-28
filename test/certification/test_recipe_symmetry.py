@@ -213,7 +213,7 @@ def test_obligations_reuse_grouped_paths_and_restore_older_reports(monkeypatch):
     first.pop("occurrences")
     old["outputs"][field]["diagnostics"] = [first]
     expected = symmetry_obligations(old, output=field)
-    monkeypatch.setattr(symmetry, "_paths", lambda *_: pytest.fail("second path traversal"))
+    monkeypatch.setattr(symmetry, "paths", lambda *_: pytest.fail("second path traversal"))
     assert symmetry_obligations(report, output=field) == expected
     with pytest.raises(ValueError, match="inversion violated.*focus_so2_linear.*Path:"):
         require_symmetry(report, "inversion", output=field)

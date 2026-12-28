@@ -239,8 +239,12 @@ def test_higher_order_candidate_and_unnamed_window():
 
 def test_local_cartesian_and_density_ops():
     hyff = explain_continuity(pipeline("hyff"), order=2)
-    assert hyff["status"] == "guarded"
-    assert {c["cutoff"] for c in hyff["checks"]} == {3.5, 4.5}
+    assert hyff["status"] == "risk"
+    assert {c["cutoff"] for c in hyff["checks"] if c["status"] == "guarded"} == {3.5, 4.5}
+    # A direction divided by max(r, 1e-9) has an inner derivative switch.
+    assert {(c["operation"], c["cutoff"]) for c in hyff["checks"] if c["status"] != "guarded"} == {
+        ("clamp", 1.e-9)
+    }
     for name in ("cace", "cace_ethanol"):
         model = pipeline(name)
         audit = explain_continuity(model)

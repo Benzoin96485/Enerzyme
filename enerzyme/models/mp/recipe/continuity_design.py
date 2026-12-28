@@ -57,6 +57,27 @@ _ADVICE = {
         "measure_logit_gap",
         "Measure the exiting logit's advantage and the surviving mass in each head.",
     ),
+    "unbounded_logit": (
+        "bound_logit", "Check the score at the active-set boundary before relying on the mass window.",
+    ),
+    "unproved_domain": (
+        "bound_operand", "Check the operand's range on both sides and bound the denominator away from zero.",
+    ),
+    "singular_factor": (
+        "check_pole", "Compare the pole order with the complete product's vanishing order before pooling.",
+    ),
+    "interior_singularity": (
+        "check_pole", "The operand reaches a singularity inside the live interval. Check its domain before pooling.",
+    ),
+    "branch_mismatch": (
+        "compare_branches", "Compare both selected values and their derivatives on the same switching surface.",
+    ),
+    "uniform_fallback": (
+        "inspect_fallback", "Compare the zero-mass correction with the positive-mass limit.",
+    ),
+    "signed_power_floor": (
+        "inspect_readout", "Check both signs of a density near zero, including the magnitude floor.",
+    ),
     "unknown_row_coupling": ("inspect_rows", "Check whether this operation can change surviving rows."),
     "empty_graph_branch": (
         "check_empty_graph",
@@ -144,6 +165,8 @@ def _candidate(model, report, programs, windows, *, at_sum=False):
     # Re-use the original stack to resolve optional external windows and readouts.
     shadow = SimpleNamespace(
         recipe_spec=spec,
+        # Validate the same producer fields consumed by the real readout.
+        energy_features=report.get("energy_features"),
         test_mode=getattr(model, "test_mode", False),
         pre_sequence=getattr(model, "pre_sequence", ()),
         post_sequence=getattr(model, "post_sequence", ()),
@@ -215,7 +238,12 @@ def design_advice(model, report, max_neighbors, programs, windows):
             "Check graph construction and the affected rows before changing the message.",
         )
         action, message = _ADVICE.get(row["reason"], fallback)
-        if row.get("role") == "denominator" and row["status"] == "risk":
+        if row.get("role") == "branch" and row.get("reason") == "insufficient_order":
+            action = "compare_derivatives"
+            message = ("Check the receiver sum at its floor, including the derivative on both sides."
+                       if row["operation"] == "normalize_receiver" else
+                       "Compare the first unmatched derivative at this switch.")
+        elif row.get("role") == "denominator" and row["status"] == "risk":
             # The value path may already vanish. A disappearing row can
             # still change every surviving weight through normalization.
             action = "protect_normalization"

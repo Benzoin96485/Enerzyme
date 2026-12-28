@@ -235,7 +235,10 @@ def test_unavailable_pipeline_and_opaque_topology(monkeypatch, capsys, tmp_path)
         explain_continuity({})
     report = explain_continuity(load_recipe(CONFIG / "recipes/mobile_sites.yaml"))
     assert report["status"] == "guarded"
-    assert all("support" in row["path"] for row in report["checks"])
+    reductions = [row for row in report["checks"] if row["graph"] == "short"]
+    assert reductions and all("support" in row["path"] for row in reductions)
+    clips = [row for row in report["checks"] if row["graph"] == "scalar"]
+    assert clips and all(row["condition"]["parameters"]["cutoff"] == 4. for row in clips)
 
 
 def one_leg(leg, *, radius=4.0, window=4.0):
@@ -298,7 +301,10 @@ def test_triplet_state_and_bias():
     spec["schedule"] = ["seed", "next", "next"]
     report = explain_continuity(spec, order=2)
     legs = [r for r in report["checks"] if r["graph"] == "triplet"]
-    assert [x["step"] for x in legs] == [1, 1, 2, 2] and all(r["power"] == 3 for r in legs)
+    # Only the last reduction reaches the output. The earlier x is
+    # overwritten, but its sibling memory still supplies the final step.
+    assert [x["step"] for x in legs] == [2, 2] and all(r["power"] == 3 for r in legs)
+    assert all(r["trace"][-1] == "2.next.total" for r in legs)
     assert "tapered" in legs[-1]["path"]
     spec["blocks"]["next"]["ops"][0][1] = "linear"
     assert explain_continuity(spec)["checks"][0]["reason"] == "affine_bias"
