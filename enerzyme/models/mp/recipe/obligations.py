@@ -10,10 +10,14 @@ _DOMAIN = {
     "positive_shift": "The operand plus the offset is strictly positive on the differentiated branch.",
     "nonzero_shift": "The denominator plus the offset is nonzero on the differentiated branch.",
     "nonzero_mass": "The normalizing mass is nonzero on the differentiated branch.",
+    "nonzero_parameter": "The learned denominator is nonzero whenever division is executed.",
 }
 _BRANCH = {
     "predicate": "Keep the comparison fixed or show matching values and derivatives at the switch.",
     "radial_clip": "Stay on one side of the radial clamp or check matching at its radius.",
+    "receiver_floor": "Keep each receiver sum on one side of its floor or check matching at the floor.",
+    "empty_graph": "Keep the block edge list empty or nonempty, or check matching when its last edge leaves.",
+    "empty_rows": "Keep the guarded rows empty or nonempty, or check matching when the last row leaves.",
     "switch": "Check the switch interval endpoints separately.",
     "clamp": "Stay on a fixed clamp branch or justify its derivative at an endpoint.",
     "extremum": "Keep the same extremizer or prove the derivative independent of a tie.",
@@ -25,19 +29,31 @@ _BRANCH = {
 }
 
 
-def _hypothesis(node, row):
-    kind = row["condition"]
-    literal = node.get("literal")
-    if kind in _DOMAIN:
+def _domain(kind, node, row):
+    item = dict(property="domain", kind=kind, reason=_DOMAIN[kind])
+    if kind == "nonzero_parameter":
+        item["parameter"], = row["parameters"]
+        if "empty_graph" in row["branch_conditions"]:
+            item.update(when="nonempty", row_guard=row["row_guard"])
+    else:
         operand = node["inputs"][1 if kind in ("nonzero_shift", "nonzero_mass") else 0]
-        return dict(property="domain", kind=kind, reason=_DOMAIN[kind], operand=operand,
-                    offset=literal if kind.endswith("_shift") else 0)
+        item.update(operand=operand, offset=node.get("literal") if kind.endswith("_shift") else 0)
+    return item
+
+
+def _branch(kind, node, row):
+    literal = node.get("literal")
     item = dict(property="branch", kind=kind, reason=_BRANCH[kind])
     if kind == "predicate":
         item.update(predicate=row["predicate"], predicate_activity=row["predicate_activity"],
                     comparison="lt", threshold=literal)
     if kind in ("radial_clip", "switch", "clamp"):
-        item["parameters"] = literal
+        item.update(operand=node["inputs"][0], parameters=literal)
+    if kind == "receiver_floor":
+        item.update(operand=node["inputs"][0], reduction="sum_receiver", receiver=node["inputs"][1],
+                    threshold=literal)
+    if kind in ("empty_graph", "empty_rows"):
+        item.update(row_guard=row["row_guard"], comparison="row_count_eq", threshold=0)
     return item
 
 
@@ -66,13 +82,13 @@ def proof_obligations(report, *, output=None, actions=ACTIONS):
         successor = paths(values, item["inputs"])
         flow = dependencies(values, successor)
         for key, row in flow.items():
-            if "condition" not in row:
-                continue
             node = values[key]
-            result.append(dict(_hypothesis(node, row), output=field, value=key, status="assumed",
-                               location=node["location"], operation=node["operation"],
-                               activity=row["activity"], control_activity=row["control_activity"],
-                               trace=trace(successor, key)))
+            for conditions, describe in ((row["domain_conditions"], _domain), (row["branch_conditions"], _branch)):
+                for kind in conditions:
+                    result.append(dict(describe(kind, node, row), output=field, value=key, status="assumed",
+                                       location=node["location"], operation=node["operation"],
+                                       activity=row["activity"], control_activity=row["control_activity"],
+                                       trace=trace(successor, key)))
         if field not in ("Fa", "stress") or not derivative:
             continue
         if "reason" in derivative:

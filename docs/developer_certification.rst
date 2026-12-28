@@ -104,7 +104,7 @@ Register a source operator
 
 Start in ``enerzyme/models/mp/recipe/contracts.py``. A contract selects
 a symmetry lemma and an independently reviewed first-derivative rule.
-Consider the following two lookups.
+The same spelling can have different contracts in different grammars.
 
 .. code-block:: python
 
@@ -124,7 +124,7 @@ options, layout, producer and module instance.
 
 For a new instruction add a row to the appropriate family. The row for
 ``where_lt`` is ``add("scalar", "chain", "where_lt", predicate=0,
-condition="predicate")``. Operand numbers are zero based. Use
+branches=("predicate",))``. Operand numbers are zero based. Use
 ``unreviewed`` for a missing pullback rule. A symmetry proof alone cannot
 discharge it. Declare implicit inputs such as ``topology`` or ``direction``
 when lowering reads a provider outside the explicit operand list.
@@ -136,6 +136,67 @@ each registry with its parser independently. The schema vocabulary must
 also equal the union of the two grammars. Run ``enerzyme audit coverage``
 to inspect ``recipes.operator_contracts`` in its JSON report. Counts refer
 to registered spellings. The per-case audit below checks actual options.
+
+.. _resolve-source-contract:
+
+Resolve a contract for one call
+-------------------------------
+
+An instruction can have several independent hypotheses. For example,
+let :math:`d` be a learned divisor and :math:`\mathcal E_b` the edge
+list for this block call, after any local cutoff. With ``skip_empty``
+enabled the computation is
+
+.. math::
+
+   y=\begin{cases}
+       x & |\mathcal E_b|=0,\\
+       x/d & |\mathcal E_b|>0.
+   \end{cases}
+
+The nonempty branch requires :math:`d\ne0`. A nonzero initializer
+does not guarantee this after an optimizer step. Independently, a
+change in edge count can switch between the two expressions. This
+test uses the whole edge list of the call, even for a batch.
+
+.. code-block:: python
+
+   divide = operator_contract("divide")
+   options = dict(value=2.0, trainable=True, skip_empty=True)
+   call = divide.resolve(options)
+   assert call.parameters == ("denominator",)
+   assert call.domains == ("nonzero_parameter",)
+   assert call.branches == ("empty_graph",)
+   assert call.implicit == ("receiver_rows",)
+   assert not divide.resolve(dict(options, skip_empty=False)).branches
+
+Use a resolver when the checked literal, operand count or execution mode
+changes which inputs are read. ``analyze_dependencies`` binds the result to
+actual values. Read both ``domain_conditions`` and ``branch_conditions``.
+The older ``condition`` field is present only for a single condition.
+``row_guard`` identifies the operand whose row count selects a branch.
+``edge_residual``, ``power_mix`` and ``shell_mix`` use the block receiver
+list after routing. ``row_residual`` uses its explicit index operand,
+which can represent a different graph. ``fragment_residual`` counts
+atom-to-fragment edges. There can still be atoms assigned to fragments
+after the last such edge disappears.
+
+For ``dropout`` with ``skip_empty``, the two paths can differ in training
+when :math:`p>0`. In evaluation and at :math:`p=0` both paths return the
+input. A standalone source includes possible training effects.
+
+Check the formula and its actual operands when adding a rule.
+
+* ``divide_offset`` and ``distance_divide`` share :math:`x/(d+\epsilon)`.
+  Both require :math:`d+\epsilon\ne0` since a scalar input can be signed.
+* ``power_window`` computes :math:`\max(1-r/c,0)^p`. The ``radial_clip``
+  record carries the inner radius :math:`c` even if the graph extends farther.
+* ``normalize_receiver`` computes
+  :math:`w_{ij}/\max(\sum_k w_{ik},\epsilon)`. Its ``receiver_floor``
+  record identifies the weights, receiver indices and floor.
+
+These records locate switching surfaces. Whether the two sides agree
+in a particular composition requires a separate argument.
 
 Trace a branch decision
 -----------------------

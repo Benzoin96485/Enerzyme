@@ -5,7 +5,8 @@ module identity and literal-dependent hypotheses still have to be checked at
 the use site. In particular a new symmetry lemma never grants AD approval.
 """
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
 from .spherical_symmetry import GRID_MAPS, GRIDS
@@ -16,17 +17,67 @@ class OperatorContract:
     """Semantics shared by the source analyses of a typed operation.
 
     Implicit inputs supplement the explicit recipe operands. A predicate
-    influences selection only. A parameter layout is independent of rows.
-    A row layout preserves the input's row correspondence and shape.
-    Conditions name local hypotheses on a smooth branch, not continuity proofs.
+    influences selection only. A row guard reads only a row count. A
+    parameter layout is independent of rows. A row layout preserves the
+    input's row correspondence and shape. Domains and branches name
+    independent local hypotheses on the differentiated branch.
     """
 
     symmetry: str
     derivative: str
     implicit: tuple[str, ...] = ()
     predicate: int | None = None
+    row_guard: int | None = None
     layout: str | None = None
-    condition: str | None = None
+    domains: tuple[str, ...] = ()
+    branches: tuple[str, ...] = ()
+    parameters: tuple[str, ...] = ()
+    resolver: Callable | None = field(default=None, repr=False)
+
+    def resolve(self, literal=None, *, training=True, arity=None):
+        """Specialize a declaration before binding the implicit operands.
+
+        Literals come from the checked instruction. Arity distinguishes
+        optional operands. A standalone source must admit training, including
+        stochastic effects. Specialization leaves the declaration untouched.
+        """
+        if self.resolver is None:
+            return self
+        return self.resolver(replace(self, resolver=None), literal, training, arity)
+
+
+def _skip_empty(base):
+    return replace(base, implicit=(*base.implicit, "receiver_rows"), row_guard=1,
+                   branches=(*base.branches, "empty_graph"))
+
+
+def _divide(base, literal, training, arity):
+    if not isinstance(literal, dict):
+        return base
+    # Only the initializer is checked for a learned divisor. Checkpoint and
+    # optimizer updates need not preserve a nonzero value.
+    if literal.get("trainable"):
+        base = replace(base, parameters=("denominator",), domains=(*base.domains, "nonzero_parameter"))
+    return _skip_empty(base) if literal.get("skip_empty") else base
+
+
+def _dropout(base, literal, training, arity):
+    # At p=1 the nonempty branch is deterministic but still differs from x.
+    if training and literal and literal["p"] > 0 and literal.get("skip_empty"):
+        return _skip_empty(base)
+    return base
+
+
+def _feature_norm(base, literal, training, arity):
+    # Only a second operand can skip the update on persistent feature rows.
+    return replace(base, row_guard=1, branches=("empty_rows",)) if arity == 2 else base
+
+
+def _when(kind, applies):
+    def resolve(base, literal, training, arity):
+        return replace(base, branches=(*base.branches, kind)) if applies(literal or {}) else base
+
+    return resolve
 
 
 def _registry(define):
@@ -48,10 +99,12 @@ def _registry(define):
 def _recipe(add):
     """Schema 1 and 2. Specialized lemmas are refined against typed ports."""
     add("angular_sum", "chain", "angular_bilinear")
-    add("attention", "attention", "attention", implicit=("topology",), condition="attention")
-    add("axial", "chain", "axial_product", condition="branch")
+    add("attention", "attention", "attention", implicit=("topology",),
+        resolver=_when("active_set", lambda opt: opt.get("normalization", "softmax") in ("softmax", "dpa4")))
+    add("axial", "chain", "axial_product", branches=("branch",))
     add("axial_linear", "chain", "axial_linear", implicit=("direction", "frame"))
-    add("balance", "chain", "equilibrate_charge", implicit=("batch_seg",), condition="fallback")
+    add("balance", "chain", "equilibrate_charge", implicit=("batch_seg",),
+        resolver=_when("fallback", lambda opt: opt.get("fallback") == "uniform"))
     add("batch_normalization", "chain", "irreps_batch_norm")
     add("bilinear", "chain", "bilinear channel_outer")
     add("cartesian", "chain", "cartesian_contract cartesian_couple cartesian_project stf_apply stf_outer "
@@ -64,22 +117,25 @@ def _recipe(add):
     add("couple", "chain", "couple")
     add("degree_mix", "chain", "degree_mix path_mix")
     add("degree_norm", "chain", "coupled_rms sphc_invariants tensor_rms")
-    add("degree_norm", "chain", "degree_rms", condition="branch")
-    add("degree_norm", "chain", "vector_norm", condition="extrema")
+    add("degree_norm", "chain", "degree_rms", branches=("branch",))
+    add("degree_norm", "chain", "vector_norm", resolver=_when("extremum", lambda opt: opt.get("norm_type") == "max_min"))
     add("degree_projection", "chain", "degree_projection")
-    add("density", "chain", "density_normalize", condition="branch")
+    add("density", "chain", "density_normalize", branches=("branch",))
     add("dot", "chain", "channel_gram cross_gram degree_bilinear degree_dot dot irreps_dot "
         "scalar_vector_gram")
-    add("dropout", "chain", "dropout")
+    add("dropout", "chain", "dropout", resolver=_dropout)
     add("dyad", "chain", "cartesian_powers")
-    add("dyad", "chain", "cartesian_dyad", condition="branch")
-    add("edge_residual", "chain", "edge_residual row_residual", implicit=("topology",))
-    add("feature_norm", "chain", "feature_norm")
+    add("dyad", "chain", "cartesian_dyad", branches=("branch",))
+    add("edge_residual", "chain", "edge_residual", implicit=("receiver_rows",), row_guard=2, branches=("empty_graph",))
+    add("edge_residual", "chain", "row_residual", row_guard=2, branches=("empty_rows",))
+    add("feature_norm", "chain", "feature_norm", resolver=_feature_norm)
     add("field", "chain", "multipole_field")
-    add("fragment", "chain", "fragment_mean fragment_receiver fragment_residual fragment_sender "
-        "sum_fragment_edges", implicit=("fragments",), condition="branch")
-    add("frame_pair", "chain", "frame_pair", implicit=("topology",), condition="axial")
-    add("frame_reduce", "chain", "frame_reduce", condition="axial")
+    add("fragment", "chain", "fragment_mean fragment_receiver fragment_sender sum_fragment_edges",
+        implicit=("fragments",), branches=("branch",))
+    add("fragment", "chain", "fragment_residual", implicit=("fragment_rows",), row_guard=2, branches=("empty_rows",))
+    axial = _when("axial", lambda opt: not opt.get("projection_smoothing"))
+    add("frame_pair", "chain", "frame_pair", implicit=("topology",), resolver=axial)
+    add("frame_reduce", "chain", "frame_reduce", resolver=axial)
     add("gate", "chain", "degree_gate degree_modulate density_product focus_gate head_mul "
         "irreps_head_mul irreps_scale mul so2_gate sphc_gate sphere_gate "
         "weighted_channels")
@@ -94,7 +150,7 @@ def _recipe(add):
     add("irrep_gate", "chain", "irreps_gate irreps_sigmoid_gate")
     add("layout", "chain", "degree degree_scalars irreps_bilinear_split irreps_embed irreps_pack "
         "irreps_to_sphere irreps_unpack sphere_to_irreps split_degrees")
-    add("lift", "chain", "rotate_inv rotate_transpose", implicit=("direction", "frame"), condition="branch")
+    add("lift", "chain", "rotate_inv rotate_transpose", implicit=("direction", "frame"), branches=("branch",))
     add("linear", "chain", "basis_projection linear linear_no_bias zero_linear zero_linear_no_bias")
     add("linear", "chain", "species_linear", implicit=("Za",))
     add("matrix", "chain", "matrix_pack matrix_split stf_matrix")
@@ -103,13 +159,13 @@ def _recipe(add):
         "neighbor_value_sum sum_neighbors")
     add("nonlocal", "chain", "euclidean_attention", implicit=("Ra", "batch_seg"))
     add("norm", "chain", "norm pair_distance")
-    add("normalize", "chain", "normalize_moment", condition="nonzero_mass")
+    add("normalize", "chain", "normalize_moment", domains=("nonzero_mass",))
     add("ones", "chain", "ones", layout="rows")
     add("orders", "chain", "dynamic_degree_mix so2_merge so2_modulate so2_split")
     add("other", "chain", "sum_other_receiver", implicit=("topology",))
-    add("performer", "chain", "performer", implicit=("batch_seg",), condition="branch")
+    add("performer", "chain", "performer", implicit=("batch_seg",), branches=("branch",))
     add("phase_product", "chain", "so2_product")
-    add("power_filter", "chain", "power_mix")
+    add("power_filter", "chain", "power_mix", implicit=("receiver_rows",), row_guard=2, branches=("empty_graph",))
     add("power_filter", "chain", "power_filter", layout="parameter")
     add("power_norm", "chain", "power_norm")
     add("product", "chain", "matrix_product")
@@ -122,37 +178,41 @@ def _recipe(add):
     add("rejection", "chain", "rejection_inner vector_rejection")
     add("reverse", "chain", "edge_reverse", implicit=("topology", "vij_sr"))
     add("rotary", "chain", "rotary_dot")
-    add("rotate", "chain", "rotate", implicit=("direction", "frame"), condition="branch")
+    add("rotate", "chain", "rotate", implicit=("direction", "frame"), branches=("branch",))
     add("route", "chain", "bank_join")
     add("rows", "chain", "node_sum row_gather row_sum")
     add("scalar", "chain", "abs asinh channel_bias coordination coordination_scale "
-        "descriptor_calibration distance_divide exp_normal expert_sum fourier_basis "
+        "descriptor_calibration exp_normal expert_sum fourier_basis "
         "gated_mlp gaussian_grid gelu head_dot head_linear head_norm head_score "
         "layer_norm leaky_relu learned_sum mish mix_modes normalized_silu "
-        "normalized_smooth_leaky_relu order_contract power_window "
+        "normalized_smooth_leaky_relu order_contract "
         "radial_mlp relu repeat_channels residual_mlp residual_stack rotary "
         "scaled_activation shifted_softplus sigmoid silu silut smooth_leaky_relu "
-        "softplus tanh tempered windowed_sine")
-    add("scalar", "chain", "complex_contract mps_phase", condition="branch")
+        "softplus tanh tempered")
+    add("scalar", "chain", "complex_contract mps_phase", branches=("branch",))
     add("scalar", "chain", "ones_like", layout="rows")
-    add("scalar", "chain", "clamp", condition="clamp")
-    add("scalar", "chain", "channel_max", condition="extremum")
-    add("scalar", "chain", "divide_offset", condition="nonzero_shift")
-    add("scalar", "chain", "sqrt", condition="positive_root")
-    add("scalar", "chain", "rsqrt_offset sqrt_offset", condition="positive_shift")
-    add("scalar", "chain", "switch_window", condition="switch")
-    add("scalar", "chain", "normalize_receiver pair_radial_mlp species_gates", implicit=("topology",))
-    add("scalar", "chain", "where_lt", predicate=0, condition="predicate")
+    add("scalar", "chain", "clamp", branches=("clamp",))
+    add("scalar", "chain", "channel_max", branches=("extremum",))
+    add("scalar", "chain", "divide_offset distance_divide", domains=("nonzero_shift",))
+    add("scalar", "chain", "sqrt", domains=("positive_root",))
+    add("scalar", "chain", "rsqrt_offset sqrt_offset", domains=("positive_shift",))
+    add("scalar", "chain", "power_window windowed_sine", branches=("radial_clip",))
+    add("scalar", "chain", "switch_window", branches=("switch",))
+    add("scalar", "chain", "normalize_receiver", implicit=("receiver_rows",), branches=("receiver_floor",))
+    add("scalar", "chain", "pair_radial_mlp species_gates", implicit=("topology",))
+    add("scalar", "chain", "where_lt", predicate=0, branches=("predicate",))
     add("scalar", "species", "species_mlp", implicit=("Za",))
-    add("scale", "chain", "bounded_scale channel_scale divide learned_scale scale tanh_channel_scale "
+    add("scale", "chain", "divide", resolver=_divide)
+    add("scale", "chain", "bounded_scale channel_scale learned_scale scale tanh_channel_scale "
         "variance_scale")
-    add("shell", "chain", "shell_decay shell_gate shell_mix shell_scale")
+    add("shell", "chain", "shell_decay shell_gate shell_scale")
+    add("shell", "chain", "shell_mix", implicit=("receiver_rows",), row_guard=2, branches=("empty_graph",))
     add("shell", "chain", "shell_filter", layout="parameter")
     add("shell_invariants", "chain", "density_invariants")
     add("site_pairs", "chain", "site_neighbors site_vectors", implicit=("topology",))
     add("site_update", "chain", "site_step")
     add("slot_dot", "chain", "slot_attention")
-    add("slot_norms", "chain", "slot_invariants", condition="branch")
+    add("slot_norms", "chain", "slot_invariants", branches=("branch",))
     add("slots", "chain", "slot_gather slot_join slot_mean slot_reverse slot_split")
     add("softmax", "attention", "softmax_receiver", implicit=("topology",))
     add("species", "chain", "species species_select", implicit=("Za", "endpoint"))
@@ -178,7 +238,7 @@ def _cloud(add):
     add("channels", "chain", "add scale")
     add("cloud_moments", "chain", "cloud_moments")
     add("cloud_norm", "chain", "cloud_norm")
-    add("cloud_pairs", "chain", "cloud_pairs", condition="branch")
+    add("cloud_pairs", "chain", "cloud_pairs", branches=("branch",))
     add("cloud_shape", "chain", "cloud_shape")
     add("cloud_sum", "chain", "cloud_sum")
     add("gaussian_overlap", "chain", "gaussian_overlap")
@@ -193,20 +253,20 @@ def _cloud(add):
 def _layers(add):
     """Applied only after exact-class and instance checks in model_symmetry."""
     add("affine", "chain", "AtomicAffineLayer")
-    add("biknn", "chain", "BiKNNGeometryLayer", condition="branch")
+    add("biknn", "chain", "BiKNNGeometryLayer", branches=("branch",))
     add("charge", "chain", "ChargeConservationLayer")
     add("coulomb", "chain", "ElectrostaticEnergyLayer")
     add("dipole", "output", "AtomicCharge2DipoleLayer")
     add("dispersion", "chain", "GrimmeD3EnergyLayer TSQDODispersionEnergyLayer")
-    add("dispersion", "chain", "GrimmeD4EnergyLayer", condition="branch")
+    add("dispersion", "chain", "GrimmeD4EnergyLayer", branches=("branch",))
     add("distance", "chain", "DistanceLayer")
-    add("drude", "drude", "DrudeEnergyLayer", condition="branch")
+    add("drude", "drude", "DrudeEnergyLayer", branches=("branch",))
     add("edge_energy", "chain", "EdgeEnergyReduceLayer")
     add("edge_readout", "chain", "EdgeReadout")
     add("electronic", "chain", "AtomicStateEmbeddingLayer ChargeSpinEmbeddingLayer ElectronicEmbedding")
     add("embedding_sum", "chain", "GatherAtomEmbedding")
     add("energy", "chain", "EnergyReduceLayer")
-    add("ewald", "chain", "EwaldElectrostaticEnergyLayer", condition="branch")
+    add("ewald", "chain", "EwaldElectrostaticEnergyLayer", branches=("branch",))
     add("force", "output", "ForceLayer")
     add("hirshfeld", "chain", "HirshfeldReadout")
     add("irrep_embedding", "chain", "EquiformerNodeEmbedding")
@@ -214,30 +274,31 @@ def _layers(add):
     add("packed_embedding", "chain", "XPaiNNEmbeddingLayer")
     add("pair_radial", "chain", "PairChemicalRadialLayer PairGaussianRBFLayer RadialWindowLayer "
         "SpeciesGaussianRBFLayer")
-    add("pair_radial", "chain", "CAMPRadialLayer", condition="branch")
+    add("pair_radial", "chain", "CAMPRadialLayer", branches=("branch",))
     add("polar", "chain", "PolarFieldLayer")
     add("radial", "chain", "BernsteinRBFLayer BesselRBFLayer DPA4ProjectionLayer EdgeEnvelopeLayer "
         "ExpNormalSmearing ExponentialBernsteinRBFLayer ExponentialGaussianRBFLayer "
         "FACTORadialLayer GaussianRBFLayer PENNeRadialLayer PathRadialLayer")
     add("radial", "chain", "DPA3RadialLayer GRACERadialLayer HyFFRadialLayer SphericalBesselRadialLayer "
-        "SubgraphRadialLayer", condition="branch")
-    add("radial", "chain", "SphericalBesselRBFLayer", condition="radial_clip")
-    add("range", "chain", "RangeSeparationLayer", condition="branch")
+        "SubgraphRadialLayer", branches=("branch",))
+    add("radial", "chain", "SphericalBesselRBFLayer", branches=("radial_clip",))
+    add("range", "chain", "RangeSeparationLayer", branches=("branch",))
     add("readout", "chain", "CACEEnergyReadout CAMPEnergyReadout FACTOEnergyReadout HierachicalReadout "
         "NormalizedEnergyReadout SimpleReadout")
-    add("readout", "chain", "GRACEEnergyReadout", condition="fractional")
+    add("readout", "chain", "GRACEEnergyReadout",
+        resolver=_when("fractional", lambda opt: opt.get("head") == "finnis_sinclair"))
     add("reference", "chain", "IsolatedAtomResidualLayer")
     add("repulsion", "chain", "ScreenedZBLRepulsionEnergyLayer StandardZBLRepulsionEnergyLayer "
-        "ZBLRepulsionEnergyLayer", condition="branch")
+        "ZBLRepulsionEnergyLayer", branches=("branch",))
     add("role_readout", "chain", "RoleReadout")
     add("site_prior", "chain", "VirtualSiteEmbeddingLayer")
     add("site_readout", "chain", "VirtualSiteReadoutLayer")
-    add("smooth_radial", "chain", "DPA4CRadialLayer DPA4RadialLayer", condition="branch")
+    add("smooth_radial", "chain", "DPA4CRadialLayer DPA4RadialLayer", branches=("branch",))
     add("softened", "chain", "SoftenedDispersionEnergyLayer")
     add("species_embedding", "chain", "FACTOAtomEmbedding NuclearEmbedding OneHotAtomEmbedding RandomAtomEmbedding")
     add("sphere", "chain", "EquiformerV2FeedForwardReadout SphereSampleReadout")
-    add("vector_readout", "chain", "EquivariantScalarLayer", condition="branch")
-    add("weighted_coulomb", "chain", "WeightedCoulombEnergyLayer", condition="branch")
+    add("vector_readout", "chain", "EquivariantScalarLayer", branches=("branch",))
+    add("weighted_coulomb", "chain", "WeightedCoulombEnergyLayer", branches=("branch",))
 
 
 def _source(add):
@@ -245,7 +306,7 @@ def _source(add):
     add("context", "chain", "model_input initial input feature final isolated_copy degree_zero "
         "A2H A2L H2A restore partition write_bank per_block sum_taps split "
         "multipole_kernel polar_update quadrature quaternion_frame CloudReadout ReadoutHead XPaiNNHead")
-    add("context", "chain", "selection membership polar_balance polar_project", condition="branch")
+    add("context", "chain", "selection membership polar_balance polar_project", branches=("branch",))
     add("context", "output", "right_deformation")
     add("context", "unreviewed", "binding")
 
@@ -268,7 +329,15 @@ def operator_contract(operation, *, family="recipe"):
 
 def node_contract(node):
     """No implicit contract for mistyped, missing or unreviewed instructions."""
-    return _FAMILIES.get(node.get("family"), {}).get(node["operation"])
+    base = _FAMILIES.get(node.get("family"), {}).get(node["operation"])
+    if base is None:
+        return None
+    contract = base.resolve(node.get("literal"), training=node.get("training", True),
+                            arity=len(node.get("inputs", ())))
+    if node["rule"] in ("spin_frame", "edge_frame", "lift", "neighborhood", "fragment"):
+        if "branch" not in contract.branches:
+            return replace(contract, branches=(*contract.branches, "branch"))
+    return contract
 
 
 def grid_operand(node):
@@ -279,32 +348,15 @@ def grid_operand(node):
     )
 
 
-def branch_condition(node, contract):
-    if not contract:
-        return None
-    kind = contract.condition
-    options = node.get("literal") or {}
-    if kind == "axial":
-        return None if options.get("projection_smoothing") else "axial"
-    if kind == "extrema":
-        return "extremum" if options.get("norm_type") == "max_min" else None
-    if kind == "fractional":
-        return kind if options.get("head") == "finnis_sinclair" else None
-    if kind == "fallback":
-        return kind if options.get("fallback") == "uniform" else None
-    if kind == "attention":
-        return "active_set" if options.get("normalization", "softmax") in ("softmax", "dpa4") else None
-    if node["rule"] in ("spin_frame", "edge_frame", "lift", "neighborhood", "fragment"):
-        return "branch"
-    return kind
+_SCALAR_GATES = frozenset(("clamp", "extremum", "switch", "radial_clip", "receiver_floor"))
 
 
-def selects_branch(node, condition, index):
+def selects_branch(node, branches, index):
     """An operand can participate both in a formula and in its selection."""
-    if condition == "active_set":
-        return index == 1  # attention envelope
-    if condition in ("clamp", "extremum", "switch", "radial_clip"):
-        return index == 0
+    if index == 1 and "active_set" in branches:
+        return True  # attention envelope
+    if index == 0 and not _SCALAR_GATES.isdisjoint(branches):
+        return True
     return node["rule"] == "range"
 
 

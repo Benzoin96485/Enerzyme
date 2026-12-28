@@ -63,6 +63,8 @@ _RULES = {
     "reduce": "Reindex the incident rows in the sum or mean. Its count is invariant.",
     "other": "Equality of the two endpoint indices is invariant under a common relabeling. Sum the remaining edges.",
     "edge_residual": "The existence of edges is invariant, so both branches use the same residual update.",
+    "receiver_rows": "The receiver indices follow the edge permutation. Roles and distance cutoffs select "
+                     "corresponding rows.",
     "feature_norm": "Scalar row statistics and symmetric batch statistics commute with row permutation.",
     "rejection": "Subtract a scalar inner product times its direction. Both residuals retain the orthogonal action.",
     "degree_norm": "Norms of complete degree blocks are invariant. Rescale each block by invariant channel gains.",
@@ -685,17 +687,50 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                                    "input", rule, issue)
             return env[key]
 
+        def receiver_rows():
+            # The lowering tests the number of rows in this call, including
+            # any stricter block cutoff. It does not count edges per atom.
+            key = f"{prefix}.topology.receiver"
+            if key in values:
+                return key
+            options, parents = {}, []
+            if banks:
+                options["route"] = spec["blocks"][name]["route"]
+                parents.append(banks.index)
+            if program.cutoff is not None:
+                options["cutoff"] = program.cutoff
+            if pipeline is not None:
+                receiver = pipeline.topology[1 if spec["edge_convention"] == "swap" else 0]
+                if not options:
+                    return receiver
+                parents.append(receiver)
+                if program.cutoff is not None:
+                    length = "Dij_lr" if spec.get("edge_set") == "lr" else "Dij_sr"
+                    parents.append(pipeline.read(pipeline.core, length, "Core"))
+            return _record(values, key, Port("edge", "index", 1), parents, f"blocks.{name}",
+                           "selection" if pipeline else "input", "receiver_rows", None, options)
+
         lines = _instructions(spec["blocks"][name]["ops"], spec["schema"])
         for (position, _), op in zip(lines, program.ops, strict=True):
             keys = list(op.inputs)
             contract = RECIPE.get(op.kind)
-            implicit = contract.implicit if contract else ()
+            implicit = contract.resolve(op.literal, training=stochastic, arity=len(keys)).implicit if contract else ()
             if "direction" in implicit:
                 keys.append("direction")
             inputs = [read(k) for k in keys]
             ports = [program.ports[k] for k in (*keys, *op.outputs)]
             if "triplets" in implicit:
                 inputs.append(triplets)
+            elif "receiver_rows" in implicit:
+                inputs.append(receiver_rows())
+            elif "fragment_rows" in implicit:
+                # Atom-to-fragment edges can disappear despite nonempty membership.
+                if "topology.fragment_edges" not in values:
+                    members = "topology.fragments"
+                    _record(values, "topology.fragment_edges", Port("fragment_edge", "index", 1),
+                            [members, *values[members]["inputs"]], "fragments", "selection", "receiver_rows",
+                            None, dict(cutoff=spec["fragments"]["cutoff"]))
+                inputs.append("topology.fragment_edges")
             elif pipeline is not None:
                 if op.kind == "cartesian_harmonics":
                     inputs = pipeline.harmonic_inputs(op, inputs)
@@ -758,6 +793,8 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                 env[out] = _record(values, f"{prefix}.{out}", program.ports[out], inputs,
                                    f"blocks.{name}.{position}", op.kind, rule, issue, literal, premises=premises,
                                    family="recipe")
+                if op.kind == "dropout":
+                    values[env[out]]["training"] = stochastic
                 if op.kind in _FRAME_OPS:
                     values[env[out]]["frame_backend"] = backend
                     if polar_recursive:

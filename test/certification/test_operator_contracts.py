@@ -86,6 +86,143 @@ def test_species_routing_differs_from_a_geometric_predicate():
     assert route["predicate_activity"] == "fixed" and route["activity"] == "tracked"
 
 
+def _energy_site(model, key="0.demo.out"):
+    report = analyze_symmetry(model)
+    flow = analyze_dependencies(report, output="E")[key]
+    items = [o for o in proof_obligations(report, output="E") if o.get("value") == key]
+    assert all(o["status"] == "assumed" and o["trace"][0] == key for o in items)
+    return flow, items
+
+
+@pytest.mark.parametrize("skip", [False, True])
+@pytest.mark.parametrize("learned", [False, True])
+def test_divisor_parameter_and_graph_selection_are_independent(tmp_path, skip, learned):
+    options = dict(value=2., trainable=learned, skip_empty=skip)
+    model = _build(tmp_path, [["out", "divide", "x", options]])
+    row, items = _energy_site(model)
+    assert row["data"] == ["initial.x"] and row["activity"] == "fixed"
+    assert row["parameters"] == (["denominator"] if learned else [])
+    assert row["controls"] == (["pre_sequence[1].idx_i_sr"] if skip else [])
+    assert row["control_activity"] == ("tracked" if skip else "fixed")
+    assert row["domain_conditions"] == (["nonzero_parameter"] if learned else [])
+    assert row["branch_conditions"] == (["empty_graph"] if skip else [])
+    assert [item["kind"] for item in items] == row["domain_conditions"] + row["branch_conditions"]
+    if learned:
+        assert items[0]["parameter"] == "denominator"
+        assert items[0].get("when") == ("nonempty" if skip else None)
+    if skip:
+        assert items[-1]["row_guard"] == row["row_guard"]
+        assert items[-1]["comparison"] == "row_count_eq" and items[-1]["threshold"] == 0
+    result = certify(model, gradient_consistency=True)
+    assert result.status == "certified"
+    assert all(o in result.evidence["obligations"] for o in items)
+
+
+@pytest.mark.parametrize("skip,p,training,active", [
+    (False, .5, True, False), (True, 0., True, False), (True, .5, False, False),
+    (True, .5, True, True), (True, 1., True, True),
+])
+def test_dropout_empty_branch_depends_on_options_and_mode(tmp_path, skip, p, training, active):
+    model = _build(tmp_path, [["out", "dropout", "x", dict(p=p, skip_empty=skip)]])
+    row, items = _energy_site(model.train(training))
+    assert [o["kind"] for o in items] == (["empty_graph"] if active else [])
+    assert row["control_activity"] == ("tracked" if active else "fixed")
+    assert row["controls"] == (["pre_sequence[1].idx_i_sr"] if active else [])
+
+
+def test_empty_graph_uses_the_current_blocks_receiver_rows(tmp_path):
+    ops = [["out", "edge_residual", "x", "x"]]
+    spec = _recipe(ops, channels=8, cutoff=5., edge_convention="swap")
+    spec["blocks"]["demo"]["cutoff"] = 3.
+    standalone = analyze_dependencies(analyze_symmetry(spec))["0.demo.out"]
+    assert standalone["controls"] == ["0.demo.topology.receiver"]
+    assert standalone["control_activity"] == "unknown"
+    path = tmp_path / "subset.yaml"
+    path.write_text(yaml.safe_dump(spec))
+    model = load_model(path, init_seed=9)
+    row, (branch,) = _energy_site(model)
+    assert branch["kind"] == "empty_graph" and branch["row_guard"] == row["controls"][0]
+    guard = analyze_symmetry(model)["values"][branch["row_guard"]]
+    assert guard["literal"]["cutoff"] == 3.
+    assert guard["inputs"] == ["pre_sequence[1].idx_j_sr", "pre_sequence[1].Dij_sr"]
+    assert row["control_activity"] == "tracked" and row["activity"] == "fixed"
+
+
+def test_bound_graph_and_explicit_row_guards_use_the_right_view():
+    _, (branch,) = _energy_site(load_model("equflashv2", init_seed=9), "0.layer0.conv")
+    assert branch["kind"] == "empty_graph" and branch["operation"] == "divide"
+    row, (guard,) = _energy_site(load_model(CONFIG / "recipe_chgnet.yaml", init_seed=9), "1.update1.bonds")
+    assert guard["kind"] == "empty_rows" and guard["operation"] == "row_residual"
+    assert row["controls"] == [guard["row_guard"]] == ["1.update1.input.angle_left"]
+
+
+@pytest.mark.parametrize("preset,site", [("cace", "0.density.mixed"), ("reann", "0.orbital.mixed0")])
+def test_mixing_an_empty_density_bypasses_the_weight_bank(preset, site):
+    row, (branch,) = _energy_site(load_model(CONFIG / f"recipe_{preset}.yaml", init_seed=9), site)
+    assert branch["kind"] == "empty_graph"
+    assert row["controls"] == [branch["row_guard"]] == ["pre_sequence[1].idx_i_sr"]
+    assert len(row["data"]) == 2
+
+
+def test_row_guards_use_routed_and_fragment_edges():
+    report = analyze_symmetry(load_model(CONFIG / "recipe_e2former_v3_flash.yaml", init_seed=9))
+    flow = analyze_dependencies(report, output="E")
+    for site, route in (("2.to_high.residual", "A2H"), ("4.to_low.residual", "A2L")):
+        guard = report["values"][flow[site]["row_guard"]]
+        assert guard["literal"]["route"] == route and "topology.roles" in guard["inputs"]
+    model = load_model(CONFIG / "recipe_visnet_lsrm.yaml", init_seed=9)
+    row, items = _energy_site(model, "7.long1.x_out")
+    assert row["row_guard"] == "topology.fragment_edges"
+    assert any(o["kind"] == "empty_rows" and o["row_guard"] == row["row_guard"] for o in items)
+
+
+def test_optional_feature_norm_rows_carry_selection_without_a_numeric_pullback(tmp_path):
+    model = _build(tmp_path, [
+        ["score", "softmax_receiver", "bond_length", {"eps": .2, "detach_max": True}],
+        ["out", "feature_norm", "x", "score", "layer"],
+    ])
+    row, (guard,) = _energy_site(model)
+    assert row["controls"] == [guard["row_guard"]] == ["0.demo.score"]
+    assert row["data"] == ["initial.x"] and guard["kind"] == "empty_rows"
+    require_gradient_consistency(analyze_symmetry(model))
+    _, items = _energy_site(_build(tmp_path, [["out", "feature_norm", "x", "layer"]]))
+    assert not items
+
+
+def _edge_site(tmp_path, *ops):
+    model = _build(tmp_path, [
+        *ops, ["mass", "sum_receiver", "probe"], ["out", "mul", "x", "mass"],
+    ])
+    return _energy_site(model, "0.demo.probe")
+
+
+def test_shifted_denominators_share_the_same_domain_on_signed_inputs(tmp_path):
+    for name in ("divide_offset", "distance_divide"):
+        row, (domain,) = _edge_site(tmp_path, ["neg", "scale", "bond_length", -1.],
+                                    ["probe", name, "window", "neg", 3.])
+        assert row["domain_conditions"] == ["nonzero_shift"]
+        assert domain["property"] == "domain" and domain["kind"] == "nonzero_shift"
+        assert domain["operand"] == "0.demo.neg" and domain["offset"] == 3.
+
+
+@pytest.mark.parametrize("name,options", [
+    ("power_window", dict(power=1, cutoff=3.)), ("windowed_sine", dict(modes=1, cutoff=2.)),
+])
+def test_window_reports_the_inner_cutoff_even_for_high_powers(tmp_path, name, options):
+    row, (clip,) = _edge_site(tmp_path, ["probe", name, "bond_length", options])
+    assert clip["kind"] == "radial_clip" and clip["parameters"] == options
+    assert row["data"] == row["controls"] == [clip["operand"]]
+
+
+def test_receiver_floor_switches_on_the_sum_not_an_individual_weight(tmp_path):
+    for floor in (.5, .25):
+        row, (clip,) = _edge_site(tmp_path, ["probe", "normalize_receiver", "window", floor])
+        assert clip["kind"] == "receiver_floor" and clip["threshold"] == floor
+        assert clip["reduction"] == "sum_receiver" and clip["operand"] == "0.demo.input.window"
+        assert clip["receiver"] == "pre_sequence[1].idx_i_sr"
+        assert row["controls"] == [clip["operand"], clip["receiver"]]
+
+
 @pytest.mark.parametrize("data_use", [False, True])
 def test_detached_maximum_on_predicate_and_shared_numerical_route(tmp_path, data_use):
     model = _build(tmp_path, [

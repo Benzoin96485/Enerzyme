@@ -139,15 +139,13 @@ def analyze_derivatives(report):
     live_spin = bool(report.get("graph", {}).get("spin_grid", {}).get("angular_smoothing"))
     for key in live:
         node = values[key]
-        contract = node_contract(node)
-        condition = contract.condition if contract else None
         options = node.get("literal") or {}
-        focus = condition == "attention" and options.get("normalization") == "dpa4"
+        focus = node["operation"] == "attention" and options.get("normalization") == "dpa4"
         if focus or node["operation"] == "degree_rms":
             result["fp32_reductions"].append(key)
-        if condition == "axial" and not options.get("projection_smoothing"):
+        if "axial" in flow[key]["branch_conditions"]:
             result["continuity"].setdefault("axial_cusps", []).append(key)
-        if flow[key].get("condition"):
+        if flow[key]["branch_conditions"] or flow[key]["domain_conditions"]:
             result["continuity"]["sites"].append(key)
         issue = _contract(node, live_spin=live_spin)
         # A detached response used only to choose a branch cannot enter
