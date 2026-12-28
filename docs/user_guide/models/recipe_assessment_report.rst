@@ -154,6 +154,17 @@ requires reassessment. Match training effort, units and data provenance
 independently. A speedup on a V100 needs a fresh measurement on another
 GPU. An out-of-memory result is a capacity limit.
 
+Two designs can share an input graph and use different internal
+cutoffs. A moving-cloud model can also lack the strict cutoff test
+used by ``first_network.yaml``. In either case you can compare
+force errors and timing on the same inputs.
+``comparison.unpaired_cutoff_flips`` gives each measured radius and
+count separately. A ``null`` entry means the monitor is unavailable.
+The comparison omits the difference in counts. To compare an explicit
+``--limit cutoff_flips=0`` budget, use a common measured cutoff.
+If an older report lacks the monitor record on just one side,
+reassess that design before comparing.
+
 If two graph digests differ, compare ``sample.graph_multisets_sha256``.
 A match there means the normalized graph tensors agree after sorting
 the directed edges together with their periodic offsets. Parallel edges,

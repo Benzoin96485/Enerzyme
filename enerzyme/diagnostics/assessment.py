@@ -835,8 +835,9 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         result["short_pair_issue"] = short_issue
     if probe is not None:
         result["gradient_probe"] = probe
-    if monitor and checked_pairs:
-        result["neighborhood"] = monitor.report()
+    if checked_pairs:
+        # Distinguish a model without a strict cutoff monitor from missing evidence.
+        result["neighborhood"] = monitor.report() if monitor else None
     if precision:
         result["fp64_predictions"] = precision
     if drift:
@@ -1780,8 +1781,29 @@ def compare_assessments(baseline, candidate):
     _check_saved_verdict(candidate, incomplete=_IncompleteCandidate)
     if a.get("timing") and b.get("timing") and _timed_frames(a) != _timed_frames(b):
         raise ValueError("Use the same timed frames and batch boundaries.")
-    if baseline["metrics"].keys() != candidate["metrics"].keys():
+    different = baseline["metrics"].keys() ^ candidate["metrics"].keys()
+    if different - {"cutoff_flips"}:
         raise ValueError("Missing comparison evidence. Check weights, labels and timing options.")
+    # Only a common strict cutoff gives a paired membership count. An old
+    # report with no neighborhood key cannot establish an unavailable monitor.
+    unpaired = {}
+    if different or "cutoff_flips" in baseline["metrics"]:
+        def radius(report, sample):
+            row = sample.get("neighborhood", {})
+            if row is None and report["schema"] == 2 and "cutoff_flips" not in report["metrics"]:
+                return None
+            value = row.get("cutoff") if isinstance(row, dict) else None
+            if "cutoff_flips" not in report["metrics"] or not _finite_number(value) or value <= 0:
+                raise ValueError("Missing or invalid cutoff_flips evidence. Reassess both models.")
+            return value
+
+        r, s = radius(baseline, a), radius(candidate, b)
+        if r != s:
+            programs = [side.get("model", {}).get("program_sha256") for side in (baseline, candidate)]
+            if "cutoff_flips" in baseline["limits"] or not all(programs) or programs[0] == programs[1]:
+                raise ValueError("Use the same measured cutoff for a cutoff_flips comparison.")
+            for key, side, value in (("baseline", baseline, r), ("candidate", candidate, s)):
+                unpaired[key] = None if value is None else dict(cutoff=value, count=side["metrics"]["cutoff_flips"])
     # Distinct fits can need distinct conversions. Changing the units of
     # one fixed predictor cannot establish a smaller error.
     a, b = baseline.get("model", {}), candidate.get("model", {})
@@ -1822,7 +1844,8 @@ def compare_assessments(baseline, candidate):
         masks = [r.get("sample", {}).get("trainable_parameters_sha256") for r in (baseline, candidate)]
         if all(masks) and masks[0] != masks[1]:
             raise ValueError("Use the same trainable parameters for the same program.")
-    delta = {k: v - baseline["metrics"][k] for k, v in candidate["metrics"].items()}
+    delta = {k: v - baseline["metrics"][k] for k, v in candidate["metrics"].items()
+             if not (unpaired and k == "cutoff_flips")}
 
     def checks(r):
         return dict({k: v["status"] for k, v in r["contracts"].items()}, continuity=r["continuity"]["status"])
@@ -1832,6 +1855,8 @@ def compare_assessments(baseline, candidate):
                if left.get(k) != right.get(k)}
     result = dict(baseline=baseline["status"], candidate=candidate["status"], candidate_minus_baseline=delta,
                   changed_checks=changes, parameter_change=candidate["trainable_parameters"] - baseline["trainable_parameters"])
+    if unpaired:
+        result["unpaired_cutoff_flips"] = unpaired
     if "median_ms" in delta:
         result["timing"] = _paired_cost(baseline, candidate)
     if "total_parameters" in baseline and "total_parameters" in candidate:
@@ -2240,6 +2265,10 @@ def _summary(report):
                 f"{k}={'same' if same else 'changed'}" for k, same in diff["same_tensors"].items()))
         for name, (old, new) in diff["changed_checks"].items():
             lines.append(f"  {name}  {old} -> {new}")
+        if counts := diff.get("unpaired_cutoff_flips"):
+            for side, row in counts.items():
+                value = f"{row['count']} at cutoff {row['cutoff']}" if row else "unavailable"
+                lines.append(f"  Unpaired cutoff_flips  {side}  {value}")
         for side, pending in diff.get("unused_normalization", {}).items():
             lines.append(f"  Check {side} units before using the change. Unused " + ", ".join(pending))
         if timing := diff.get("timing"):

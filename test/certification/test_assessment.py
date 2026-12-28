@@ -1537,6 +1537,75 @@ def test_near_cutoff_precision_can_change_the_graph_despite_safe_window():
     assert high["sample"]["neighborhood"]["witness"] is None
 
 
+def test_pair_force_errors_without_a_common_strict_cutoff():
+    from example.compiler.paired import summarize
+    from example.compiler.verify import build
+    from ..recipe_models.test_recipe_tucip import tiny
+
+    data = dict(WATER, Fa=np.zeros((3, 3)))
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(105)
+        local = build(design(), False)
+        cloud = tiny(num_layers=1)
+    before, after = [json.loads(json.dumps(assess(net, dataset=data))) for net in (local, cloud)]
+    assert before["sample"]["neighborhood"]["cutoff"] == 5.
+    assert after["sample"]["neighborhood"] is None
+    for left, right in ((before, after), (after, before)):
+        diff = compare_assessments(left, right)
+        delta = diff["candidate_minus_baseline"]
+        assert delta["force_mae"] == right["metrics"]["force_mae"] - left["metrics"]["force_mae"]
+        assert "cutoff_flips" not in delta
+        assert "unavailable" in _summary(dict(right, comparison=diff))
+    pairs = [("water", before, after)]
+    assert "force_mae" in summarize(pairs, ["force_mae"])["summary"]
+    assert not summarize(pairs, ["cutoff_flips"])["summary"]
+
+    # Explicitly requested evidence and label errors are never optional.
+    guarded, missing = [assess(net, dataset=data, limits={"cutoff_flips": 0}) for net in (local, cloud)]
+    assert missing["status"] == "review" and "cutoff_flips" in missing["missing"]
+    assert "cutoff_flips" not in compare_assessments(missing, missing)["candidate_minus_baseline"]
+    with pytest.raises(ValueError, match="cutoff_flips"):
+        compare_assessments(guarded, missing)
+    with pytest.raises(ValueError, match="Missing comparison evidence"):
+        compare_assessments(assess(EXAMPLE, dataset=data, dtype=torch.double), after)
+    old = deepcopy(after)
+    del old["sample"]["neighborhood"]
+    compare_assessments(old, after)
+    with pytest.raises(ValueError, match="cutoff_flips"):
+        compare_assessments(old, before)
+
+
+def test_paired_cutoff_counts_require_intact_evidence_and_the_same_radius():
+    graph = dict(Ra=[[0., 0., 0.], [5. - 1.e-8, 0., 0.], [0., .8, 0.]], Za=[6, 1, 8])
+
+    def pair(limits=None):
+        return [assess(dict(design(), cutoff=r), dataset=graph, dtype=torch.float32, limits=limits) for r in (5., 6.)]
+
+    a, b = pair()
+    diff = compare_assessments(a, b)
+    assert "cutoff_flips" not in diff["candidate_minus_baseline"]
+    assert diff["unpaired_cutoff_flips"] == dict(baseline=dict(cutoff=5., count=2), candidate=dict(cutoff=6., count=0))
+    assert compare_assessments(a, a)["candidate_minus_baseline"]["cutoff_flips"] == 0
+    with pytest.raises(ValueError, match="same measured cutoff"):
+        compare_assessments(*pair({"cutoff_flips": 0}))
+    stale = deepcopy(a)
+    del stale["metrics"]["cutoff_flips"]
+    with pytest.raises(ValueError, match="Stale assessment metrics"):
+        compare_assessments(stale, b)
+    with pytest.raises(ValueError, match="cutoff_flips"):
+        compare_assessments(dict(stale, schema=1), b)
+    del stale["sample"]["neighborhood"]
+    with pytest.raises(ValueError, match="cutoff_flips"):
+        compare_assessments(b, stale)
+    stale["sample"]["neighborhood"] = None
+    with pytest.raises(ValueError, match="cutoff_flips"):
+        compare_assessments(stale, a)
+    stale = deepcopy(a)
+    stale["sample"]["neighborhood"]["cutoff"] = float("nan")
+    with pytest.raises(ValueError, match="cutoff_flips"):
+        compare_assessments(stale, b)
+
+
 def test_first_conditional_force_probe_reuses_the_stream_and_skips_jacobians(monkeypatch):
     from enerzyme.models.mp.recipe import response
 
