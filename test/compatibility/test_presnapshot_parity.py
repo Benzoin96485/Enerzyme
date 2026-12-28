@@ -80,7 +80,11 @@ def test_presnapshot_parity(path, monkeypatch):
         # fixture uses the old direction-dependent distance convention.
         from enerzyme.models.layers import geometry
 
-        monkeypatch.setattr(geometry, "radial_distance", lambda v: torch.linalg.vector_norm(v - 1e-15, dim=-1))
+        def historical_distance(displacement, reduction="sum_squares"):
+            assert reduction == "sum_squares"
+            return torch.linalg.vector_norm(displacement - 1e-15, dim=-1)
+
+        monkeypatch.setattr(geometry, "radial_distance", historical_distance)
     out = targets(forward(model, payload["batch"], dtype))
     tol = ATOL if dtype == torch.float64 else ATOL_FP32
     assert set(out) == set(payload["outputs"]), (sorted(out), sorted(payload["outputs"]))
