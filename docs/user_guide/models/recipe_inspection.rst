@@ -504,16 +504,30 @@ measure every moving-center event.
 Reading the result
 ^^^^^^^^^^^^^^^^^^
 
-* ``guarded`` means the exposed reductions meet the requested local
-  condition. This assumes smooth fixed-graph operations, the specified
-  graph builder, and fixed fragment labels when supplied.
-* ``risk`` identifies a missing structural guarantee. Look at ``step``,
-  ``block``, ``operation``, ``path`` and ``cutoff`` to find the affected
-  branch. Tied blocks are visited on every scheduled use. A trained
-  parameter or cancellation can still make a specific jump zero.
-* ``unknown`` identifies a missing contract, such as an external window,
-  opaque row mixing or a custom incidence map. A report with both
-  risks and unknowns retains both in ``checks`` and reports ``risk`` overall.
+* ``guarded`` means the checked live paths meet the requested local
+  conditions. This assumes smooth fixed-branch operations, the specified
+  graph builder, and fixed fragment labels when supplied. Order 0 checks
+  energy, order 1 includes forces, and order 2 includes the Hessian.
+* ``risk`` identifies a structural way to lose the guarantee. A trained
+  parameter, an unreachable threshold or a cancellation can still make
+  the measured jump zero.
+* ``unknown`` identifies a missing bound, an unresolved switch or an
+  unsupported map. A report containing both risks and unknowns retains
+  both in ``checks`` and reports ``risk`` overall.
+
+Check ``boundary_scope`` first. A built energy model can follow the
+calculation to ``E``, including the readout. A bare recipe ends at its
+exposed features. Read ``step``, ``block``, ``operation`` and ``path`` for
+the local calculation and ``trace`` for the route to the selected
+output. Tied blocks are visited on every scheduled use. ``domains``
+records the operands and bounds used for divisions and roots.
+
+For example, a clipped spherical Bessel feature at 3 Å inside a
+5 Å graph can have a nonzero inner slope and a zero outer slope.
+Choose ``cutoff=3.0`` to probe that feature while retaining neighbors
+out to 5 Å. A ``scalar`` condition has no atomic cutoff. To investigate
+such a threshold, vary the actual operand, such as the sum of neighbor
+weights, and record the selected branch.
 
 Before assigning a finding to a published model, check
 :doc:`recipe_continuity_sources`. It compares each flagged YAML with the

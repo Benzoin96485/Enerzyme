@@ -180,6 +180,16 @@ replacements unexamined, the measured jumps remain useful counterexamples.
 Run without the cap on probes before comparing reports. For architecture-specific
 assumptions see :doc:`recipe_continuity_sources`.
 
+Read the decision in three parts. A ``certified`` source result states
+a property on a fixed branch. The separate ``continuity`` check compares
+values and derivatives across switches. A ``risk`` or ``unknown`` there,
+or an unresolved source cusp in ``branch_risks``, requires review even
+if symmetry tests pass. The :ref:`contact probes <assessment-contacts>`
+then test particular weights and frames. An unresolved numerical switch
+adds ``contact_resolution`` to ``review``. A confirmed measurement above
+a user limit gives ``fail`` even when there is also a review item.
+``--require-pass`` rejects both outcomes.
+
 .. _assessment-exchange:
 
 What happened after training
@@ -205,8 +215,11 @@ the same minibatches.
 Both designs passed the E(3), permutation and force wiring checks. On
 MD17 aspirin the unwindowed model exceeded a preselected
 :math:`10^{-5}` kcal/mol contact work limit in all three training runs.
-The windowed model passed that limit in all three. Both had 80 isolated
-crossings out of 80 at 5 Å on the same consecutive held-out frames.
+The windowed model stayed below that limit in all three. Both had
+80 isolated crossings out of 80 at 5 Å on the same consecutive held-out
+frames. The measurements below are the original experiment. Replaying
+the saved controls with mask observation now gives ``review`` because
+48 fine brackets do not switch the evaluated window.
 
 .. list-table:: Medians across seeds 2026, 2027 and 2028
    :header-rows: 1

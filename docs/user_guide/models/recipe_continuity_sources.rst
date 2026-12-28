@@ -6,26 +6,52 @@ published method, compare the graph builder, the formula and the parameter
 choices on that path. Agreement between a named Enerzyme model and its
 compiled recipe only checks the last step of the port.
 
-The current order-one audit covers **111 YAML files**. Of these, 77 meet
-the local sufficient conditions, 29 have a structural risk and five need
-upstream information. Of the 29, 19 have a corresponding mechanism in a
-reference implementation, two depend on the chosen variant (M3GNet and
-MatterSim) and eight are local designs. Each file counts once.
-Eleven include an optional edit to test on a copy.
+The order-one audit covers **111 YAML files**. Compared with
+``fce42ded``, the counts for ``guarded``, ``risk`` and ``unknown``
+changed from 77 / 29 / 5 to **69 / 35 / 7**. The added checks follow
+live operations from each call to the selected output. The model
+definitions, parameters and data are unchanged.
 
-**Build before making a decision.** Of the five open cases, the raw
-recipes ``channel_mixing``, ``pair_response``, ``species_feedback`` and
-``weighted_paths`` leave the radial basis unspecified. Their default
-pipelines supply nonzero values at the cutoff. This changes the tallies
-to 77 guarded, 33 risks and one open input radius. On these built
-pipelines, 60 passed all default source requirements of
-:doc:`recipe_assessment` and 51 required review. That includes E(3),
-permutation, the gradient and applicable rewrite checks. These counts
-describe structure alone. The independent examples
-``angle_sum.yaml``, ``indexed_channels.yaml`` and ``mixed_channels.yaml``
-under ``example/compiler/`` each contribute one guarded case.
+Six files have a newly visible mechanism that can break continuity.
 
-The last open case is XPaiNN. The optional XequiNet embedding supplies
+* DPA3 divides by a product of lengths floored at :math:`10^{-12}`
+  Å². The floor can change the slope. The subsequent cosine clamps at
+  :math:`\pm1` are conservative findings too. The interval calculation
+  does not use correlations such as the Cauchy–Schwarz bound on a dot
+  product. None of these thresholds is a neighbor radius.
+* Both E2Former V3 configurations normalize by
+  :math:`\max(\sum_j w_{ij},10^{-8})`. The value agrees at the floor
+  but the derivative of the denominator changes. Its location depends
+  on all neighbors.
+* HyFF forms a direction with :math:`\max(r,10^{-9}\,\mathrm{Å})`.
+  This very short distance is a real radial surface. A deployment
+  with a verified minimum separation may exclude it.
+* The GRACE FS head contains
+  :math:`\operatorname{sign}(x)\max(|x|,10^{-8})^m` with
+  :math:`m=1/2,3/4`. The opposite limits differ by
+  :math:`2(10^{-8})^m` before the final linear combination. Reachability
+  and cancellation depend on the learned densities and coefficients.
+* TensorNet2 can replace a weighted charge correction with a uniform
+  one at zero mass. For weights approaching zero, :math:`w_i/(S+\epsilon)`
+  with :math:`S=\sum_jw_j` tends to zero, while the fallback is
+  :math:`1/N`. An independent lower bound on the mass would exclude it.
+
+Two further examples need evidence. In ``alignment_attention`` the
+maximizing channel can change at a tie. In ``moment_normalization`` a
+ReLU input can approach zero. A derivative mismatch at the output has
+not been established for either example.
+
+**Build before making a decision.** Four raw recipes, ``channel_mixing``,
+``pair_response``, ``species_feedback`` and ``weighted_paths``, leave
+the radial basis unspecified. The defaults supply nonzero values at
+the cutoff. This gives 69 guarded, 39 risks and three unknowns on built
+pipelines. With seed 105 and CPU FP64, default :doc:`recipe_assessment`
+changed from 60 passes and 51 reviews to **54 passes and 57 reviews**.
+Both E2Former variants already required review. These counts concern
+structure alone and include the source, gradient and applicable rewrite
+checks. They contain no trajectory measurements.
+
+XPaiNN still needs an input radius. The optional XequiNet embedding supplies
 an unclamped cosine with a zero at 5 Å. For this full-list recipe try
 ``enerzyme assess enerzyme/config/recipe_xpainn.yaml --graph-radius 5``.
 With seed 105, a carbon at the origin, H at (0, 1.25, 0) and O moving
@@ -91,11 +117,38 @@ test, with displacements of :math:`8\times10^{-8}` Å on each side.
 They say nothing about collinear torsions or changes to a neighbor cap.
 
 The 64 named defaults are a separate population from the 111 YAML
-files. For each of the native and recipe backends on PyTorch 2.5.1 and
-2.13, 42 met the first-order conditions and 22 had a risk in evaluation
-mode. Of the latter, ten passed the source checks for E(3), permutation
-and force consistency, including rewrite checks where applicable.
-Use both results when deciding what to test next.
+files. In evaluation mode on CPU with PyTorch 2.13, the native and
+recipe backends agreed for each name. Each backend changed from
+42 guarded and 22 risks to **37 guarded and 27 risks**. The five
+changes are DPA3, both E2Former V3 variants, HyFF and TensorNet2.
+GRACE FS is a separate configuration from the named default.
+
+Validation on trained models
+----------------------------
+
+On 256 consecutive MD17 aspirin frames and a 501-frame NVE trajectory
+from frame 64 (0.5 fs steps), the released TorchMD-ET aspirin model
+with ``vector_cutoff=False`` had 80 and 121 isolated fine crossings
+at 5 Å. All 201 exceeded the :math:`10^{-5}` kcal/mol work budget.
+The maximum absolute work residual was 0.10698 and 0.09937 kcal/mol
+respectively. Two NVE events could not be isolated at the coarser
+spacing. On the 800 positions from the two isolated sets, the upstream
+implementation at ``26eb794`` and both Enerzyme backends gave identical
+FP64 energies. Force components differed by at most
+:math:`6.40\times10^{-14}` kcal/(mol Å). The test supplied the same
+directed edge order to all three implementations. It does not compare
+their neighbor search algorithms. See
+``scripts/benchmarks/architectures/vector.md`` for the released weights
+and input data.
+
+For the same 256 frames, three trained seeds each of two unprotected
+designs (a biased projection and a changing attention denominator)
+exceeded that budget. Their six windowed controls had tiny residuals
+but required review. At the finest spacing 48 of 80 events did not
+change the active window in FP64. Independent FP32 input checks could
+not resolve the distance at 76 of 80 events. The two counts overlap.
+Replaying two controls with FP64 inputs resolved all distances and
+still left 48 window events open. See :ref:`assessment-contacts`.
 
 Three comparisons where the distinction matters
 ------------------------------------------------

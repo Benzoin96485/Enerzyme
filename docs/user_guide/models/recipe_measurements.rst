@@ -555,9 +555,8 @@ Probe a changing neighbor list
 ------------------------------
 
 For a crossing at :math:`R_*`, let :math:`R_\pm=R_*\pm\epsilon D`
-with frame displacement :math:`D`. The two contact metrics below take maxima
-over the finest isolated probes. They estimate changes across a finite
-interval.
+with frame displacement :math:`D`. The two metrics below estimate
+changes across a finite interval. Both use isolated events.
 
 .. math::
 
@@ -566,12 +565,31 @@ interval.
    \qquad \Delta_F=\max_{i,k}|\hat F_{+,ik}-\hat F_{-,ik}|.
 
 ``contact_work`` reports :math:`J` and ``contact_dF`` reports
-:math:`\Delta_F`. Compare the two probe sizes in ``contacts.summary``.
-A shrinking force difference is expected even for a smooth changing
-force. On a large trajectory, ``--max-probes 0`` counts all crossings
-without evaluating the potential. A positive budget probes the first
-K in time order. Partial coverage prevents a pass and a cumulative
-energy attribution. Missing events carry no evidence of smoothness.
+:math:`\Delta_F`. ``contacts.summary`` keeps the original samples at
+:math:`\epsilon=10^{-3},10^{-6}`, in fractions of a frame displacement.
+``contacts.resolution`` compares observations of the **same event**
+before taking maxima. The built-in evaluator observes actual windows
+and available branch masks in a private FP64 copy of the model.
+
+A disappearing switch, an unisolated coarse bracket or a work signal
+more than eight times the fine signal and roundoff triggers a third
+probe at :math:`10^{-4}`. A large coarse residual alone can come from
+a smooth but steep curve. A larger measurement replaces the fine one
+only with an observed discrete selection at the two larger spacings
+that is inactive at the finest spacing. The two larger measurements
+must agree within 2%, have the same sign for work, and the intermediate
+magnitude must exceed eight times the fine one. These are diagnostic
+thresholds. They do not prove a discontinuity. A callback without
+observed masks cannot establish this confirmation.
+
+A lost switch or an ambiguous plateau requires review. A confirmed
+violation can still fail its budget. ``contact_unresolved`` separately
+counts distance brackets lost at input precision. A resolved distance
+can still give a window rounded to zero. The two counts can overlap.
+For a long trajectory, ``--max-probes 0`` counts all crossings without
+evaluating the potential. A positive budget probes the first K in
+time order. Partial coverage or unresolved switches preclude a pass
+and cumulative energy attribution.
 
 .. _neighbor-swap-probes:
 

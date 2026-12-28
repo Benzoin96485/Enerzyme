@@ -270,6 +270,49 @@ and offset. A positive offset alone gives no lower bound on a signed
 input. An assumed domain or branch condition states the scope of the
 fixed-branch check. Matching across a boundary remains a separate question.
 
+Compare limits on a live path
+-----------------------------
+
+``boundary_limits.py`` uses the same resolved ``OperatorContract``,
+``analyze_dependencies`` and ``proof_obligations``. Follow numerical data
+and decisions from the selected outputs, including each scheduled
+call. A layout template can determine the shape of ``ones_like``
+without contributing any numerical value. A row guard may read the
+size of the entire edge list even when only one receiver loses its
+last neighbor. Inspect both ``domain_conditions`` and
+``branch_conditions``. A trainable divisor behind ``skip_empty`` has
+both a domain requirement on nonempty calls and a matching condition
+at zero rows.
+
+Let :math:`t=R-r>0`. For factors admitting smooth one-sided expansions,
+multiply by adding orders. A negative exponent needs a lower bound on
+the base. For a simple affine zero :math:`a t` with :math:`a>0` the
+leading power is known exactly. For instance,
+
+.. math::
+
+   (1-r/5)^2\left((5-r)^{-1/2}\right)^4
+   =\frac{t^2}{25}t^{-2}=\frac1{25},\qquad
+   p=2+4(-1/2)=0.
+
+An absent edge contributes zero. Order zero above permits an energy
+jump. Replacing the offset by 6 gives :math:`6-r\ge1` and restores
+order two, sufficient through forces. A denominator merely nonzero
+on the open branch cannot justify that bound. Unknown bounds remain
+open. Summing orders presupposes controlled derivatives of the factors.
+
+For a comparison on :math:`s=\sum_j w_{ij}`, compare the selected
+values on the two sides. With a quadratic window and the last neighbor
+leaving, :math:`s=O(t^2)`. The arms :math:`x+sx` and :math:`x` agree
+through order one. Replacing the second arm by :math:`-x+sx` permits
+a jump :math:`2x`. A downstream multiplier that vanishes on this same
+surface can restore agreement. Products propagate differences by
+telescoping, using the bound on the other factors. A sufficient
+order for matching through derivative :math:`k` is :math:`p>k`.
+Each later predicate has its own obligation. General cancellations,
+intersections of switching surfaces and arbitrary external code may
+still require manual analysis.
+
 Follow the implementation
 --------------------------
 
