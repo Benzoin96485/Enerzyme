@@ -488,6 +488,21 @@ def _vector_target(x):
             and md_kernel_settings()["enabled"] is None)
 
 
+def _can_retry(model):
+    # A late refusal may require another forward. RNG state is restored,
+    # but module hooks and running statistics cannot be undone. e3nn
+    # BatchNorm has the buffers without the PyTorch tracking flag.
+    if any(not can_inline(m) for owner in (model.embed, model.head) for m in owner.modules()):
+        return False
+    return not any(
+        "parametrizations" in m._modules  # e.g. spectral norm updates power iterates on access
+        or (m.training and (getattr(m, "track_running_stats", False)
+                            or m._buffers.get("running_mean") is not None
+                            or m._buffers.get("running_var") is not None))
+        for m in model.modules()
+    )
+
+
 @dataclass(frozen=True)
 class RecipeSearch:
     reference: Execution
@@ -566,6 +581,7 @@ class RecipeSearch:
         node_graphs = set()
         edge_kernels = set()
         moment_degree = None
+        retry_safe = None
         # A pair program has an edge-indexed state, so its local maps
         # cannot borrow timings by node count. Edge-local rewrites and
         # channel trials interpolate only between two checked counts. The
@@ -667,15 +683,14 @@ class RecipeSearch:
                 else:
                     edge_kernels.add(key["graph_id"])
             if c.atomic_products:
-                # A late value/packing guard can request one clean replay.
-                # Never duplicate hooks or training updates to running stats.
-                if any(not can_inline(m) for owner in (model.embed, model.head) for m in owner.modules()):
-                    continue
-                if model.training and any(getattr(m, "track_running_stats", False) for m in model.modules()):
+                if retry_safe is None:
+                    retry_safe = _can_retry(model)
+                if not retry_safe:
                     continue
             workspace = c.workspace(ctx, layout, nodes=nodes)
-            if "cpu_basis_layout" in key["operations"]:
-                # The probe and retained transposes do not overlap.
+            if "basis_subnormal" in key:
+                # Both CPU projections run this probe. Its storage is
+                # released before transposes or dynamic product scratch.
                 workspace = max(workspace, (x.numel() + 2) * x.element_size())
             if wide_steps is not None:
                 # A mixed block schedule can use eight bytes per element

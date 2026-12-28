@@ -349,3 +349,47 @@ def test_staged_triplets_do_not_borrow_a_single_edge_bracket():
         _, rows = step(net, batch(n))
         trials = [r for r in rows if affine.RULE in r["workload"]["operations"]]
         assert trials and all(not r.get("edge_kernel") for r in trials)
+
+
+@pytest.mark.parametrize("training", [True, False])
+def test_retry_respects_live_batch_norm_mode(training):
+    from .test_recipe_search import repeated_blocks
+
+    net, fields = network(repeated_blocks("moment_normalization", 2)).train(training), batch()
+    for block in net.blocks:
+        block.fn.op_normalized.eval()
+    compile_layers(net, policy=FusionPolicy(algebra=True))
+    expected, rows = step(net, fields)
+    event, = [r for r in rows if affine.RULE in r["workload"]["operations"]]
+    compile_layers(net, policy=FusionPolicy(profile(event)))
+    actual, rows = step(net, fields)
+    assert any(r["selected"] for r in rows)
+    torch.testing.assert_close(actual, expected)
+
+    # Only the first normalization now updates its running buffers. A
+    # parameter hook in the next block would cause a late graph retry.
+    norm = net.blocks[0].fn.op_normalized.train()
+    initial = deepcopy(norm.state_dict())
+    net.blocks[1].fn.op_radial.weight.register_hook(lambda g: g)
+    actual, rows = step(net, fields)
+    assert not any(r["selected"] for r in rows)
+    updated = deepcopy(norm.state_dict())
+
+    norm.load_state_dict(initial)
+    compile_layers(net, policy=FusionPolicy(algebra=True))
+    expected, _ = step(net, fields)
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(updated, norm.state_dict())
+
+
+def test_retry_excludes_spectral_norm_power_iterations():
+    from .test_recipe_search import repeated_blocks
+
+    net = network(repeated_blocks("scalar", 2)).train()
+    # The non-radial affine updates its singular vectors without module
+    # hooks. A declined projection in the next block would repeat it.
+    nn.utils.parametrizations.spectral_norm(net.blocks[0].fn.op_h)
+    compile_layers(net, policy=FusionPolicy(algebra=True))
+    assert any(affine.RULE in c.key["operations"] for c in net.layer_plan.recipe_search.candidates)
+    _, rows = step(net, batch())
+    assert not any(affine.RULE in r["workload"]["operations"] for r in rows)
