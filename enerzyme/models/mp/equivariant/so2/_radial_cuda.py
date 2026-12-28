@@ -108,6 +108,29 @@ def _radial(
                     tl.store(DG + (e * L + ell) * WIDTH + offset + c, part, c < C)
 
 
+# A first layer can have no node tangent. Remember the last specialization
+# for each case, without retaining tensors or growing with the input set.
+_last_mixed = [None, None]
+
+
+def _mixed_tile(tensors, sizes, grid, has_node_tangent):
+    # Dtypes and dense strides are fixed here. Match pointer alignment, but
+    # not the edge count, which occurs only in the launch grid.
+    key = (tensors[0].device, sizes, tuple(t.data_ptr() % 16 if t is not None else None for t in tensors))
+    last = _last_mixed[has_node_tangent]
+    if last is not None and last[0] == key:
+        return last[1]
+    # Loading the entry exposes per-thread local storage in 32-bit words.
+    # Only shrink if a warp needs at least two 16 x 64 tiles' worth.
+    # Smaller allocations can be cheaper than repeating the index work.
+    wide = _radial.warmup(*tensors, *sizes, 64, True, grid=grid, num_warps=1)
+    if getattr(wide, "run", None) is None or getattr(wide, "n_spills", None) is None:
+        return 64
+    block = 32 if 32 * wide.n_spills >= 2 * 16 * 64 else 64
+    _last_mixed[has_node_tangent] = key, block
+    return block
+
+
 def _launch(inputs, grad=None, needs=(False, False, False), tangent=None, output=False):
     # Saved tensor hooks may restore different strides or lazy signs.
     inputs = resolve_neg(*inputs, contiguous=True)
@@ -123,25 +146,20 @@ def _launch(inputs, grad=None, needs=(False, False, False), tangent=None, output
     # Limit the live tile for first and mixed derivatives on all targets.
     wide_grad = full > 16 and grad is not None
     block = 64 if channels % 64 == 0 and not wide_grad else 32
+    warps = 4 if full > 16 else 1
+    if grad is not None:
+        grad = grad.contiguous().resolve_neg()
+    tensors = (*inputs, y, grad, dx, dg, da, *vectors)
+    sizes = (x.shape[0], full, local, g.shape[1], channels, g.shape[2])
+    endpoints = 2 if second is not None else 1
     with torch.cuda.device(x.device):
-        _radial[(edges, triton.cdiv(channels, block), 2 if second is not None else 1)](
-            *inputs,
-            y,
-            grad.contiguous().resolve_neg() if grad is not None else None,
-            dx,
-            dg,
-            da,
-            *vectors,
-            x.shape[0],
-            full,
-            local,
-            g.shape[1],
-            channels,
-            g.shape[2],
-            block,
-            tangent is not None,
-            num_warps=4 if full > 16 else 1,
-        )
+        # Avoid a host query for small, mostly padded matrices. With a VJP
+        # the 64-column branch already implies full <= 16 and one warp.
+        if (block == 64 and full > 8 and grad is not None and output and all(needs)
+                and vectors[1] is not None and vectors[2] is not None and hasattr(_radial, "warmup")):
+            block = _mixed_tile(tensors, sizes, (edges, channels // block, endpoints), vectors[0] is not None)
+        grid = (edges, triton.cdiv(channels, block), endpoints)
+        _radial[grid](*tensors, *sizes, block, tangent is not None, num_warps=warps)
     return y, dx, dg, da
 
 

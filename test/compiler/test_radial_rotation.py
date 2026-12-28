@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parents[2] / "enerzyme/config/recipes"
 CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
 
-def _compare_gather(device, dtype, n_edges, lmax, local, channels, pair, require, expect_cuda, *, signed=False):
+def _compare_gather(device, dtype, n_edges, lmax, local, channels, pair, require, expect_cuda, *, signed=False, first_layer=False):
     torch.manual_seed(314)
     n, full = 53, (lmax + 1) ** 2
     width = channels * (1 + int(pair))
@@ -44,7 +44,9 @@ def _compare_gather(device, dtype, n_edges, lmax, local, channels, pair, require
         assert (fast and expect_cuda) == ("GatherRotate" in type(out.grad_fn).__name__)
         grad = torch.autograd.grad(out, fields, upstream, create_graph=True)
         # x, g and A enter linearly, so an individual second derivative can be zero.
-        mixed = torch.autograd.grad(grad, (*fields, upstream), probes, allow_unused=True, materialize_grads=True)
+        start = 1 if first_layer else 0
+        mixed = torch.autograd.grad(grad[start:], (*fields, upstream), probes[start:],
+                                    allow_unused=True, materialize_grads=True)
         return out, grad, mixed
 
     tol = 3e-5 if dtype == torch.float32 else 1e-12
@@ -69,11 +71,77 @@ def test_gather_fallback(edges):
         (2, 9, 64, True, (False, True, True)),
         (2, 9, 64, True, (True, False, False)),
         (2, 9, 64, True, (True, True, False)),
+        (3, 14, 64, False, (True, True, True)),
     ],
 )
 def test_gather_cuda(lmax, local, channels, pair, require):
     pytest.importorskip("triton")
     _compare_gather("cuda", torch.float32, 1031, lmax, local, channels, pair, require, True)
+
+
+@CUDA
+def test_gather_mixed_first_layer():
+    pytest.importorskip("triton")
+    # Initial node embeddings are trainable but independent of coordinates.
+    _compare_gather("cuda", torch.float32, 1031, 3, 10, 64, False, (True,) * 3, True, first_layer=True)
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="two CUDA devices required")
+def test_gather_rechecks_resources_on_device_switch(monkeypatch):
+    pytest.importorskip("triton")
+    from enerzyme.models.mp.equivariant.so2 import _radial_cuda as kernel
+
+    home = torch.cuda.current_device()
+    other = (home + 1) % torch.cuda.device_count()
+    warmup = kernel._radial.warmup
+    queries = []
+
+    def record(*args, **kwargs):
+        queries.append(torch.cuda.current_device())
+        return warmup(*args, **kwargs)
+
+    monkeypatch.setattr(kernel, "_last_mixed", [None, None])
+    monkeypatch.setattr(kernel._radial, "warmup", record)
+    for device in (home, other, other, home):
+        _compare_gather(torch.device("cuda", device), torch.float32, 1031, 2, 9, 64, True, (True,) * 3, True)
+        assert torch.cuda.current_device() == home
+    assert queries == [home, other, home]
+
+
+def test_mixed_tile_tracks_specialization_without_caching_tensors(monkeypatch):
+    from types import SimpleNamespace
+
+    pytest.importorskip("triton")
+    from enerzyme.models.mp.equivariant.so2 import _radial_cuda as kernel
+
+    # The loader can expose metadata lazily. Missing information must not
+    # force the narrower launch or prevent a later query.
+    compiled = SimpleNamespace(run=object())
+    calls = []
+
+    def warmup(*args, **kwargs):
+        calls.append(args[-2:])
+        return compiled
+
+    monkeypatch.setattr(kernel, "_last_mixed", [None, None])
+    monkeypatch.setattr(kernel, "_radial", SimpleNamespace(warmup=warmup))
+    x = torch.empty(17)
+
+    def tile(t, edges=17, local=9, second=None, node=True):
+        return kernel._mixed_tile((t, second), (8, 9, local, 3, 64, 64), (edges, 1, 1), node)
+
+    assert tile(x) == 64
+    compiled.n_spills = 64
+    assert tile(x) == 32
+    compiled.n_spills = 0
+    assert tile(x, node=False) == 64
+    assert tile(torch.empty_like(x), edges=31) == 32
+    assert tile(x[1:]) == 64
+    compiled.n_spills = 64
+    assert tile(x[1:], local=7) == 32
+    compiled.n_spills = 63
+    assert tile(x[1:], local=7, second=x) == 64
+    assert calls == [(64, True)] * 6
 
 
 def test_gather_launch_uses_logical_sign_and_dense_rows(monkeypatch):
