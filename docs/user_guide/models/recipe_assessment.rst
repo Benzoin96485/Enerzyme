@@ -1072,6 +1072,16 @@ requires reassessment. Match training effort, units and data provenance
 independently. A speedup on a V100 needs a fresh measurement on another
 GPU. An out-of-memory result is a capacity limit.
 
+If two graph digests differ, compare ``sample.graph_multisets_sha256``.
+A match there means the normalized graph tensors agree after sorting
+the directed edges together with their periodic offsets. Parallel edges,
+multiplicity and frame IDs still count. For example, ASE and matscipy
+produced the same neighbors in different orders on all six frames of
+an aspirin and HcgC control at 5 Å. The sum in FP32 can change when
+those rows move. Reuse one saved list of ``idx_i``, ``idx_j`` and
+``offsets`` in both runs. Keep ``sample.graphs_sha256`` as the pairing
+criterion even if a reordering appears harmless on your example.
+
 For ``--repeats N``, ``sample.timing.graphs`` lists one row per control
 frame or training batch, in dataset order. Each row stores ``samples_ms``
 after three warmups. The reported ``median_ms`` is the median of the

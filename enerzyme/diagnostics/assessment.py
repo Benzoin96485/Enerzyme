@@ -521,7 +521,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     reimaged = 0
     errors = dict.fromkeys(observables, 0.)
     n, atoms, count = 0, 0, 0
-    inputs, targets = sha256(), sha256()
+    inputs, edge_sets, targets = sha256(), sha256(), sha256()
     ordered, multisets, casts, views = policy_graphs or ({}, {}, {}, {})
     matches = dict.fromkeys(ordered, 0)
     reordered = dict.fromkeys(multisets, 0)
@@ -622,11 +622,17 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         inputs.update(f"{index}/".encode())
         digest = tensor_digest((k, v) for k, v in graph.items() if torch.is_tensor(v))
         inputs.update(digest.encode())
+        # Libraries can enumerate the same directed images differently.
+        # Keep the ordered identity for pairing and kernel selection.
+        unordered = edge_multiset_digest(graph)
+        edge_sets.update(f"{index}/{unordered}".encode())
         for kind, splits in views.items():
             candidate = _calibration_view(graph, box, has_cell, kind)
             exact = digest if candidate is graph else tensor_digest(
                 (k, v) for k, v in candidate.items() if torch.is_tensor(v))
-            multiset = edge_multiset_digest(candidate) if multisets else None
+            multiset = None
+            if multisets:
+                multiset = unordered if candidate is graph else edge_multiset_digest(candidate)
             by_dtype = {dt: edge_multiset_digest(candidate, input_dtype=dt) for dt in casts}
             for split in splits:
                 if exact in ordered[split]:
@@ -781,6 +787,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     if not n:
         raise ValueError("Select at least one graph.")
     result = dict(mode=mode, frames=n, atoms=atoms, directed_pairs=count, graphs_sha256=inputs.hexdigest(),
+                  graph_multisets_sha256=edge_sets.hexdigest(),
                   frozen=not any(p.requires_grad for p in model.parameters()),
                   labels=fields, labels_sha256=targets.hexdigest() if fields else None,
                   label_errors="untrained" if initialized else "measured" if fields else "unavailable",
@@ -1689,6 +1696,10 @@ def compare_assessments(baseline, candidate):
                     "graph_after_geometry", "frames", "checked_frames", "cyclic_shuffles", "skipped_permutations", "mode",
                     "train_batch_size", "reimage_frames", "periodic_cells_sha256", "unresolved_translation"):
             if a.get(key) != b.get(key):
+                if (key == "graphs_sha256" and a.get("graph_multisets_sha256")
+                        and a["graph_multisets_sha256"] == b.get("graph_multisets_sha256")):
+                    raise ValueError("Incompatible assessment samples (graphs_sha256). The same directed edges "
+                                     "and images appear in a different order. Reuse one ordered graph on both sides.")
                 raise ValueError(f"Incompatible assessment samples ({key}).")
         if a.get("target_pose_calls", 1) != b.get("target_pose_calls", 1):
             # Earlier device and MD reports used the first call. A matching

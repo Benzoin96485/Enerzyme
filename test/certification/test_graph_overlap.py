@@ -9,6 +9,7 @@ import torch
 from enerzyme import apply_rotation_precision, assess, compile_rotation_precision
 from enerzyme.certification import load_model, molecular_graph
 from enerzyme.certification.inputs import edge_multiset_digest, tensor_digest
+from enerzyme.diagnostics import compare_assessments
 from enerzyme.models.mp.precision_identity import policy_digest
 
 
@@ -22,6 +23,30 @@ def _permute(graph, rows):
 
 def _ordered(graph):
     return tensor_digest((k, t) for k, t in graph.items() if torch.is_tensor(t))
+
+
+def test_report_can_explain_order_without_pairing_different_workloads():
+    graph = molecular_graph(WATER)
+    reordered = _permute(graph, [2, 1, 5, 3, 0, 4])
+
+    def measure(sample):
+        return assess("painn", dataset=sample, init_seed=156)
+
+    before = measure(graph)
+    after = measure(reordered)
+    assert before["sample"]["graphs_sha256"] != after["sample"]["graphs_sha256"]
+    assert before["sample"]["graph_multisets_sha256"] == after["sample"]["graph_multisets_sha256"]
+    with pytest.raises(ValueError, match="graphs_sha256.*different order"):
+        compare_assessments(before, after)
+    moved = measure(dict(graph, Ra=graph["Ra"] + .2))
+    assert before["sample"]["graph_multisets_sha256"] != moved["sample"]["graph_multisets_sha256"]
+    with pytest.raises(ValueError, match=r"graphs_sha256\)\.$"):
+        compare_assessments(before, moved)
+    # Matches to reports without the explanation still require ordered equality.
+    before["sample"].pop("graph_multisets_sha256")
+    compare_assessments(before, measure(graph))
+    with pytest.raises(ValueError, match=r"graphs_sha256\)\.$"):
+        compare_assessments(before, after)
 
 
 def test_multiset_keeps_parallel_edge_images_multiplicity_and_nonedge_inputs():
