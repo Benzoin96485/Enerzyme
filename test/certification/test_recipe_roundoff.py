@@ -323,6 +323,38 @@ def test_unknown_guard_and_unverified_kernel_are_never_zero():
     assert "propagated" not in _report(torch.exp, [1.])
 
 
+@pytest.mark.parametrize("trainable", [False, True])
+def test_implicit_narrowing_of_stored_double_scalars_is_rejected(trainable):
+    # A 0-d FP64 operand with an FP32 array can yield an FP32 result.
+    # Older FX captures omit meta["val"] on the stored operand.
+    scalar = torch.tensor(1 + 2.**-30, dtype=torch.double, requires_grad=trainable)
+    data = {"Ra": torch.ones((1, 1), dtype=torch.float32)}
+    with pytest.raises(ValueError, match="Mixed"):
+        analyze_roundoff(_Energy(lambda x: x * scalar).eval(), data, elementary_units=4)
+
+
+def test_joint_where_recovers_missing_stored_operand_metadata(monkeypatch):
+    from enerzyme.models.mp.recipe.roundoff import trace
+
+    table = torch.tensor([1.], dtype=torch.double)
+    capture = trace.capture_aten
+
+    def without_attributes(*args):
+        graph = capture(*args)
+        stored = [node for node in graph.graph.nodes if node.op == "get_attr"]
+        assert stored
+        for node in stored:
+            node.meta.pop("val", None)
+        return graph
+
+    monkeypatch.setattr(trace, "capture_aten", without_attributes)
+    report = _report(lambda x: torch.where(x.square() < 1., x, table), [1., 2., 1.],
+                     elementary_units=4, joint_block_size=2)
+    joint = report["propagated"]
+    assert joint["status"] == "conditional", joint
+    assert len(joint["selection_hulls"]) == 2
+
+
 def test_fixed_cast_table_is_the_operand_but_live_mixed_precision_is_rejected():
     table = torch.tensor([1 + 2.**-30], dtype=torch.double)
     data = {"Ra": torch.ones((1, 1))}

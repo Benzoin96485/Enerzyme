@@ -52,6 +52,23 @@ def _replay_difference(replay, actual):
     return None
 
 
+STORED_OPERAND_RULE = "fx_tensor_attributes_v1"
+
+
+def _stored_attribute(graph, node):
+    """Resolve parameters and tables even when make_fx omits their metadata."""
+    value = operator.attrgetter(node.target)(graph)
+    if not torch.is_tensor(value):
+        raise ValueError(f"Cannot promote attribute {node.target}.")
+    # Guard and view recognizers also inspect shape and dtype via meta["val"].
+    meta = node.meta.get("val")
+    if meta is None:
+        node.meta["val"] = value
+    elif not torch.is_tensor(meta) or meta.dtype != value.dtype or meta.shape != value.shape:
+        raise ValueError(f"Inconsistent metadata for attribute {node.target}.")
+    return value
+
+
 def _node_format(node):
     """A forward or backward ATen instruction has at most one real result format."""
     formats = {t.dtype for t in torch.utils._pytree.tree_leaves(node.meta.get("val"))
@@ -97,12 +114,8 @@ def lift(graph, *, saved=False):
     for n in graph.graph.nodes:
         if n is seed:
             active = True
+        t = _stored_attribute(graph, n) if n.op == "get_attr" else None
         fmt = _node_format(n)
-        if n.op == "get_attr":
-            t = graph.get_parameter(n.target) if n.target in graph._parameters else getattr(graph, n.target)
-            if not torch.is_tensor(t):
-                raise ValueError(f"Cannot promote attribute {n.target}.")
-            fmt = t.dtype if t.is_floating_point() or t.is_complex() else None
         formats[n] = fmt
         if n.op == "call_function" and n.target is not operator.getitem:
             if not isinstance(n.target, torch._ops.OpOverload) or n.target.namespace != "aten":

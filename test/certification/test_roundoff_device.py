@@ -138,6 +138,20 @@ def test_reject_random_execution_and_restore_states(rng):
     np.testing.assert_equal(numpy, np.random.get_state())
 
 
+@pytest.mark.parametrize("method", ["roundoff", "vjp"])
+def test_changed_stored_operand_rule_prevents_resume(method, tmp_path, monkeypatch):
+    from enerzyme.models.mp.recipe.roundoff import trace
+
+    settings = dict(method=method, output=tmp_path/"single.jsonl")
+    model = Polynomial().eval()
+    first, = certify_frames(model, [PAIR], **settings)
+    repeated, = certify_frames(model, [PAIR], resume=True, **settings)
+    assert repeated.to_json() == first.to_json()
+    monkeypatch.setattr(trace, "STORED_OPERAND_RULE", "other")
+    with pytest.raises(ValueError, match="match"):
+        list(certify_frames(model, [PAIR], resume=True, **settings))
+
+
 def test_changed_device_target_prevents_resume(tmp_path, monkeypatch):
     from enerzyme.models.mp.recipe.roundoff import device as roundoff_device
 

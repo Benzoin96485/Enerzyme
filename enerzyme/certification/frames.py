@@ -191,6 +191,10 @@ def _request(model, method, options):
         from ._dyadic import DISTANCE_RULE
 
         versions["distance_rule"] = DISTANCE_RULE
+    if method in ("roundoff", "vjp"):
+        from ..models.mp.recipe.roundoff.trace import STORED_OPERAND_RULE
+
+        versions["stored_operand_rule"] = STORED_OPERAND_RULE
     if method in ("rigorous", "roundoff", "vjp"):
         from importlib.metadata import PackageNotFoundError, version
 
